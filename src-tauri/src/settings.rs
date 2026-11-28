@@ -616,9 +616,6 @@ pub struct BrowserSettings {
     /// Last choices in the Page to PNG popover.
     #[serde(default)]
     pub page_capture: PageCaptureSettings,
-    /// Last choices in the Recording popover.
-    #[serde(default)]
-    pub recording: RecordingSettings,
     /// Last choices in the Webpage to Markdown popover.
     #[serde(default)]
     pub page_markdown: PageMarkdownSettings,
@@ -1646,54 +1643,6 @@ impl Default for PageCaptureSettings {
     }
 }
 
-/// Last choices in the Recording popover. An older settings file omits this and keeps these.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(default, rename_all = "camelCase")]
-pub struct RecordingSettings {
-    pub microphone: bool,
-    pub system_audio: bool,
-    pub camera: bool,
-    pub countdown: bool,
-    /// `720`, `1080`, `1440`, or `native`.
-    pub resolution: String,
-    /// `bottom-left`, `bottom-right`, `top-left`, or `top-right`.
-    pub camera_corner: String,
-    /// `system`, `hidden`, or `circle`.
-    pub cursor: String,
-}
-
-impl Default for RecordingSettings {
-    fn default() -> Self {
-        Self {
-            microphone: true,
-            system_audio: true,
-            camera: false,
-            countdown: true,
-            resolution: "1440".into(),
-            camera_corner: "bottom-left".into(),
-            cursor: "system".into(),
-        }
-    }
-}
-
-impl RecordingSettings {
-    fn normalize(mut self) -> Self {
-        if !matches!(self.resolution.as_str(), "720" | "1080" | "1440" | "native") {
-            self.resolution = "1440".into();
-        }
-        if !matches!(
-            self.camera_corner.as_str(),
-            "bottom-left" | "bottom-right" | "top-left" | "top-right"
-        ) {
-            self.camera_corner = "bottom-left".into();
-        }
-        if !matches!(self.cursor.as_str(), "system" | "hidden" | "circle") {
-            self.cursor = "system".into();
-        }
-        self
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PageMarkdownSettings {
@@ -1790,7 +1739,6 @@ impl Default for BrowserSettings {
             sync_history_revision: 0,
             print_editor: PrintEditorSettings::default(),
             page_capture: PageCaptureSettings::default(),
-            recording: RecordingSettings::default(),
             page_markdown: PageMarkdownSettings::default(),
             hidden_toolbar_extensions: Vec::new(),
             toolbar_placements: BTreeMap::new(),
@@ -2235,7 +2183,6 @@ impl BrowserSettings {
         self.page_zoom = snap_page_zoom(self.page_zoom);
         self.print_editor = self.print_editor.normalize();
         self.page_markdown = self.page_markdown.normalize();
-        self.recording = self.recording.normalize();
         self.hidden_toolbar_extensions =
             toolbar_hidden(&map_retired_tools(&self.hidden_toolbar_extensions));
         self.toolbar_placements = normalize_toolbar_placements(self.toolbar_placements);
@@ -3322,13 +3269,16 @@ pub fn toolbar_order(saved: &[String], available: &[String]) -> Vec<String> {
 }
 
 /// The Prices tool is Shopping now. A saved pin maps across, and a second copy is dropped.
+/// Present and Recording are gone; leftover pins are dropped.
 fn map_retired_tools(ids: &[String]) -> Vec<String> {
     ids.iter()
-        .map(|id| {
-            if id == "price" {
-                "shopping".to_string()
+        .filter_map(|id| {
+            if id == "present" || id == "recording" {
+                None
+            } else if id == "price" {
+                Some("shopping".to_string())
             } else {
-                id.clone()
+                Some(id.clone())
             }
         })
         .collect()
@@ -3415,6 +3365,9 @@ fn normalize_toolbar_placements(
     for (id, placement) in placements {
         let id = id.trim();
         if id.is_empty() || id.len() > 128 || id.chars().any(char::is_whitespace) {
+            continue;
+        }
+        if id == "present" || id == "recording" {
             continue;
         }
         let id = if id == "price" { "shopping" } else { id };
@@ -3598,11 +3551,6 @@ mod tests {
             "{author} - {article}"
         );
         assert!(loaded.page_capture.full_page);
-        assert!(loaded.recording.microphone);
-        assert!(loaded.recording.system_audio);
-        assert!(!loaded.recording.camera);
-        assert!(loaded.recording.countdown);
-        assert_eq!(loaded.recording.cursor, "system");
         assert_eq!(loaded.page_markdown.scope, "article");
         assert!(loaded.page_markdown.images);
         assert!(loaded.page_markdown.links);

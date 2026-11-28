@@ -32,7 +32,6 @@ import { MediaHub } from "../../built_in_extensions/media/MediaHub";
 import { NetworkPopover } from "../../built_in_extensions/network/NetworkPopover";
 import { NetworkSpeedPopover } from "../../built_in_extensions/network-speed/NetworkSpeedPopover";
 import { PageCapturePopover } from "../../built_in_extensions/page-capture/PageCapturePopover";
-import { RecordingPopover } from "../../built_in_extensions/recording/RecordingPopover";
 import { PageControlsPopover } from "../../built_in_extensions/page-controls/PageControlsPopover";
 import { PasswordPopover } from "../../built_in_extensions/password/Password";
 import { PrintPdfPopover } from "../../built_in_extensions/print-to-pdf/PrintPdfPopover";
@@ -203,8 +202,6 @@ function PopupContent({ popup, params }: PopupPageProps) {
       return <PrintPdfPopover params={params} />;
     case "page-capture":
       return <PageCapturePopover params={params} />;
-    case "recording":
-      return <RecordingPopover params={params} />;
     case "webpage-markdown":
       return <WebpageMarkdownPopover params={params} />;
     case "boards":

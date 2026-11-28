@@ -724,7 +724,6 @@ export type PopupKind =
   | "host"
   | "print-pdf"
   | "page-capture"
-  | "recording"
   | "webpage-markdown"
   | "media-hub"
   | "media-grid"
@@ -1193,8 +1192,6 @@ export type BrowserSettings = {
   printEditor: PrintEditorSettings;
   /** Last choices in the Page to PNG popover. */
   pageCapture: PageCaptureSettings;
-  /** Last choices in the Recording popover. */
-  recording: RecordingSettings;
   /** Last choices in the Webpage to Markdown popover. */
   pageMarkdown: PageMarkdownSettings;
   /** Extension ids left off the toolbars. Empty means every enabled extension stays pinned. */
@@ -1740,27 +1737,6 @@ export type PageCaptureSettings = {
   loadLazy: boolean;
 };
 
-/** Last choices in the Recording popover. An older settings file omits this. */
-export type RecordingResolution = "720" | "1080" | "1440" | "native";
-
-export type RecordingCameraCorner = "bottom-left" | "bottom-right" | "top-left" | "top-right";
-
-/** `system` keeps the pointer Windows draws. `hidden` leaves it out. `circle` draws a ring instead. */
-export type RecordingCursor = "system" | "hidden" | "circle";
-
-export type RecordingSettings = {
-  microphone: boolean;
-  systemAudio: boolean;
-  camera: boolean;
-  countdown: boolean;
-  /** Long side of the picture: 720p, 1080p, 1440p, or the screen's own size. */
-  resolution: RecordingResolution;
-  /** Where the camera bubble sits on the recording. */
-  cameraCorner: RecordingCameraCorner;
-  /** How the pointer is drawn into the video. */
-  cursor: RecordingCursor;
-};
-
 /** `article` keeps the main content. `page` keeps the whole document. */
 export type MarkdownScope = "article" | "page";
 
@@ -1770,116 +1746,6 @@ export type PageMarkdownSettings = {
   links: boolean;
   /** Title and source URL above the content. */
   header: boolean;
-};
-
-export type RecordingSource = "tab" | "browser" | "window" | "display";
-
-export type RecordingTargetInfo = {
-  id: string;
-  kind: string;
-  label: string;
-};
-
-export type CameraLayout = {
-  /** Left edge, as a fraction of the frame width. */
-  x: number;
-  /** Top edge, as a fraction of the frame height. */
-  y: number;
-  /** Bubble width, as a fraction of the frame width. */
-  size: number;
-};
-
-export type ScreenRecordingStatus = {
-  phase: "idle" | "countdown" | "recording" | "paused" | "error" | string;
-  elapsedMs: number;
-  countdown: number;
-  id: string;
-  error: string | null;
-  path: string | null;
-  camera: boolean;
-  microphone: boolean;
-  micMuted: boolean;
-  /** Microphone loudness from 0 to 1. */
-  micLevel: number;
-  drawing: boolean;
-  strokes: number;
-  tool: string;
-  color: string;
-  ownerWindow: string;
-};
-
-/** What Present is doing. Marks stay in the overlay; a lock is the rectangle it holds. */
-export type PresentTool = "none" | "lasso" | "spotlight" | "cursor" | "zoom" | "highlight" | "pen" | "arrow" | "text" | "eraser";
-
-/** Drawn on top of the window. `off` leaves the system pointer alone. */
-export type PresentCursor = "dot" | "ring" | "arrow" | "crosshair" | "off";
-
-/** A rectangle as fractions of the browser window. */
-export type PresentRect = {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-};
-
-export type PresentState = {
-  on: boolean;
-  tool: PresentTool | string;
-  cursor: PresentCursor | string;
-  color: string;
-  /** Stroke scale. 1 is the medium pen. */
-  width: number;
-  /** Spotlight shade, from 0 (clear) to 1 (solid). */
-  dim: number;
-  /** Highlight corner radius in CSS pixels. */
-  radius: number;
-  /** Cursor-tool circle diameter in CSS pixels. */
-  spread: number;
-  /** Large circle around the pointer while the cursor tool is selected. */
-  circle: boolean;
-  /** The next drag locks the spotlight or zoom. */
-  placing: boolean;
-  /** Bumps when the palette asks the stage to drop every mark. */
-  clear: number;
-  /** Bumps when the palette asks the stage to drop the last mark. */
-  undo: number;
-  spotlight: PresentRect | null;
-  zoom: PresentRect | null;
-};
-
-/** Cursor position in CSS pixels of the present stage. */
-export type PresentPointer = {
-  x: number;
-  y: number;
-  inside: boolean;
-  /** Zoom glass, as fractions of the window. Null unless the zoom tool is showing it. */
-  lens: PresentRect | null;
-};
-
-export type ScreenRecording = {
-  id: string;
-  title: string;
-  createdAt: number;
-  durationMs: number;
-  source: string;
-  sourceLabel: string;
-  width: number;
-  height: number;
-  videoPath: string;
-  cameraPath: string;
-  camera: CameraLayout;
-  trimStartMs: number;
-  trimEndMs: number;
-  hasMic: boolean;
-  hasSystemAudio: boolean;
-};
-
-export type RecordingStroke = {
-  tool: "pen" | "arrow" | "rectangle" | "highlighter" | string;
-  color: string;
-  width: number;
-  points: { x: number; y: number }[];
-  draft?: boolean;
 };
 
 export type RecordingStatus = {

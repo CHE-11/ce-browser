@@ -5,7 +5,6 @@ import {
   clearSiteCache,
   closePopup,
   debugToggleHud,
-  togglePresent,
   createEphemeralTab,
   createTab,
   groupBySite,
@@ -134,7 +133,6 @@ function Highlighted({ id, text, matches }: { id: string; text: string; matches:
 function toolReplacesPalette(id: string, hasTab: boolean) {
   switch (id) {
     case "debug-hud":
-    case "present":
     case "rewrites":
     case "clear-cache":
     case "wayback":
@@ -273,7 +271,7 @@ export function CommandPalette() {
       group: "Setting",
       run: () => openSetting(snapshot.windowTabs, entry.id),
     }));
-    const tools: Hit[] = BUILTIN_TOOLS.filter((tool) => builtinToolEnabled(settings, tool.id) && (active || tool.dev || tool.anywhere || tool.id === "present")).map((tool) => ({
+    const tools: Hit[] = BUILTIN_TOOLS.filter((tool) => builtinToolEnabled(settings, tool.id) && (active || tool.dev || tool.anywhere)).map((tool) => ({
       id: `tool-${tool.id}`,
       title: tool.name,
       hint: tool.description,
@@ -285,9 +283,6 @@ export function CommandPalette() {
         }
         if (tool.id === "light-dark") {
           return toggleSystemColorScheme();
-        }
-        if (tool.id === "present") {
-          return togglePresent();
         }
         if (tool.id === "rewrites") {
           return createTab("ce://rewrites");

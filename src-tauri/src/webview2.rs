@@ -1961,33 +1961,6 @@ pub fn attach_page_hooks(app: &AppHandle, webview: &Webview, id: u32) {
     });
 }
 
-/// The recording bubble already asked for the camera. Its window is too small for the permission
-/// prompt, so the choice made in the recording popover is the grant.
-pub fn allow_camera(webview: &Webview) {
-    let _ = webview.with_webview(|platform| {
-        let Ok(core) = core(&platform) else {
-            return;
-        };
-        let mut token = 0i64;
-        let handler = PermissionRequestedEventHandler::create(Box::new(move |_, args| {
-            let Some(args) = args else {
-                return Ok(());
-            };
-            let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
-            let _ = unsafe { args.PermissionKind(&mut kind) };
-            if kind == COREWEBVIEW2_PERMISSION_KIND_CAMERA
-                || kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE
-            {
-                hide_default_permission_ui(&args);
-                let _ = unsafe { args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW) };
-                save_permission_choice(&args, true);
-            }
-            Ok(())
-        }));
-        let _ = unsafe { core.add_PermissionRequested(&handler, &mut token) };
-    });
-}
-
 /// The inspector is not a tab. Downloads and permission prompts stay off it, and the only
 /// browser shortcut it takes is the one that closes the dock, so the tools keep their own keys.
 pub fn attach_devtools_hooks(app: &AppHandle, webview: &Webview) {
@@ -4578,11 +4551,6 @@ fn attach_accelerators(
                 if key == 0x1B && !key_down(VK_CONTROL) && !key_down(VK_MENU) {
                     // Stop before the page sees Escape, so a reply already chosen cannot
                     // click or type over the key the user just pressed.
-                    if crate::present::escape_is_useful() {
-                        args.SetHandled(true)?;
-                        crate::present::on_escape(&app);
-                        return Ok(());
-                    }
                     let stopped_agent = crate::automation::agent::stop_focused(&app);
                     if matches!(target, shortcuts::Target::Ui | shortcuts::Target::Page) {
                         let windows = popup::passive_open(&app);
@@ -4601,15 +4569,6 @@ fn attach_accelerators(
                             return Ok(());
                         }
                     }
-                }
-                if (key == 0x2E || key == 0x08)
-                    && !key_down(VK_CONTROL)
-                    && !key_down(VK_MENU)
-                    && crate::present::delete_is_useful()
-                {
-                    args.SetHandled(true)?;
-                    crate::present::on_delete(&app);
-                    return Ok(());
                 }
                 let action = shortcuts::action_for(
                     key,

@@ -11,12 +11,6 @@ import { AgentPanelPage } from "./built_in_extensions/agent/AgentPanel.page";
 import { AutomationsPage } from "./built_in_extensions/automation/Automations.page";
 import { AutomationsPanelPage } from "./built_in_extensions/automation/AutomationsPanel.page";
 import { CaptureEditorPage } from "./built_in_extensions/capture-editor/CaptureEditor.page";
-import { PresentOverlayPage } from "./built_in_extensions/present/PresentOverlay.page";
-import { PresentPalette } from "./built_in_extensions/present/PresentPalette";
-import { RecordingCamera } from "./built_in_extensions/recording/RecordingCamera";
-import { RecordingControls } from "./built_in_extensions/recording/RecordingControls";
-import { RecordingDraw } from "./built_in_extensions/recording/RecordingDraw";
-import { RecordingsPage } from "./built_in_extensions/recording/Recordings.page";
 import { BrowserPage } from "./features/Browser/Browser.page";
 import { DownloadsPage } from "./features/Downloads/Downloads.page";
 import { FilesPage } from "./built_in_extensions/files/Files.page";
@@ -107,18 +101,6 @@ function App() {
       return <StoragePage params={route.params} />;
     case "capture-editor":
       return <CaptureEditorPage />;
-    case "recordings":
-      return <RecordingsPage params={route.params} />;
-    case "recording-controls":
-      return <RecordingControls />;
-    case "recording-camera":
-      return <RecordingCamera />;
-    case "recording-draw":
-      return <RecordingDraw />;
-    case "present":
-      return <PresentOverlayPage />;
-    case "present-controls":
-      return <PresentPalette />;
     case "boards":
       return <BoardsPage params={route.params} />;
     case "whats-new":
