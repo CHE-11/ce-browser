@@ -209,6 +209,7 @@ export function PrintToPDFEditor({ tabId }: PrintEditorProps) {
       removePopups: present.removePopups,
       removeSocial: present.removeSocial,
       removeMedia: present.removeMedia,
+      showFullArticle: present.showFullArticle,
       paperChoices: current.printEditor.paperChoices,
       customWidth: current.printEditor.customWidth,
       customHeight: current.printEditor.customHeight,
@@ -494,7 +495,7 @@ export function PrintToPDFEditor({ tabId }: PrintEditorProps) {
   const box = contentBox({ ...format, paper: selectedPaper, customWidth: menuSettings.customWidth, customHeight: menuSettings.customHeight });
   const manualDeleted = present.ops.reduce((sum, op) => sum + (op.type === "delete" ? op.ids.length : 0), 0);
   const autoRemoved =
-    Object.values(built.stats).reduce((sum, count) => sum + count, 0) + overlaysRemoved;
+    Object.values(built.stats).reduce((sum, count) => sum + count, 0) + overlaysRemoved + built.unlocked.gatesRemoved;
   const showArticleNote = present.mode === "article" && !built.articleFound;
 
   return (
@@ -650,6 +651,18 @@ export function PrintToPDFEditor({ tabId }: PrintEditorProps) {
               checked={format.showHeader}
               onChange={(showHeader) => updateFormat({ showHeader }, true)}
             />
+            <OptionRow
+              id="print-editor-full-article"
+              label="Show full article"
+              hint="Text the page loaded but hid behind sign-in walls and fades"
+              checked={present.showFullArticle}
+              onChange={(showFullArticle) => setContent({ showFullArticle })}
+            />
+            {present.showFullArticle && built.unlocked.recovered ? (
+              <p id="print-editor-full-article-note" className="px-1 text-xs text-sky-300">
+                Full text recovered from the page's own data.
+              </p>
+            ) : null}
           </SidebarSection>
 
           <SidebarSection id="print-editor-cleanup" title="Clean up">

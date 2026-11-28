@@ -1299,6 +1299,8 @@ pub struct PrintPreset {
     pub remove_popups: bool,
     pub remove_social: bool,
     pub remove_media: bool,
+    /// Remove sign-in gates and bring back article text the page loaded but hid.
+    pub show_full_article: bool,
     /// Percent of the page's text size.
     pub text_size: u32,
     pub image_size: String,
@@ -1340,6 +1342,7 @@ impl Default for PrintPreset {
             remove_popups: true,
             remove_social: true,
             remove_media: false,
+            show_full_article: true,
             text_size: 100,
             image_size: "original".into(),
             remove_backgrounds: false,
@@ -1398,6 +1401,8 @@ pub struct PrintEditorSettings {
     pub remove_popups: bool,
     pub remove_social: bool,
     pub remove_media: bool,
+    /// Remove sign-in gates and bring back article text the page loaded but hid.
+    pub show_full_article: bool,
     /// Percent of the page's text size.
     pub text_size: u32,
     pub image_size: String,
@@ -1437,6 +1442,7 @@ impl Default for PrintEditorSettings {
             remove_popups: true,
             remove_social: true,
             remove_media: false,
+            show_full_article: true,
             text_size: 100,
             image_size: "original".into(),
             remove_backgrounds: false,

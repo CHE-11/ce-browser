@@ -3,6 +3,8 @@
  * parsed `Document` without layout, so it runs the same in the editor and in the quick PDF.
  */
 
+import { holdsArticle } from "./paywall";
+
 export type CleanupKind = "ads" | "navigation" | "popups" | "social" | "media";
 
 export type CleanupStats = Record<CleanupKind, number>;
@@ -213,6 +215,9 @@ export function removeClutter(doc: Document, kind: CleanupKind, keep?: Element |
     if (kind !== "media" && textLength(element) > total * 0.45) {
       continue;
     }
+    if (kind === "popups" && holdsArticle(element)) {
+      continue;
+    }
     if (kind === "social" && element.closest("pre, code")) {
       continue;
     }
@@ -405,19 +410,22 @@ function byScore(doc: Document) {
  * The main story of the page, or null when nothing looks like an article. The result is a
  * detached copy, so the source document is not changed.
  */
-export function extractArticle(doc: Document): HTMLElement | null {
+export function extractArticle(doc: Document, keepHidden = false): HTMLElement | null {
   const known = byKnownSelector(doc);
   const picked = known ? (known.cloneNode(true) as HTMLElement) : byScore(doc);
   if (!picked || textLength(picked) < 200) {
     return null;
   }
-  tidyArticle(picked);
+  tidyArticle(picked, keepHidden);
   return picked;
 }
 
-/** Drops leftovers inside the article: forms, buttons, and link-heavy blocks. */
-function tidyArticle(root: HTMLElement) {
-  root.querySelectorAll("form, button, input, select, textarea, [hidden]").forEach((element) => element.remove());
+/**
+ * Drops leftovers inside the article: forms, buttons, and link-heavy blocks. `keepHidden`
+ * leaves `[hidden]` nodes, which a paywalled page uses for the rest of the story.
+ */
+function tidyArticle(root: HTMLElement, keepHidden: boolean) {
+  root.querySelectorAll(keepHidden ? "form, button, input, select, textarea" : "form, button, input, select, textarea, [hidden]").forEach((element) => element.remove());
   root.querySelectorAll("div, section, ul, ol, aside, table").forEach((element) => {
     if (!element.isConnected) {
       return;

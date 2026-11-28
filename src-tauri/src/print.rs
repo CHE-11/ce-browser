@@ -31,6 +31,8 @@ pub struct ExtractedPage {
     pub byline: String,
     pub site_name: String,
     pub published: String,
+    /// JSON-LD, `__NEXT_DATA__` and hydration state the page shipped. Scripts are not in `html`.
+    pub embedded_data: Vec<String>,
 }
 
 /// Paper and layout for a PDF. Sizes are inches and describe the page in portrait.
@@ -186,6 +188,21 @@ const EXTRACT_SCRIPT: &str = r##"(async () => {
   const liveImages = Array.from(document.querySelectorAll("img"));
   const clone = document.documentElement.cloneNode(true);
 
+  const EMBEDDED_LIMIT = 4 * 1024 * 1024;
+  const embeddedData = [];
+  const keepEmbedded = (text) => {
+    if (typeof text === "string" && text.trim() && text.length <= EMBEDDED_LIMIT) embeddedData.push(text);
+  };
+  document.querySelectorAll("script[type='application/ld+json'], script#__NEXT_DATA__").forEach((script) => {
+    keepEmbedded(script.textContent || "");
+  });
+  for (const name of ["__preloadedData", "__APOLLO_STATE__", "__INITIAL_STATE__", "__NUXT__"]) {
+    try {
+      const value = window[name];
+      if (value && typeof value === "object") keepEmbedded(JSON.stringify(value));
+    } catch {}
+  }
+
   clone.querySelectorAll("style").forEach((style, index) => {
     const live = liveStyles[index];
     if (!live || style.textContent.trim()) return;
@@ -296,6 +313,7 @@ const EXTRACT_SCRIPT: &str = r##"(async () => {
     byline: meta("meta[name='author']") || meta("meta[property='article:author']"),
     siteName: meta("meta[property='og:site_name']") || location.hostname,
     published: meta("meta[property='article:published_time']") || meta("meta[name='date']"),
+    embeddedData,
   };
 })()"##;
 

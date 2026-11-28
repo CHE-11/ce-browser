@@ -1,5 +1,6 @@
 import { ExtractedPage, PrintEditorSettings, PrintMode } from "@type/browser";
 import { type CleanupKind, type CleanupStats, extractArticle, removeClutter } from "./cleanup";
+import { pickRicher, recoverArticle, replaceArticleBody, unlockDocument } from "./paywall";
 import { printFontStack } from "./print-options";
 import { X_PAGE_CSS, isXPage, readXPage, renderXPage, xHeaderPage, xPageUsed } from "./x-post";
 
@@ -19,6 +20,8 @@ export type ContentState = {
   removePopups: boolean;
   removeSocial: boolean;
   removeMedia: boolean;
+  /** Remove sign-in gates and bring back article text the page loaded but hid. */
+  showFullArticle: boolean;
   ops: EditOp[];
 };
 
@@ -27,6 +30,11 @@ export type BuiltDocument = {
   stats: CleanupStats;
   /** False when article mode found no article and fell back to the full page. */
   articleFound: boolean;
+  unlocked: {
+    gatesRemoved: number;
+    /** The text came from the page's embedded data because the visible copy was cut short. */
+    recovered: boolean;
+  };
 };
 
 export function contentStateFrom(settings: PrintEditorSettings): ContentState {
@@ -37,6 +45,7 @@ export function contentStateFrom(settings: PrintEditorSettings): ContentState {
     removePopups: settings.removePopups,
     removeSocial: settings.removeSocial,
     removeMedia: settings.removeMedia,
+    showFullArticle: settings.showFullArticle,
     ops: [],
   };
 }
@@ -298,12 +307,21 @@ export function buildDocument(
     }
   }
 
+  const unlocked = { gatesRemoved: 0, recovered: false };
+  let recoveredArticle: HTMLElement | null = null;
+  if (!articleFound && state.showFullArticle) {
+    unlocked.gatesRemoved = unlockDocument(doc);
+    recoveredArticle = recoverArticle(page, doc);
+  }
+
   if (!articleFound && state.mode === "article") {
     // Clutter goes first so it cannot win the article scoring.
     for (const kind of kinds) {
       stats[kind] += removeClutter(doc, kind);
     }
-    const article = extractArticle(doc);
+    const picked = pickRicher(extractArticle(doc, state.showFullArticle), recoveredArticle);
+    const article = picked.article;
+    unlocked.recovered = picked.recovered;
     if (article) {
       articleFound = true;
       const reader = document.implementation.createHTMLDocument(page.title);
@@ -329,6 +347,9 @@ export function buildDocument(
   }
 
   if (!articleFound) {
+    if (state.showFullArticle) {
+      unlocked.recovered = replaceArticleBody(doc, recoveredArticle);
+    }
     for (const kind of kinds) {
       stats[kind] += removeClutter(doc, kind);
     }
@@ -346,6 +367,7 @@ export function buildDocument(
     html: `<!DOCTYPE html>\n${doc.documentElement.outerHTML}`,
     stats,
     articleFound,
+    unlocked,
   };
 }
 
@@ -359,7 +381,11 @@ export function finalizeRendered(doc: Document, state: ContentState) {
     return 0;
   }
   let removed = 0;
+  if (state.showFullArticle) {
+    removed += revealClipped(doc, view);
+  }
   const viewportArea = Math.max(1, view.innerWidth * view.innerHeight);
+  const bodyText = Math.max(1, textLength(doc.body));
   doc.body.querySelectorAll<HTMLElement>("*").forEach((element) => {
     if (!element.isConnected || element.closest("[data-ce-keep]")) {
       return;
@@ -368,7 +394,9 @@ export function finalizeRendered(doc: Document, state: ContentState) {
     if (style.position === "fixed") {
       const rect = element.getBoundingClientRect();
       const covers = (rect.width * rect.height) / viewportArea;
-      if (state.removePopups || covers > 0.3) {
+      // A gate can pin the whole story in place under it.
+      const holdsStory = state.showFullArticle && textLength(element) > bodyText * 0.45;
+      if (!holdsStory && (state.removePopups || covers > 0.3)) {
         element.remove();
         removed += 1;
         return;
@@ -390,6 +418,59 @@ export function finalizeRendered(doc: Document, state: ContentState) {
     element.style.setProperty("filter", "none", "important");
   });
   return removed;
+}
+
+function textLength(element: Element) {
+  return element.textContent?.replace(/\s+/g, " ").trim().length ?? 0;
+}
+
+/**
+ * Un-truncates story containers clipped to a few lines and removes the fade drawn over the
+ * cut. Measurements come first so the changes do not force a layout per element.
+ * Returns the number of fade overlays removed.
+ */
+function revealClipped(doc: Document, view: Window) {
+  const clipped: HTMLElement[] = [];
+  const masked: HTMLElement[] = [];
+  const fades: HTMLElement[] = [];
+  doc.body.querySelectorAll<HTMLElement>("*").forEach((element) => {
+    if (element.closest("[data-ce-keep]")) {
+      return;
+    }
+    const style = view.getComputedStyle(element);
+    if (
+      /hidden|clip/.test(`${style.overflow} ${style.overflowY}`) &&
+      element.scrollHeight > element.clientHeight + 40 &&
+      element.querySelectorAll("p").length >= 2
+    ) {
+      clipped.push(element);
+    }
+    const mask = `${style.maskImage} ${style.getPropertyValue("-webkit-mask-image")}`;
+    if (mask.includes("gradient")) {
+      masked.push(element);
+    }
+    if (
+      (style.position === "absolute" || style.position === "fixed") &&
+      style.backgroundImage.includes("linear-gradient") &&
+      textLength(element) < 40 &&
+      !element.querySelector("img, svg, picture, video")
+    ) {
+      fades.push(element);
+    }
+  });
+  for (const element of clipped) {
+    element.style.setProperty("max-height", "none", "important");
+    element.style.setProperty("height", "auto", "important");
+    element.style.setProperty("overflow", "visible", "important");
+  }
+  for (const element of masked) {
+    element.style.setProperty("mask-image", "none", "important");
+    element.style.setProperty("-webkit-mask-image", "none", "important");
+  }
+  for (const element of fades) {
+    element.remove();
+  }
+  return fades.length;
 }
 
 /** The rendered document as standalone HTML, without the editor's own highlight styles. */

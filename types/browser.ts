@@ -1666,6 +1666,8 @@ export type PrintPreset = {
   removePopups: boolean;
   removeSocial: boolean;
   removeMedia: boolean;
+  /** Remove sign-in gates and bring back article text the page loaded but hid. */
+  showFullArticle: boolean;
   /** Percent of the page's text size, 70 to 150. */
   textSize: number;
   imageSize: PrintImageSize;
@@ -1702,6 +1704,8 @@ export type PrintEditorSettings = {
   removePopups: boolean;
   removeSocial: boolean;
   removeMedia: boolean;
+  /** Remove sign-in gates and bring back article text the page loaded but hid. */
+  showFullArticle: boolean;
   /** Percent of the page's text size, 70 to 150. */
   textSize: number;
   imageSize: PrintImageSize;
@@ -2025,6 +2029,8 @@ export type ExtractedPage = {
   byline: string;
   siteName: string;
   published: string;
+  /** JSON-LD, `__NEXT_DATA__` and hydration state the page shipped. Scripts are not in `html`. */
+  embeddedData: string[];
 };
 
 /** Title, author and date read from a page, so a print preset can preview its file name. */

@@ -169,6 +169,16 @@ function PresetFields({
           />
           Title, source and date
         </label>
+        <label id={`settings-print-preset-${preset.id}-full-article`} className="flex items-center gap-2 text-sm text-zinc-200">
+          <input
+            id={`settings-print-preset-${preset.id}-full-article-input`}
+            type="checkbox"
+            className="size-3.5 accent-sky-500"
+            checked={preset.showFullArticle}
+            onChange={(event) => onChange({ showFullArticle: event.target.checked })}
+          />
+          Show full article
+        </label>
       </fieldset>
       <fieldset id={`settings-print-preset-${preset.id}-cleanup`} className="flex flex-col gap-2">
         <legend id={`settings-print-preset-${preset.id}-cleanup-legend`} className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
