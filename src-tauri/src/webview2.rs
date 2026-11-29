@@ -2919,12 +2919,14 @@ fn attach_adblock(
 ) -> windows::core::Result<()> {
     let mut token = 0i64;
     unsafe {
-        // Without source kinds, requests made inside iframes skip the event.
+        // Without source kinds, requests made inside iframes skip the event. Worker fetches
+        // stay out: an intercepted service-worker fetch can fail `respondWith`, and Gmail's
+        // icons then never paint until a reload.
         match core.cast::<ICoreWebView2_22>() {
             Ok(core22) => core22.AddWebResourceRequestedFilterWithRequestSourceKinds(
                 windows::core::w!("*"),
                 COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-                COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+                COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_DOCUMENT,
             )?,
             Err(_) => core.AddWebResourceRequestedFilter(
                 windows::core::w!("*"),
@@ -3051,25 +3053,21 @@ fn attach_adblock(
                     args.SetResponse(&response)?;
                     return Ok(());
                 }
-                // Reading request headers marks them modified. A modified request skips the
-                // HTTP cache, so a service worker's `respondWith` fails with `ERR_CACHE_MISS`
-                // and the page stays blank until a reload bypasses that cache. Blocking
-                // already happened above. Google's own navigations are left untouched for
-                // the same reason: mail.google.com and www.google.com paint only after a
+                // Reading request headers marks them modified, and a modified request skips the
+                // HTTP cache. Blocking already happened above. Google's own requests are left
+                // untouched: mail.google.com and www.google.com paint only after a
                 // cache-bypassing refresh when their document request was modified.
-                if !service_worker_request(&args) {
-                    let hints = client_hints_matter(context) && !site_keeps_its_cache(&uri);
-                    let referrer =
-                        crate::page_rules::control_for(&request_app, &page).referrer != "default";
-                    if hints || referrer {
-                        if let Ok(request) = args.Request() {
-                            if let Ok(headers) = request.Headers() {
-                                if hints {
-                                    strip_webview_client_hints(&headers);
-                                }
-                                if referrer {
-                                    apply_referrer(&request_app, &page, &uri, &headers);
-                                }
+                let hints = client_hints_matter(context) && !site_keeps_its_cache(&uri);
+                let referrer =
+                    crate::page_rules::control_for(&request_app, &page).referrer != "default";
+                if hints || referrer {
+                    if let Ok(request) = args.Request() {
+                        if let Ok(headers) = request.Headers() {
+                            if hints {
+                                strip_webview_client_hints(&headers);
+                            }
+                            if referrer {
+                                apply_referrer(&request_app, &page, &uri, &headers);
                             }
                         }
                     }
@@ -3698,8 +3696,7 @@ fn form_escape(value: &str) -> String {
 
 /// Images, stylesheets, fonts, and media keep the headers WebView2 gave them.
 ///
-/// `GetHeader` marks the request modified. A modified request skips the HTTP cache, so
-/// Gmail's service worker fails the icon with `ERR_CACHE_MISS` and the picture never paints.
+/// `GetHeader` marks the request modified, and a modified request skips the HTTP cache.
 /// Scripts and documents still need the WebView2 brand removed: Prime Video's player CDN
 /// answers 403 when `Sec-CH-UA` names it. Google's own hosts are excluded separately by
 /// `site_keeps_its_cache`, because modifying those requests is what makes the page need a
@@ -3747,16 +3744,6 @@ fn site_keeps_its_cache(url: &str) -> bool {
                 .strip_suffix(suffix)
                 .is_some_and(|rest| rest.ends_with('.'))
     })
-}
-
-/// The fetch a service worker makes for a cached icon. Touching it breaks `respondWith`.
-fn service_worker_request(args: &ICoreWebView2WebResourceRequestedEventArgs) -> bool {
-    let Ok(args) = args.cast::<ICoreWebView2WebResourceRequestedEventArgs2>() else {
-        return false;
-    };
-    let mut kind = COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS::default();
-    unsafe { args.RequestedSourceKind(&mut kind) }.is_ok()
-        && kind.contains(COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_SERVICE_WORKER)
 }
 
 /// Drops the WebView2 client-hint brand before the request leaves.
