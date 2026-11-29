@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, Crosshair, ExternalLink } from "lucide-react";
 import { IconButton } from "@/components/IconButton";
 import {
@@ -19,6 +19,10 @@ import { PriceSparkline } from "@/built_in_extensions/shopping/PriceSparkline";
 import { errorText } from "../use-page-tool";
 import { TrackedSection } from "./TrackedSection";
 import { useCoupons } from "./use-coupons";
+
+/** Keeps Compare Prices results when switching tabs and coming back to the same page. */
+const dealsByUrl = new Map<string, ShoppingDeals>();
+const dealsBusyByUrl = new Set<string>();
 
 function samePage(item: ProductPrice, url: string) {
   if (!url || !item.url) {
@@ -44,9 +48,10 @@ export function ShoppingPanel() {
   const [items, setItems] = useState<ProductPrice[]>([]);
   const [listError, setListError] = useState("");
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [deals, setDeals] = useState<ShoppingDeals | null>(null);
+  const [busy, setBusy] = useState(() => (url ? dealsBusyByUrl.has(url) : false));
+  const [deals, setDeals] = useState<ShoppingDeals | null>(() => (url ? dealsByUrl.get(url) ?? null : null));
   const coupons = useCoupons(tab?.id, url);
+  const urlRef = useRef(url);
 
   useEffect(() => {
     void listPrices()
@@ -59,7 +64,9 @@ export function ShoppingPanel() {
   }, []);
 
   useEffect(() => {
-    setDeals(null);
+    urlRef.current = url;
+    setDeals(url ? dealsByUrl.get(url) ?? null : null);
+    setBusy(url ? dealsBusyByUrl.has(url) : false);
     setError("");
   }, [url]);
 
@@ -88,12 +95,28 @@ export function ShoppingPanel() {
     if (!tab) {
       return;
     }
+    const forUrl = tab.url;
+    dealsBusyByUrl.add(forUrl);
     setBusy(true);
     setError("");
     void findDeals(tab.id, force)
-      .then(setDeals)
-      .catch((reason: unknown) => setError(errorText(reason)))
-      .finally(() => setBusy(false));
+      .then((next) => {
+        dealsByUrl.set(forUrl, next);
+        if (urlRef.current === forUrl) {
+          setDeals(next);
+        }
+      })
+      .catch((reason: unknown) => {
+        if (urlRef.current === forUrl) {
+          setError(errorText(reason));
+        }
+      })
+      .finally(() => {
+        dealsBusyByUrl.delete(forUrl);
+        if (urlRef.current === forUrl) {
+          setBusy(false);
+        }
+      });
   };
 
   return (

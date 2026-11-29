@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Crosshair, ExternalLink } from "lucide-react";
 import { Button } from "@/components/Button";
 import { IconButton } from "@/components/IconButton";
@@ -57,8 +57,40 @@ export function DealList({
   /** Skips coupons and opens on lower prices at other stores. */
   pricesOnly?: boolean;
 }) {
-  const [focus, setFocus] = useState<"coupons" | "prices" | null>(pricesOnly ? "prices" : null);
+  const [focus, setFocus] = useState<"coupons" | "prices" | null>(() => {
+    if (pricesOnly) {
+      return "prices";
+    }
+    if (coupons?.search || coupons?.busy) {
+      return "coupons";
+    }
+    if (deals) {
+      return "prices";
+    }
+    return null;
+  });
   const [hidden, setHidden] = useState(false);
+
+  // Coming back to a page that still has results (or a search in flight) reopens them.
+  useEffect(() => {
+    if (pricesOnly) {
+      if (deals) {
+        setFocus("prices");
+        setHidden(false);
+      }
+      return;
+    }
+    if (coupons?.search || coupons?.busy) {
+      setFocus("coupons");
+      setHidden(false);
+      return;
+    }
+    if (deals) {
+      setFocus("prices");
+      setHidden(false);
+    }
+  }, [coupons?.busy, coupons?.search, coupons?.store, deals, pricesOnly]);
+
   const couponSearch = coupons ? coupons.search : dealCoupons(deals);
   const couponBusy = coupons ? coupons.busy : busy;
   const checkedAt = focus === "coupons" ? couponSearch?.checkedAt : deals?.checkedAt;

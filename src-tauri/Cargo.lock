@@ -358,7 +358,7 @@ dependencies = [
 
 [[package]]
 name = "ce-browser"
-version = "0.1.149"
+version = "0.1.150"
 dependencies = [
  "aes-gcm",
  "argon2",

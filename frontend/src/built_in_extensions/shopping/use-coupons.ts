@@ -16,6 +16,30 @@ const FIELD_RECHECK_MS = [1500, 4000];
 const RECENT_FAIL_MS = 24 * 60 * 60 * 1000;
 const SEARCH_LOG_LIMIT = 40;
 
+type StoreSession = {
+  search: CouponSearch | null;
+  busy: boolean;
+  error: string;
+  searchProgress: CouponSearchProgress | null;
+  /** Finished search steps, oldest first. */
+  searchLog: CouponSearchProgress[];
+};
+
+/** Survives tab switches in the shopping panel so Find Coupons can finish in the background. */
+const sessions = new Map<string, StoreSession>();
+
+function emptySession(): StoreSession {
+  return { search: null, busy: false, error: "", searchProgress: null, searchLog: [] };
+}
+
+function readSession(store: string): StoreSession {
+  return sessions.get(store) ?? emptySession();
+}
+
+function writeSession(store: string, patch: Partial<StoreSession>) {
+  sessions.set(store, { ...readSession(store), ...patch });
+}
+
 /** Codes worth trying: everything except codes that failed on this store in the last day, unless all of them did. */
 export function codesToTry(search: CouponSearch) {
   const now = Date.now();
@@ -30,36 +54,46 @@ export function tryRunning(progress: CouponTryProgress | null) {
 /** Store-wide coupon search and the Try all codes run for the tab `tabId`. */
 export function useCoupons(tabId: number | undefined, url: string) {
   const store = siteDomain(url);
-  const [search, setSearch] = useState<CouponSearch | null>(null);
-  const [busy, setBusy] = useState(false);
+  const initial = store ? readSession(store) : emptySession();
+  const [search, setSearch] = useState<CouponSearch | null>(initial.search);
+  const [busy, setBusy] = useState(initial.busy);
   const [trying, setTrying] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(initial.error);
   const [progress, setProgress] = useState<CouponTryProgress | null>(null);
   const [field, setField] = useState<CouponField | null>(null);
-  const [searchProgress, setSearchProgress] = useState<CouponSearchProgress | null>(null);
-  /** Finished search steps, oldest first. */
-  const [searchLog, setSearchLog] = useState<CouponSearchProgress[]>([]);
+  const [searchProgress, setSearchProgress] = useState<CouponSearchProgress | null>(initial.searchProgress);
+  const [searchLog, setSearchLog] = useState<CouponSearchProgress[]>(initial.searchLog);
   const tabRef = useRef(tabId);
+  const storeRef = useRef(store);
 
   useEffect(() => {
     tabRef.current = tabId;
   }, [tabId]);
 
   useEffect(() => {
-    setSearch(null);
-    setError("");
-    setSearchProgress(null);
-    setSearchLog([]);
+    storeRef.current = store;
+    const cached = store ? readSession(store) : emptySession();
+    setSearch(cached.search);
+    setBusy(cached.busy);
+    setError(cached.error);
+    setSearchProgress(cached.searchProgress);
+    setSearchLog(cached.searchLog);
   }, [store]);
 
   useEffect(() => {
     const listen = onCouponSearchProgress((next) => {
-      if (next.tabId !== tabRef.current) {
+      if (!next.store) {
+        return;
+      }
+      const prior = readSession(next.store);
+      const searchLog = next.outcome ? [...prior.searchLog, next].slice(-SEARCH_LOG_LIMIT) : prior.searchLog;
+      writeSession(next.store, { searchProgress: next, searchLog });
+      if (next.store !== storeRef.current) {
         return;
       }
       setSearchProgress(next);
       if (next.outcome) {
-        setSearchLog((log) => [...log, next].slice(-SEARCH_LOG_LIMIT));
+        setSearchLog(searchLog);
       }
     });
     return () => {
@@ -69,6 +103,7 @@ export function useCoupons(tabId: number | undefined, url: string) {
 
   useEffect(() => {
     setProgress(null);
+    setTrying(false);
   }, [tabId]);
 
   useEffect(() => {
@@ -103,19 +138,40 @@ export function useCoupons(tabId: number | undefined, url: string) {
 
   const find = useCallback(
     (force: boolean) => {
-      if (tabId === undefined) {
+      if (tabId === undefined || !store) {
         return;
       }
+      const forStore = store;
+      writeSession(forStore, { busy: true, error: "", searchProgress: null, searchLog: [] });
       setBusy(true);
       setError("");
       setSearchProgress(null);
       setSearchLog([]);
       void findCoupons(tabId, force)
-        .then(setSearch)
-        .catch((reason: unknown) => setError(errorText(reason)))
-        .finally(() => setBusy(false));
+        .then((result) => {
+          writeSession(result.store || forStore, {
+            search: result,
+            busy: false,
+            error: "",
+            searchProgress: null,
+          });
+          if (storeRef.current === (result.store || forStore)) {
+            setSearch(result);
+            setBusy(false);
+            setError("");
+            setSearchProgress(null);
+          }
+        })
+        .catch((reason: unknown) => {
+          const message = errorText(reason);
+          writeSession(forStore, { busy: false, error: message });
+          if (storeRef.current === forStore) {
+            setBusy(false);
+            setError(message);
+          }
+        });
     },
-    [tabId],
+    [store, tabId],
   );
 
   const tryAll = useCallback(() => {
@@ -126,6 +182,7 @@ export function useCoupons(tabId: number | undefined, url: string) {
     if (codes.length === 0) {
       return;
     }
+    const forStore = search.store;
     setTrying(true);
     setError("");
     setProgress({
@@ -141,8 +198,20 @@ export function useCoupons(tabId: number | undefined, url: string) {
       message: "",
     });
     void tryCoupons(tabId, codes)
-      .then(setSearch)
-      .catch((reason: unknown) => setError(errorText(reason)))
+      .then((result) => {
+        writeSession(result.store || forStore, { search: result, error: "" });
+        if (storeRef.current === (result.store || forStore)) {
+          setSearch(result);
+          setError("");
+        }
+      })
+      .catch((reason: unknown) => {
+        const message = errorText(reason);
+        writeSession(forStore, { error: message });
+        if (storeRef.current === forStore) {
+          setError(message);
+        }
+      })
       .finally(() => setTrying(false));
   }, [field?.currency, search, tabId, trying]);
 
@@ -155,9 +224,21 @@ export function useCoupons(tabId: number | undefined, url: string) {
       if (!search) {
         return;
       }
-      void setStoreCouponFeedback(search.store, code, action)
-        .then(setSearch)
-        .catch((reason: unknown) => setError(errorText(reason)));
+      const forStore = search.store;
+      void setStoreCouponFeedback(forStore, code, action)
+        .then((result) => {
+          writeSession(result.store || forStore, { search: result });
+          if (storeRef.current === (result.store || forStore)) {
+            setSearch(result);
+          }
+        })
+        .catch((reason: unknown) => {
+          const message = errorText(reason);
+          writeSession(forStore, { error: message });
+          if (storeRef.current === forStore) {
+            setError(message);
+          }
+        });
     },
     [search],
   );
