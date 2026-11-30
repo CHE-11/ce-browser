@@ -43,7 +43,7 @@ function indexAfterMove(tree: BookmarkTree | null, bookmarkId: string, place: Bo
   return place.index;
 }
 
-/** The star adds the page right away, beside the last bookmark this editor saved. Done keeps the rename, move, or address and remembers that place. Cancel drops a bookmark this editor just added and leaves an existing one as it was. */
+/** The star adds the page right away, beside the last bookmark this editor saved. Done keeps the rename, move, or address and remembers that place. Cancel or Escape drops a bookmark this editor just added and leaves an existing one as it was. */
 export function BookmarkEditor({ url, title }: BookmarkEditorProps) {
   const { tree, loaded } = useBookmarksState();
   const { settings, loaded: settingsLoaded } = useSettingsState();
@@ -274,6 +274,22 @@ export function BookmarkEditor({ url, title }: BookmarkEditorProps) {
     }
     await closePopup();
   };
+  const cancelRef = useRef(cancel);
+  cancelRef.current = cancel;
+  const overlayOpen = useRef(false);
+  overlayOpen.current = menu !== null || compose !== null;
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || overlayOpen.current) {
+        return;
+      }
+      event.preventDefault();
+      void cancelRef.current();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
 
   const toggleAllFolders = () => {
     foldToken.current += 1;

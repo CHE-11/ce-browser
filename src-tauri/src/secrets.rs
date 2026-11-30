@@ -74,20 +74,20 @@ pub fn store_key(app: &AppHandle, provider: &str, key: &str) -> Result<(), Strin
     let ciphertext =
         protect(key).map_err(|_| "Couldn't save the key on this computer.".to_string())?;
     let encoded = base64::engine::general_purpose::STANDARD.encode(ciphertext);
-    let mut file = read_file(app);
-    file.keys.retain(|slot| slot.provider != provider);
-    file.keys.push(SecretSlot {
-        provider,
-        ciphertext: encoded,
-    });
-    write_file(app, &file)
+    files::update_json(&secret_path(app), |file: &mut SecretFile| {
+        file.keys.retain(|slot| slot.provider != provider);
+        file.keys.push(SecretSlot {
+            provider,
+            ciphertext: encoded,
+        });
+    })
 }
 
 pub fn clear_key(app: &AppHandle, provider: &str) -> Result<(), String> {
     let provider = clean_provider(provider);
-    let mut file = read_file(app);
-    file.keys.retain(|slot| slot.provider != provider);
-    write_file(app, &file)
+    files::update_json(&secret_path(app), |file: &mut SecretFile| {
+        file.keys.retain(|slot| slot.provider != provider);
+    })
 }
 
 /// Saved key, or the provider's environment variable when nothing is saved.
@@ -185,24 +185,22 @@ pub fn vault_store(app: &AppHandle, name: &str, value: &str) -> Result<(), Strin
     let ciphertext =
         protect(value).map_err(|_| "Couldn't save the secret on this computer.".to_string())?;
     let encoded = base64::engine::general_purpose::STANDARD.encode(ciphertext);
-    let path = vault_path(app);
-    let mut file: SecretFile = files::read_json(&path);
-    file.keys.retain(|slot| slot.provider != name);
-    file.keys.push(SecretSlot {
-        provider: name,
-        ciphertext: encoded,
-    });
-    files::write_json(&path, &file)
+    files::update_json(&vault_path(app), |file: &mut SecretFile| {
+        file.keys.retain(|slot| slot.provider != name);
+        file.keys.push(SecretSlot {
+            provider: name,
+            ciphertext: encoded,
+        });
+    })
 }
 
 pub fn vault_clear(app: &AppHandle, name: &str) -> Result<(), String> {
     let Some(name) = clean_secret_name(name) else {
         return Ok(());
     };
-    let path = vault_path(app);
-    let mut file: SecretFile = files::read_json(&path);
-    file.keys.retain(|slot| slot.provider != name);
-    files::write_json(&path, &file)
+    files::update_json(&vault_path(app), |file: &mut SecretFile| {
+        file.keys.retain(|slot| slot.provider != name);
+    })
 }
 
 /// The plain value of a vault entry. Callers must not log it, return it, or send it to a model.
@@ -269,10 +267,6 @@ pub fn copy_keys(app: &AppHandle, from_id: &str, to_id: &str) -> Result<(), Stri
 
 fn read_file(app: &AppHandle) -> SecretFile {
     files::read_json(&secret_path(app))
-}
-
-fn write_file(app: &AppHandle, file: &SecretFile) -> Result<(), String> {
-    files::write_json(&secret_path(app), file)
 }
 
 fn read_plain(app: &AppHandle, provider: &str) -> Result<Option<String>, ()> {

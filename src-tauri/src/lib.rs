@@ -20,6 +20,7 @@ mod extension_store;
 mod extensions;
 mod external_apps;
 mod favicons;
+mod file_lock;
 mod files;
 mod find;
 mod hang_guard;

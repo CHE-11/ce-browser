@@ -316,10 +316,12 @@ fn changed(app: &AppHandle, persist: bool) {
     let items = list(app);
     if persist {
         let saved: Vec<DownloadItem> = items.iter().take(MAX_HISTORY).cloned().collect();
-        let _ = files::write_json(
+        if let Err(error) = files::write_json(
             &paths::data_file(app, FILE),
             &DownloadsFile { items: saved },
-        );
+        ) {
+            eprintln!("downloads: {error}");
+        }
     }
     let _ = app.emit("downloads-changed", &items);
     crate::host_extensions::note_downloads(app);

@@ -242,10 +242,11 @@ fn save_now(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     };
     // Read again so a frame another computer saved since startup stays in the file.
-    let path = paths::data_file(app, FILE);
-    let mut store: WindowStore = files::read_json(&path);
-    remember(&mut store, &crate::downloads::computer_name(), frame);
-    files::write_json(&path, &store)
+    // Read again so a frame another computer saved since startup stays in the file.
+    let computer = crate::downloads::computer_name();
+    files::update_json(&paths::data_file(app, FILE), |store: &mut WindowStore| {
+        remember(store, &computer, frame)
+    })
 }
 
 /// This computer's frame. A shared older file still applies when nobody has a named entry.

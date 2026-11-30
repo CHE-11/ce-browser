@@ -833,17 +833,17 @@ pub fn install_site(app: &AppHandle, id: u32) -> Result<(), String> {
         icon.as_deref(),
         &model,
     )?;
-    let mut file: AppFile = files::read_json(&paths::data_file(app, APPS_FILE));
-    file.apps.retain(|site| site.id != site_id);
-    file.apps.insert(
-        0,
-        SiteApp {
-            id: site_id,
-            name,
-            url,
-        },
-    );
-    files::write_json(&paths::data_file(app, APPS_FILE), &file)
+    files::update_json(&paths::data_file(app, APPS_FILE), |file: &mut AppFile| {
+        file.apps.retain(|site| site.id != site_id);
+        file.apps.insert(
+            0,
+            SiteApp {
+                id: site_id,
+                name,
+                url,
+            },
+        );
+    })
 }
 
 fn find_app(app: &AppHandle, id: &str) -> Option<SiteApp> {

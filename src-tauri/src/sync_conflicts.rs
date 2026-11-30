@@ -11,7 +11,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter};
 
-use crate::{bookmarks, files, history, paths, profiles, settings};
+use crate::{bookmarks, file_lock, files, history, paths, profiles, settings};
 
 const WATCHED: &[&str] = &[
     "bookmarks.json",
@@ -118,9 +118,23 @@ struct HistoryDoc {
 
 static PENDING: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-fn gate() -> std::sync::MutexGuard<'static, ()> {
+/// Held while the ledger, the conflict list or `sync-base` is read or written. Every profile
+/// process on this computer shares those files, so the gate is machine-wide.
+struct Gate {
+    _machine: Option<file_lock::FileLock>,
+    _local: std::sync::MutexGuard<'static, ()>,
+}
+
+fn gate() -> Gate {
     static LOCK: Mutex<()> = Mutex::new(());
-    LOCK.lock().unwrap_or_else(|error| error.into_inner())
+    let local = LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let machine = file_lock::named("sync-gate")
+        .inspect_err(|error| eprintln!("sync gate: {error}"))
+        .ok();
+    Gate {
+        _machine: machine,
+        _local: local,
+    }
 }
 
 /// A reload that did not finish should not keep blocking the next save.
@@ -190,7 +204,7 @@ pub fn store(app: &AppHandle, path: &Path, value: &impl Serialize) -> Result<Syn
     let machine = machine_id(app);
     let mut ledger = load_ledger(app);
     let mut conflicts = load_conflicts(app);
-    let disk = read_doc(path);
+    let disk = read_doc_checked(path)?;
 
     let settings_file = key.ends_with("settings.json");
     if let Some(index) = conflicts
@@ -1405,7 +1419,23 @@ fn write_canonical(value: &Value, out: &mut String) {
 }
 
 fn read_doc(path: &Path) -> Option<DiskDoc> {
-    let bytes = fs::read(path).ok()?;
+    read_doc_checked(path).ok().flatten()
+}
+
+/// `Err` while another program keeps the file open, so a save does not mistake a busy file
+/// for a missing one and write over it.
+fn read_doc_checked(path: &Path) -> Result<Option<DiskDoc>, String> {
+    match files::read_settled(path) {
+        Ok(files::Settled::Json(bytes)) => Ok(parse_doc(bytes)),
+        Ok(files::Settled::Missing | files::Settled::Damaged) => Ok(None),
+        Err(error) => Err(format!(
+            "{} is in use by another program: {error}",
+            path.display()
+        )),
+    }
+}
+
+fn parse_doc(bytes: Vec<u8>) -> Option<DiskDoc> {
     let mut value: Value = serde_json::from_slice(&bytes).ok()?;
     let stamp = value
         .as_object_mut()
@@ -1449,12 +1479,7 @@ fn write_stamped(path: &Path, content: &Value, stamp: &SyncStamp) -> Result<Vec<
 }
 
 fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    let temp = path.with_extension("json.push");
-    fs::write(&temp, bytes).map_err(|error| error.to_string())?;
-    fs::rename(&temp, path).map_err(|error| error.to_string())
+    files::write_bytes_atomic(path, bytes)
 }
 
 fn ledger_path(app: &AppHandle) -> PathBuf {
@@ -1487,15 +1512,14 @@ fn base_path(app: &AppHandle, key: &str) -> PathBuf {
 }
 
 fn save_base(app: &AppHandle, key: &str, bytes: &[u8]) {
-    let path = base_path(app, key);
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let _ = fs::write(path, bytes);
+    let _ = files::write_bytes_atomic(&base_path(app, key), bytes);
 }
 
 fn read_base(app: &AppHandle, key: &str) -> Option<Vec<u8>> {
-    fs::read(base_path(app, key)).ok()
+    match files::read_settled(&base_path(app, key)) {
+        Ok(files::Settled::Json(bytes)) => Some(bytes),
+        _ => None,
+    }
 }
 
 fn read_base_value(app: &AppHandle, key: &str) -> Option<Value> {
@@ -1509,6 +1533,7 @@ fn read_base_value(app: &AppHandle, key: &str) -> Option<Value> {
 
 fn machine_id(app: &AppHandle) -> String {
     let path = paths::root_data_dir(app).join("machine-id.json");
+    let _lock = file_lock::lock(&path);
     if let Ok(text) = fs::read_to_string(&path)
         && let Ok(value) = serde_json::from_str::<Value>(&text)
         && let Some(id) = value.get("id").and_then(|id| id.as_str())

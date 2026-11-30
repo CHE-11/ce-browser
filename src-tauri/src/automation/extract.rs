@@ -688,10 +688,12 @@ pub fn rename(app: &AppHandle, id: &str, name: &str) -> Result<(), String> {
     if name.is_empty() {
         return Err("Enter a name.".into());
     }
+    let path = dataset_path(app, id)?;
+    let _lock = crate::file_lock::lock(&path)?;
     let mut dataset = get(app, id)?;
     dataset.info.name = name.clone();
     dataset.info.updated = now_ms();
-    files::write_json(&dataset_path(app, id)?, &dataset)?;
+    files::write_json(&path, &dataset)?;
     flows::with_store(app, |store| {
         if let Some(item) = store.datasets.iter_mut().find(|item| item.id == id) {
             item.name = name;

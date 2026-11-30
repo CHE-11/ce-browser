@@ -146,10 +146,14 @@ pub fn active_id() -> String {
 
 pub fn init(app: &AppHandle) {
     crate::sync_conflicts::note(app, &registry_path(app));
-    let mut file = load(app);
-    if ensure_default(&mut file) {
-        let _ = save(app, &file);
-    }
+    let file = {
+        let _registry = registry_lock();
+        let mut file = load(app);
+        if ensure_default(&mut file) {
+            let _ = save(app, &file);
+        }
+        file
+    };
     let requested = REQUESTED.lock().expect("profile args").clone();
     let explicit =
         !requested.is_empty() && file.profiles.iter().any(|profile| profile.id == requested);
@@ -273,6 +277,7 @@ pub fn set_icon(
     icon_id: &str,
     path: Option<&str>,
 ) -> Result<Vec<ProfileInfo>, String> {
+    let _registry = registry_lock();
     let mut file = load(app);
     let Some(index) = file.profiles.iter().position(|profile| profile.id == id) else {
         return Err("That profile no longer exists.".into());
@@ -310,6 +315,7 @@ pub fn set_icon_color(
     if !color_id.is_empty() && color_id != "default" && !crate::profile_icons::is_color(color_id) {
         return Err("That color is not available.".into());
     }
+    let _registry = registry_lock();
     let mut file = load(app);
     let Some(index) = file.profiles.iter().position(|profile| profile.id == id) else {
         return Err("That profile no longer exists.".into());
@@ -411,6 +417,7 @@ fn store_icon(dir: &Path, previous: &str, image: &image::RgbaImage) -> Result<St
 }
 
 pub fn pin_taskbar(app: &AppHandle, id: &str) -> Result<Vec<ProfileInfo>, String> {
+    let _registry = registry_lock();
     let mut file = load(app);
     let Some(index) = file.profiles.iter().position(|profile| profile.id == id) else {
         return Err("That profile no longer exists.".into());
@@ -501,6 +508,7 @@ pub fn create_closed(app: &AppHandle, name: &str) -> Result<String, String> {
     if name.chars().count() > 64 {
         return Err("That profile name is too long.".into());
     }
+    let _registry = registry_lock();
     let mut file = load(app);
     let id = unique_id(&file, name);
     let folder = unique_directory_name(name, &id, &taken_folders(&file));
@@ -1053,6 +1061,7 @@ fn apply_copied_icon(app: &AppHandle, source: &ProfileRecord, new_id: &str) -> R
     if source.icon.is_empty() && source.icon_file.is_empty() && source.icon_color.is_empty() {
         return Ok(());
     }
+    let _registry = registry_lock();
     let mut file = load(app);
     let record = file
         .profiles
@@ -1120,6 +1129,7 @@ pub fn save_shortcut(app: &AppHandle, id: &str, path: &Path) -> Result<(), Strin
 }
 
 pub fn install_shortcut_for(app: &AppHandle, id: &str) -> Result<Vec<ProfileInfo>, String> {
+    let _registry = registry_lock();
     let mut file = load(app);
     let profile = file
         .profiles
@@ -1167,6 +1177,7 @@ pub fn delete(app: &AppHandle, id: &str) -> Result<Vec<ProfileInfo>, String> {
     if id == active_id() || profile_is_open(id) {
         return Err("Close that profile before removing it.".into());
     }
+    let _registry = registry_lock();
     let mut file = load(app);
     let Some(index) = file.profiles.iter().position(|profile| profile.id == id) else {
         return Err("That profile no longer exists.".into());
@@ -1545,6 +1556,15 @@ fn migrate_icon_colors(file: &mut ProfilesFile) {
             profile.icon.clear();
         }
     }
+}
+
+/// Held from `load` to `save` while a profile is changed, so two profile processes cannot each
+/// edit `profiles.json` from the same copy and drop the other's change. Never taken while the
+/// sync gate is held.
+fn registry_lock() -> Option<crate::file_lock::FileLock> {
+    crate::file_lock::named("profiles-registry")
+        .inspect_err(|error| eprintln!("profiles: {error}"))
+        .ok()
 }
 
 fn save(app: &AppHandle, file: &ProfilesFile) -> Result<(), String> {
@@ -2226,6 +2246,7 @@ fn transfer_profiles(
 /// sync folder in `ce-browser`. A folder already in this layout is left unchanged.
 /// Returns true when a profile folder or file moved.
 pub fn migrate_layout(root: &Path, loose_default: bool) -> Result<bool, String> {
+    let _registry = registry_lock();
     let registry = root.join("profiles.json");
     let stored_value = fs::read_to_string(&registry)
         .ok()
