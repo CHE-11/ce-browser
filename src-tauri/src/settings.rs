@@ -254,7 +254,7 @@ pub struct FileHandler {
     pub url: String,
     /// Element id of the file input. Empty uses the first file input on the page.
     pub input_id: String,
-    /// Profile that opens this type. Empty uses an open profile, or the default profile.
+    /// Profile that opens this type when another program opens the file. Empty uses an open profile, or the default profile. A file opened from this profile, including its downloads, stays in this window.
     pub profile: String,
     /// Opens the file in Edge's PDF viewer. Only `pdf` keeps this.
     pub native: bool,

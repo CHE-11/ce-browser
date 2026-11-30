@@ -18,7 +18,7 @@ import {
 const section = SETTINGS_SECTIONS.find((item) => item.id === "settings-file-handlers")!;
 
 const HINT =
-  "PDFs open in the Edge PDF viewer. Any other type loads a page and places the file on its file input. A chosen profile always opens the file. With none chosen, an open profile is used, or the default profile when none are open. Windows lists ce-browser under Open with for these types.";
+  "PDFs open in the Edge PDF viewer. Any other type loads a page and places the file on its file input. A file opened from this profile, including its downloads, stays in this window. A chosen profile is used only when another program opens the file. Any open profile uses an already open profile, or the default profile when none are open. Windows lists ce-browser under Open with for these types.";
 
 const emptyDraft = { extension: "", url: "", inputId: "", profile: "" };
 

@@ -1044,7 +1044,7 @@ export type FileHandler = {
   url: string;
   /** Element id of the file input. Empty uses the first file input on the page. */
   inputId: string;
-  /** Profile id that opens this type. Empty uses an open profile, or the default profile. */
+  /** Profile id that opens this type when another program opens the file. Empty uses an open profile, or the default profile. A file opened from this profile, including its downloads, stays in this window. */
   profile: string;
   /** Opens the file in Edge's PDF viewer. Only pdf uses this. */
   native: boolean;

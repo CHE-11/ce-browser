@@ -440,6 +440,20 @@ fn selected_profile(app: &AppHandle, path: &str) -> Option<String> {
     }
 }
 
+/// Profile an external open is sent to. An open that started in this profile stays here.
+/// A rule applies only when another program opened the file, the profile is set, and it is not already running.
+fn routed_profile(from_profile: bool, rule: Option<&str>, active: &str) -> Option<String> {
+    if from_profile {
+        return None;
+    }
+    let profile = rule.unwrap_or("").trim();
+    if profile.is_empty() || profile == active {
+        None
+    } else {
+        Some(profile.to_string())
+    }
+}
+
 /// The handler row that names a profile for this extension. The default profile's row wins.
 fn chosen_handler(app: &AppHandle, extension: &str) -> Option<settings::FileHandler> {
     let ids = profiles::ids(app);
@@ -504,6 +518,7 @@ fn deliver(app: &AppHandle, profile: &str, path: &str) -> Result<(), String> {
     profiles::launch(profile, &[path.to_string()])
 }
 
+/// Handler for an external open. A row that names a profile wins. Otherwise this profile's row.
 fn handler_for_path(app: &AppHandle, path: &str) -> Option<settings::FileHandler> {
     let extension = Path::new(path).extension().and_then(|ext| ext.to_str())?;
     if let Some(handler) = chosen_handler(app, extension) {
@@ -512,20 +527,21 @@ fn handler_for_path(app: &AppHandle, path: &str) -> Option<settings::FileHandler
     settings::get(app).handler_for(extension).cloned()
 }
 
-/// True when this profile opens that file type in a tab.
-pub fn has_handler(app: &AppHandle, path: &str) -> bool {
-    handler_for_path(app, path).is_some()
+/// This profile's handler for the file. Another profile's rule is ignored.
+fn local_handler(app: &AppHandle, path: &str) -> Option<settings::FileHandler> {
+    let extension = Path::new(path).extension().and_then(|ext| ext.to_str())?;
+    settings::get(app).handler_for(extension).cloned()
 }
 
-/// Opens one handled file in `window`. A download clicked in a browser window stays in that window.
+/// True when this profile has a handler for that file type.
+pub fn has_handler(app: &AppHandle, path: &str) -> bool {
+    local_handler(app, path).is_some()
+}
+
+/// Opens one handled file in `window`. A file opened from this profile, including its downloads, stays here.
 pub fn open_file_in_window(app: &AppHandle, path: &str, window: &str) -> Result<(), String> {
     let path = file_argument(path).ok_or_else(|| "That file can't be opened here.".to_string())?;
-    if let Some(profile) = selected_profile(app, &path)
-        && profile != profiles::active_id()
-    {
-        return deliver(app, &profile, &path);
-    }
-    let handler = handler_for_path(app, &path)
+    let handler = local_handler(app, &path)
         .ok_or_else(|| "No file handler is set for that type.".to_string())?;
     sweep_old_files();
     open_one_file(app, &path, &handler, Some(window))?;
@@ -540,9 +556,11 @@ fn open_files(app: &AppHandle, paths: &[String]) {
     sweep_old_files();
     let mut opened = false;
     for path in paths {
-        if let Some(profile) = selected_profile(app, path)
-            && profile != profiles::active_id()
-        {
+        if let Some(profile) = routed_profile(
+            false,
+            selected_profile(app, path).as_deref(),
+            &profiles::active_id(),
+        ) {
             if let Err(error) = deliver(app, &profile, path) {
                 eprintln!("file: {error}");
             }
@@ -1594,7 +1612,7 @@ pub const NOTIFY_JS: &str = r#"(function () {
 mod tests {
     use super::{
         Launch, chosen_handler_in, handler_matches, hotkey_mods, is_website, launch_from_args,
-        power_is_battery, site_id,
+        power_is_battery, routed_profile, site_id,
     };
     use crate::settings::{FileHandler, default_file_handlers};
 
@@ -1705,6 +1723,20 @@ mod tests {
             ..stock
         };
         assert!(chosen_handler_in(&[("default", &[missing])], "pdf", &known).is_none());
+    }
+
+    #[test]
+    fn an_in_profile_open_stays_and_an_external_open_follows_a_rule() {
+        assert_eq!(routed_profile(true, Some("work"), "default"), None);
+        assert_eq!(routed_profile(true, None, "default"), None);
+        assert_eq!(
+            routed_profile(false, Some("work"), "default").as_deref(),
+            Some("work")
+        );
+        assert_eq!(routed_profile(false, Some("default"), "default"), None);
+        assert_eq!(routed_profile(false, Some(""), "default"), None);
+        assert_eq!(routed_profile(false, Some("  "), "default"), None);
+        assert_eq!(routed_profile(false, None, "default"), None);
     }
 
     #[test]
