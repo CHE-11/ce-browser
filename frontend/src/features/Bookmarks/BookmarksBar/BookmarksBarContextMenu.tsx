@@ -94,7 +94,7 @@ function dividerInsertIndex(
   return after ? Math.min(children.length, index + 1) : index;
 }
 
-/** Top-left of this menu. The add and rename forms replace it there. */
+/** Top-left of this menu. Add and rename open here. Rename keeps the folder menu under it. */
 const MENU_CORNER = { x: 0, y: 0 };
 
 function deleteLabel(kind: BookmarkMenuTarget["kind"]) {
@@ -172,7 +172,8 @@ export function BookmarksBarContextMenuItems({
       return;
     }
     const params = new URLSearchParams({ id: target.id });
-    void openPopup("bookmark-rename", MENU_CORNER, { params: params.toString() });
+    // This menu goes away. The folder list it opened from stays up.
+    void openPopup("bookmark-rename", MENU_CORNER, { params: params.toString(), replace: true });
   };
 
   const addToStartupPins = async () => {

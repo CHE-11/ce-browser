@@ -809,6 +809,8 @@ export type PopupRequest = {
   focus?: boolean;
   /** Opens beside the popup that asks instead of replacing it. */
   child?: boolean;
+  /** Replaces the popup that asks and keeps the menus under it. */
+  replace?: boolean;
   /** Logical px. The popup is at least this wide. */
   minWidth?: number;
 };

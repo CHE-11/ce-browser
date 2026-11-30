@@ -1,6 +1,6 @@
 import { Button } from "@/components/Button";
 import { PopupFrame } from "@/components/PopupFrame";
-import { closePopup, updateBookmark } from "@/lib/browser-client";
+import { closeThisPopup, updateBookmark } from "@/lib/browser-client";
 import { findFolder, useBookmarksState } from "@/lib/use-browser";
 import { useEffect, useRef, useState } from "react";
 
@@ -37,7 +37,7 @@ export function BookmarkRename({ id }: BookmarkRenameProps) {
     }
     try {
       await updateBookmark(node.id, name.trim(), node.url);
-      await closePopup();
+      await closeThisPopup();
     } catch (reason) {
       setError(String(reason));
     }
@@ -78,7 +78,7 @@ export function BookmarkRename({ id }: BookmarkRenameProps) {
           </p>
         ) : null}
         <div id="bookmark-rename-actions" className="flex justify-end gap-2">
-          <Button id="bookmark-rename-cancel" variant="ghost" onClick={() => void closePopup()}>
+          <Button id="bookmark-rename-cancel" variant="ghost" onClick={() => void closeThisPopup()}>
             Cancel
           </Button>
           <Button id="bookmark-rename-save" type="submit" variant="primary" disabled={!node || !valid}>

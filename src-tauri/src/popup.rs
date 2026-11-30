@@ -91,6 +91,9 @@ pub struct PopupRequest {
     /// Opens one level above the popup that asked, instead of replacing every popup.
     #[serde(default)]
     pub child: bool,
+    /// Replaces the popup that asked and keeps the menus under it. Ignored when `child` is set.
+    #[serde(default)]
+    pub replace: bool,
     /// Logical px. The omnibox is at least as wide as the address field.
     #[serde(default)]
     pub min_width: f64,
@@ -668,12 +671,36 @@ pub fn open(app: &AppHandle, sender: &Webview, request: PopupRequest) -> Result<
         width: rect.width.max(0.0) * scale,
         height: rect.height.max(0.0) * scale,
     };
-    let parent = if request.child {
-        depth_of(app, &window, &sender_label)
+    let depth = open_depth(
+        request.child,
+        request.replace,
+        depth_of(app, &window, &sender_label),
+    );
+    open_at(app, &window, anchor, request, depth)
+}
+
+/// The rename popup's window, when opening `kind` at `depth` would close it.
+fn rename_kept_open(app: &AppHandle, window: &str, depth: usize, kind: &str) -> Option<String> {
+    if kind != "bookmark-folder" && kind != "bookmarks-bar-menu" {
+        return None;
+    }
+    with(app, |state| {
+        let stack = state.stacks.get(window)?;
+        let top = stack.levels.last()?;
+        (top.kind == "bookmark-rename" && depth < stack.levels.len()).then(|| top.label.clone())
+    })
+}
+
+/// Stack index for a new popup. `sender` is missing when the browser UI asked.
+/// A child sits above the sender. `replace` takes the sender's place and leaves its parents.
+fn open_depth(child: bool, replace: bool, sender: Option<usize>) -> usize {
+    if child {
+        sender.map_or(0, |level| level + 1)
+    } else if replace {
+        sender.unwrap_or(0)
     } else {
-        None
-    };
-    open_at(app, &window, anchor, request, parent)
+        0
+    }
 }
 
 /// Opens a popup at a point in a page view, `x` and `y` being physical px inside the page.
@@ -700,9 +727,10 @@ pub fn open_from_page(
         placement: "point".into(),
         focus: true,
         child: false,
+        replace: false,
         min_width: 0.0,
     };
-    open_at(app, &window, anchor, request, None)
+    open_at(app, &window, anchor, request, 0)
 }
 
 fn depth_of(app: &AppHandle, window: &str, label: &str) -> Option<usize> {
@@ -735,10 +763,14 @@ fn open_at(
     window: &str,
     anchor: Bounds,
     request: PopupRequest,
-    parent: Option<usize>,
+    depth: usize,
 ) -> Result<bool, String> {
-    let depth = parent.map_or(0, |level| level + 1);
     let key = format!("{}?{}", request.kind, request.params);
+    // Hovering the folder list must not replace the rename popup sitting on top of it.
+    if let Some(label) = rename_kept_open(app, window, depth, &request.kind) {
+        focus_popup(app, &label);
+        return Ok(true);
+    }
     if depth == 0 && request.focus && toggles(app, window, &key) {
         close_all(app, window, true);
         with(app, |state| {
@@ -880,6 +912,11 @@ fn open_at(
     );
     if depth == 0 {
         emit_change(app, Some(request.kind), Some(request.params));
+    }
+    if request.replace && depth > 0 {
+        // Parking the menu that had the keyboard hands it to the browser window. That blur
+        // would close this stack before the new popup is on screen. Hold the menu under it.
+        focus_level(app, window, depth - 1);
     }
     Ok(true)
 }
@@ -2057,6 +2094,16 @@ mod tests {
                 height: 750.0,
             })
         );
+    }
+
+    #[test]
+    fn replacing_a_menu_keeps_the_menus_under_it() {
+        assert_eq!(open_depth(false, false, Some(2)), 0);
+        assert_eq!(open_depth(true, false, Some(2)), 3);
+        assert_eq!(open_depth(false, true, Some(2)), 2);
+        assert_eq!(open_depth(false, true, Some(0)), 0);
+        assert_eq!(open_depth(false, true, None), 0);
+        assert_eq!(open_depth(true, true, Some(1)), 2);
     }
 
     #[test]

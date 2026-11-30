@@ -5042,6 +5042,7 @@ pub fn show_unresponsive(app: &AppHandle, id: u32) -> Result<(), String> {
             placement: "bottom-center".into(),
             focus: true,
             child: false,
+            replace: false,
             min_width: 0.0,
         },
     )
@@ -5079,6 +5080,7 @@ pub fn show_permission_prompt(app: &AppHandle, id: u32, params: &str) -> Result<
             placement: "bottom-start".into(),
             focus: true,
             child: false,
+            replace: false,
             min_width: 0.0,
         },
     )

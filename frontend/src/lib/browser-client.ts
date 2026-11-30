@@ -1194,6 +1194,8 @@ export type PopupOptions = {
   focus?: boolean;
   /** Opens beside the popup that asks instead of replacing it. */
   child?: boolean;
+  /** Replaces this popup and keeps the menus it was opened from. */
+  replace?: boolean;
   minWidth?: number;
 };
 
@@ -1227,6 +1229,7 @@ export function openPopup(kind: PopupKind, anchor: PopupAnchor, options: PopupOp
     placement: options.placement ?? defaultPlacement(anchor, rect),
     focus: options.focus ?? true,
     child: options.child ?? false,
+    replace: options.replace ?? false,
     minWidth: options.minWidth ?? 0,
   };
   return invoke<boolean>("open_popup", { request });
