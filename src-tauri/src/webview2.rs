@@ -4791,10 +4791,19 @@ pub fn suspend(app: &AppHandle, webview: &Webview, id: u32) {
     });
 }
 
-/// Makes a hidden page visible again. WebView2 resumes a suspended page when it becomes visible.
+/// Resumes a suspended page and makes it visible again. WebView2 only resumes on its own when
+/// visibility changes, so a suspend that finished after the tab was shown again would leave the
+/// page frozen on screen.
 pub fn wake(webview: &Webview) {
     let _ = webview.with_webview(move |platform| {
-        let _ = unsafe { platform.controller().SetIsVisible(true) };
+        let controller = platform.controller();
+        if let Ok(core3) = core(&platform).and_then(|core| core.cast::<ICoreWebView2_3>()) {
+            let _ = unsafe { core3.Resume() };
+        }
+        unsafe {
+            let _ = controller.SetIsVisible(true);
+            let _ = controller.NotifyParentWindowPositionChanged();
+        }
     });
 }
 

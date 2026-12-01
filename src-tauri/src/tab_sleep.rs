@@ -23,13 +23,30 @@ pub fn init(app: &AppHandle) {
             if crate::system::saver_active(&app) || ticks.is_multiple_of(SLEEP_EVERY) {
                 tabs::wake_pinned(&app);
                 for id in tabs::sleep_candidates(&app) {
-                    let _ = tabs::sleep_tab(&app, id);
+                    if !playing_media(&app, id) {
+                        let _ = tabs::sleep_tab(&app, id);
+                    }
                 }
             }
             crate::system::sync_frames(&app);
             crate::status::tick(&app);
         }
     });
+}
+
+/// The page has a video or audio element that is still playing, muted or between sounds.
+/// Suspending it mid-playback leaves the sound running and the picture frozen when it is shown.
+fn playing_media(app: &AppHandle, id: u32) -> bool {
+    let Some(webview) = tabs::page_view(app, id) else {
+        return false;
+    };
+    webview2::evaluate(
+        &webview,
+        r#"(function(){function busy(doc,depth){if(!doc||depth>4)return false;try{var media=doc.querySelectorAll("video,audio");for(var i=0;i<media.length;i++){if(!media[i].paused&&!media[i].ended)return true}var frames=doc.querySelectorAll("iframe,frame");for(var n=0;n<frames.length;n++){try{if(busy(frames[n].contentDocument,depth+1))return true}catch(e){}}}catch(e){}return false}return busy(document,0)})()"#,
+        Duration::from_secs(2),
+        "Couldn't read the page.",
+    )
+    .is_ok_and(|value| value.as_bool() == Some(true))
 }
 
 fn refresh_due(app: &AppHandle) {

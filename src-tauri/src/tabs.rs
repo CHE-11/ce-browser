@@ -360,6 +360,10 @@ struct Tab {
     title_ready: bool,
     /// Last time the page was on screen. The sleep timer counts from here.
     last_shown: Instant,
+    /// Last time the page started or stopped playing sound. The sleep timer also counts from
+    /// here: a player is silent between tracks, during ads and while it buffers, and suspending
+    /// it then leaves audio running with a frozen picture when the tab is shown again.
+    last_heard: Instant,
     /// The controller was made invisible to suspend the page. It must be made visible before it is shown.
     hidden: bool,
     /// Mute state last sent to the page view, so unchanged tabs skip the COM call.
@@ -1534,6 +1538,7 @@ pub fn open(app: &AppHandle, tab: OpenTab) -> Result<u32, String> {
                 blank: false,
                 title_ready: false,
                 last_shown: Instant::now(),
+                last_heard: Instant::now(),
                 hidden: false,
                 applied_mute: None,
                 last_refresh: Instant::now(),
@@ -9240,6 +9245,7 @@ pub fn update_audio(app: &AppHandle, id: u32, audible: bool) {
             return None;
         }
         tab.info.audible = audible;
+        tab.last_heard = Instant::now();
         // The webview can be left silent after a background mute. Starting playback asks again.
         if audible && !tab.info.muted {
             tab.applied_mute = None;
@@ -9338,6 +9344,7 @@ pub fn sleep_candidates(app: &AppHandle) -> Vec<u32> {
                     && !tab.info.pinned
                     && !tab.info.automated
                     && tab.last_shown.elapsed() >= after
+                    && tab.last_heard.elapsed() >= after
                     && !sleep.never_sleeps(&tab.info.url)
             })
             .map(|tab| tab.info.id)
@@ -10625,6 +10632,7 @@ mod tests {
             blank: false,
             title_ready: false,
             last_shown: Instant::now(),
+            last_heard: Instant::now(),
             hidden: false,
             applied_mute: None,
             last_refresh: Instant::now(),
