@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -1167,7 +1167,44 @@ pub fn active_id(app: &AppHandle) -> Option<u32> {
     lock(app).active_of(&window)
 }
 
+/// Batches `emit_tabs` so a mass close paints the strip once. WebView2 pumps its
+/// message loop while a page view is destroyed, and a snapshot per tab plays a
+/// separate close animation.
+static TAB_EMIT_HOLD: AtomicU32 = AtomicU32::new(0);
+static TAB_EMIT_WAITING: AtomicBool = AtomicBool::new(false);
+static CLOSING_EMPTY_WINDOWS: AtomicBool = AtomicBool::new(false);
+
+struct TabEmitHold;
+
+impl TabEmitHold {
+    fn new() -> Self {
+        TAB_EMIT_HOLD.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for TabEmitHold {
+    fn drop(&mut self) {
+        TAB_EMIT_HOLD.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn flush_held_tab_emit(app: &AppHandle) {
+    if TAB_EMIT_WAITING.swap(false, Ordering::SeqCst) {
+        emit_tabs(app);
+    }
+}
+
 pub fn emit_tabs(app: &AppHandle) {
+    if TAB_EMIT_HOLD.load(Ordering::SeqCst) > 0 {
+        TAB_EMIT_WAITING.store(true, Ordering::SeqCst);
+        // The batch may have ended between the check and the flag. One caller emits.
+        if TAB_EMIT_HOLD.load(Ordering::SeqCst) > 0
+            || !TAB_EMIT_WAITING.swap(false, Ordering::SeqCst)
+        {
+            return;
+        }
+    }
     let snapshot = snapshot(app);
     for chrome in &snapshot.windows {
         let Some(window) = app.get_window(&chrome.label) else {
@@ -5638,42 +5675,113 @@ pub fn send_command(app: &AppHandle, window: &str, command: &str) {
 
 pub fn close_tab(app: &AppHandle, id: u32) -> Result<(), String> {
     let closed = close_tab_inner(app, id)?;
+    let remembered = closed.is_some();
     if let Some(tab) = closed {
         with_state(app, |state| state.push_closed("tab", None, vec![tab]));
+    }
+    let closed_window = close_windows_without_tabs(app);
+    if remembered && !closed_window {
         emit_tabs(app);
     }
     Ok(())
 }
 
+/// Closes every window that has no tabs left, when that setting is on.
+/// Returns whether a window was closed. The last window quits, and its session
+/// is stored with no tabs so those pages stay closed.
+fn close_windows_without_tabs(app: &AppHandle) -> bool {
+    if !crate::settings::get(app).close_window_with_last_tab {
+        return false;
+    }
+    // discard_window closes any tabs it still has, which calls back here.
+    if CLOSING_EMPTY_WINDOWS.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    struct ClearClosing;
+    impl Drop for ClearClosing {
+        fn drop(&mut self) {
+            CLOSING_EMPTY_WINDOWS.store(false, Ordering::SeqCst);
+        }
+    }
+    let _clear = ClearClosing;
+    let labels = with_state(app, |state| {
+        state
+            .windows
+            .iter()
+            .filter(|chrome| {
+                !chrome.discarding
+                    && state
+                        .tabs
+                        .iter()
+                        .all(|tab| tab.info.window != chrome.label || tab.shelf)
+            })
+            .map(|chrome| chrome.label.clone())
+            .collect::<Vec<_>>()
+    });
+    if labels.is_empty() {
+        return false;
+    }
+    let mut left = browser_labels(app);
+    for label in &labels {
+        if left.len() <= 1 {
+            break;
+        }
+        if !left.iter().any(|item| item == label) {
+            continue;
+        }
+        discard_window(app, label);
+        if let Some(window) = app.get_window(label) {
+            let _ = window.close();
+        }
+        left.retain(|item| item != label);
+    }
+    if left.len() == 1 && labels.iter().any(|label| left[0] == *label) {
+        let _ = crate::session::save_cleared(app);
+        if let Some(window) = app.get_window(&left[0]) {
+            let _ = window.close();
+        }
+    }
+    true
+}
+
 /// Closes tabs and remembers them as one entry, so they come back together.
 /// Returns the entry id when anything worth restoring closed.
+/// The strip hears about the whole batch once, after every tab is gone.
 pub fn close_many(
     app: &AppHandle,
     ids: &[u32],
     kind: &str,
     group: Option<ClosedGroup>,
 ) -> Result<Option<u32>, String> {
-    let mut closed = Vec::new();
-    let mut failure = None;
-    for id in ids {
-        match close_tab_inner(app, *id) {
-            Ok(Some(tab)) => closed.push(tab),
-            Ok(None) => {}
-            Err(error) => {
-                failure = Some(error);
-                break;
+    let (entry, failure) = {
+        let _hold = TabEmitHold::new();
+        let mut closed = Vec::new();
+        let mut failure = None;
+        for id in ids {
+            match close_tab_inner(app, *id) {
+                Ok(Some(tab)) => closed.push(tab),
+                Ok(None) => {}
+                Err(error) => {
+                    failure = Some(error);
+                    break;
+                }
             }
         }
-    }
-    let kind = if closed.len() == 1 && group.is_none() {
-        "tab"
-    } else {
-        kind
+        let kind = if closed.len() == 1 && group.is_none() {
+            "tab"
+        } else {
+            kind
+        };
+        let entry = with_state(app, |state| state.push_closed(kind, group, closed));
+        // Remembered tabs change the recently-closed list after the per-tab snapshots.
+        if entry.is_some() {
+            emit_tabs(app);
+        }
+        // An empty window closes before the snapshot, so the strip never paints with no tabs.
+        close_windows_without_tabs(app);
+        (entry, failure)
     };
-    let entry = with_state(app, |state| state.push_closed(kind, group, closed));
-    if entry.is_some() {
-        emit_tabs(app);
-    }
+    flush_held_tab_emit(app);
     match failure {
         Some(error) => Err(error),
         None => Ok(entry),
@@ -5747,7 +5855,15 @@ fn close_tab_inner(app: &AppHandle, id: u32) -> Result<Option<ClosedTab>, String
         let next = state.active_of(&window);
         let empty = state.indexes_in(&window).is_empty();
         let strip_empty = state.strip_indexes(&window).is_empty();
+        // The bookmarks page stays shelved in the window. It is not a tab on the strip.
+        let visible_empty = state
+            .tabs
+            .iter()
+            .all(|tab| tab.info.window != window || tab.shelf);
         let last_window = state.windows.len() <= 1;
+        let discarding = state
+            .chrome(&window)
+            .is_some_and(|chrome| chrome.discarding);
         state.forget_tab(id, &window);
         let drop_dock = state.chrome_mut(&window).is_some_and(|chrome| {
             chrome.viewports.remove(&id);
@@ -5760,7 +5876,9 @@ fn close_tab_inner(app: &AppHandle, id: u32) -> Result<Option<ClosedTab>, String
             next,
             empty,
             strip_empty,
+            visible_empty,
             last_window,
+            discarding,
             window,
             remembered,
             drop_dock,
@@ -5772,7 +5890,9 @@ fn close_tab_inner(app: &AppHandle, id: u32) -> Result<Option<ClosedTab>, String
         next,
         empty,
         strip_empty,
+        visible_empty,
         last_window,
+        discarding,
         window,
         remembered,
         drop_dock,
@@ -5786,10 +5906,17 @@ fn close_tab_inner(app: &AppHandle, id: u32) -> Result<Option<ClosedTab>, String
     }
     if empty || strip_empty {
         retire_webview(app, label);
-        if last_window || !empty {
-            create_tab_on(app, &window, None, false, None)?;
-        } else {
-            emit_tabs(app);
+        // The caller closes a window that just lost its last tab, after the
+        // closed entry is recorded. A replacement tab would keep it open.
+        let close_window = visible_empty
+            && !discarding
+            && crate::settings::get(app).close_window_with_last_tab;
+        if !close_window {
+            if last_window || !empty {
+                create_tab_on(app, &window, None, false, None)?;
+            } else {
+                emit_tabs(app);
+            }
         }
         return Ok(remembered);
     }

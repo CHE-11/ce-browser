@@ -26,10 +26,31 @@ export function motionAllowed() {
   );
 }
 
+/** How many tabs in `before` are absent from `after`. */
+function removedTabCount(before: TabLayoutSource, after: TabLayoutSource) {
+  const ids = new Set(after.tabs.map((tab) => tab.id));
+  let removed = 0;
+  for (const tab of before.tabs) {
+    if (!ids.has(tab.id)) {
+      removed += 1;
+    }
+  }
+  return removed;
+}
+
+/**
+ * Several tabs leaving one workspace. A view transition per tab, or one crossfade of the whole
+ * strip, flashes. A workspace switch still animates: the tab list is replaced, not closed.
+ */
+function bulkClose(before: TabLayoutSource, after: TabLayoutSource) {
+  return before.workspace === after.workspace && removedTabCount(before, after) > 1;
+}
+
 /**
  * Animates tabs opening, closing, moving and groups collapsing with a view transition. While a
  * layout change is waiting for its transition the previous snapshot is returned, so the browser
  * can capture the old positions first. `paused` turns motion off, for example during a drag.
+ * A mass close skips the transition and lands on the remaining tabs in one step.
  */
 export function useTabMotion<T extends TabLayoutSource>(snapshot: T, paused: boolean): T {
   const key = layoutKey(snapshot);
@@ -37,10 +58,12 @@ export function useTabMotion<T extends TabLayoutSource>(snapshot: T, paused: boo
   const latest = useRef(snapshot);
   const pending = useRef(false);
   const motion = useRef(0);
+  const playing = useRef<ViewTransition | null>(null);
   const [, rerender] = useReducer((count: number) => count + 1, 0);
   latest.current = snapshot;
   const changed = key !== shown.current.key;
-  const animate = changed && (pending.current || (!paused && motionAllowed()));
+  const bulk = changed && bulkClose(shown.current.snapshot, snapshot);
+  const animate = changed && !bulk && (pending.current || (!paused && motionAllowed()));
 
   useLayoutEffect(() => {
     if (!changed) {
@@ -48,6 +71,13 @@ export function useTabMotion<T extends TabLayoutSource>(snapshot: T, paused: boo
       return;
     }
     if (!animate) {
+      if (bulk) {
+        playing.current?.skipTransition();
+        playing.current = null;
+        pending.current = false;
+        motion.current += 1;
+        markTabTransition(false);
+      }
       shown.current = { key, snapshot };
       refreshTabUnderPointer();
       return;
@@ -57,12 +87,20 @@ export function useTabMotion<T extends TabLayoutSource>(snapshot: T, paused: boo
     }
     pending.current = true;
     const ticket = ++motion.current;
+    const before = shown.current.snapshot;
     markTabTransition(true);
-    const transition = document.startViewTransition(() => {
+    let transition!: ViewTransition;
+    transition = document.startViewTransition(() => {
       flushSync(() => {
         pending.current = false;
-        shown.current = { key: layoutKey(latest.current), snapshot: latest.current };
+        const next = latest.current;
+        shown.current = { key: layoutKey(next), snapshot: next };
         rerender();
+        // Events that arrived before the capture are one update. More than one tab
+        // leaving means the strip should settle immediately instead of crossfading.
+        if (ticket === motion.current && bulkClose(before, next)) {
+          transition.skipTransition();
+        }
       });
       // Capture the close button on the tab that now sits under the pointer,
       // before the slide starts, so it is visible when the tab arrives.
@@ -70,7 +108,11 @@ export function useTabMotion<T extends TabLayoutSource>(snapshot: T, paused: boo
         refreshTabUnderPointer();
       });
     });
+    playing.current = transition;
     void transition.finished.finally(() => {
+      if (playing.current === transition) {
+        playing.current = null;
+      }
       if (ticket !== motion.current) {
         return;
       }

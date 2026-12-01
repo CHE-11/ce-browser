@@ -735,6 +735,10 @@ pub struct BrowserSettings {
     /// Background tabs are suspended after a while.
     #[serde(default)]
     pub tab_sleep: TabSleepSettings,
+    /// Closing the last tab in a window closes that window. The last window quits.
+    /// An older file omits this and gets the same behavior.
+    #[serde(default = "default_true")]
+    pub close_window_with_last_tab: bool,
     /// Drop `utm_*` and other click identifiers from URLs.
     #[serde(default = "default_true")]
     pub strip_tracking: bool,
@@ -1781,6 +1785,7 @@ impl Default for BrowserSettings {
             mute_background_tabs: false,
             peek_on_shift_click: true,
             tab_sleep: TabSleepSettings::default(),
+            close_window_with_last_tab: true,
             strip_tracking: true,
             fingerprint_shield: false,
             https_only: false,
@@ -3818,6 +3823,7 @@ mod tests {
         assert!(loaded.tab_sleep.enabled);
         assert_eq!(loaded.tab_sleep.minutes, 30);
         assert!(!loaded.tab_sleep.sleep_pinned);
+        assert!(loaded.close_window_with_last_tab);
     }
 
     #[test]

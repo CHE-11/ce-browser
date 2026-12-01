@@ -15,6 +15,8 @@ const WORKSPACES_LABEL = "Workspaces";
 const WORKSPACES_HINT = "The button on the left of the tab strip. Off hides switching, and the tabs you are looking at stay where they are.";
 const LAYOUT_LABEL = "Tab layout";
 const LAYOUT_HINT = "Vertical tabs sit in a sidebar left of the page.";
+const CLOSE_WINDOW_LABEL = "Close the window with the last tab";
+const CLOSE_WINDOW_HINT = "Closing the last tab in a window closes that window. The last window quits the browser.";
 const CYCLE_LABEL = "Ctrl+Tab order";
 const CYCLE_HINT = "Recently used goes to the tab you used last, then the one before it.";
 const SWITCHER_LABEL = "Show the tab switcher";
@@ -52,6 +54,10 @@ export function TabsSection({ settings, query, onUpdate, onMatch }: SettingsSect
     WORKSPACES_HINT,
     LAYOUT_LABEL,
     LAYOUT_HINT,
+    CLOSE_WINDOW_LABEL,
+    CLOSE_WINDOW_HINT,
+    "quit",
+    "last tab",
     STYLES_LINK_LABEL,
     STYLES_LINK_HINT,
     STYLES_LINK_TEXT,
@@ -130,6 +136,19 @@ export function TabsSection({ settings, query, onUpdate, onMatch }: SettingsSect
             { value: "vertical", label: "Vertical" },
           ]}
           onChange={(tabLayout) => onUpdate({ tabLayout })}
+        />
+      </Row>
+      <Row
+        id="settings-close-window-with-last-tab"
+        setting="closeWindowWithLastTab"
+        label={CLOSE_WINDOW_LABEL}
+        hint={CLOSE_WINDOW_HINT}
+        search={["quit", "exit", "last tab", "window"]}
+      >
+        <Toggle
+          id="settings-close-window-with-last-tab-toggle"
+          checked={settings.closeWindowWithLastTab}
+          onChange={(closeWindowWithLastTab) => onUpdate({ closeWindowWithLastTab })}
         />
       </Row>
       <StylesLink

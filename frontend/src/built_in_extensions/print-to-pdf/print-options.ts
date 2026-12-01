@@ -360,6 +360,30 @@ export function contentBox(settings: PrintEditorSettings) {
   };
 }
 
+/** `ref` and `utm`, `utm_source`, `utm_medium`, and the rest of that family. */
+const TRACKING_PARAM = /^(?:ref|utm(?:_.+)?)$/i;
+
+/**
+ * The address printed in the header and the page footer, without referral or campaign parameters.
+ * An address that cannot be parsed is left as it is.
+ */
+export function cleanPrintUrl(url: string) {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return url;
+  }
+  const drop = [...parsed.searchParams.keys()].filter((key) => TRACKING_PARAM.test(key));
+  if (drop.length === 0) {
+    return url;
+  }
+  for (const key of drop) {
+    parsed.searchParams.delete(key);
+  }
+  return parsed.href;
+}
+
 export function pdfOptions(settings: PrintEditorSettings, title: string, url: string): PdfOptions {
   const paper = paperSpec(settings);
   return {
@@ -374,6 +398,6 @@ export function pdfOptions(settings: PrintEditorSettings, title: string, url: st
     textSize: settings.textSize,
     scale: 1,
     title,
-    url,
+    url: cleanPrintUrl(url),
   };
 }

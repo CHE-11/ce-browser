@@ -1,7 +1,7 @@
 import { ExtractedPage, PrintEditorSettings, PrintMode } from "@type/browser";
 import { type CleanupKind, type CleanupStats, extractArticle, removeClutter } from "./cleanup";
 import { pickRicher, recoverArticle, replaceArticleBody, unlockDocument } from "./paywall";
-import { printFontStack } from "./print-options";
+import { cleanPrintUrl, printFontStack } from "./print-options";
 import { X_PAGE_CSS, isXPage, readXPage, renderXPage, xHeaderPage, xPageUsed } from "./x-post";
 
 /** Every element of the source page gets a stable id, so edits survive a rebuild. */
@@ -154,15 +154,16 @@ function buildHeader(doc: Document, page: ExtractedPage) {
   add("h1", "", "ce-header-title", page.title);
   const meta = [page.byline, formatDate(page.published)].filter(Boolean).join(" · ");
   add("p", "data-ce-meta", "ce-header-meta", meta);
-  if (page.url && linkable(page.url)) {
+  const source = cleanPrintUrl(page.url);
+  if (source && linkable(source)) {
     const link = doc.createElement("a");
     link.setAttribute("data-ce-url", "");
     link.setAttribute(ID_ATTR, "ce-header-url");
-    link.setAttribute("href", page.url);
-    link.textContent = page.url;
+    link.setAttribute("href", source);
+    link.textContent = source;
     header.appendChild(link);
   } else {
-    add("p", "data-ce-url", "ce-header-url", page.url);
+    add("p", "data-ce-url", "ce-header-url", source);
   }
   return header;
 }

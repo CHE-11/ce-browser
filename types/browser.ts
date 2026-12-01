@@ -1284,6 +1284,8 @@ export type BrowserSettings = {
   /** Shift+click on a link opens it in a peek instead of a new tab. */
   peekOnShiftClick: boolean;
   tabSleep: TabSleepSettings;
+  /** Closing the last tab in a window closes that window. The last window quits. On unless turned off. */
+  closeWindowWithLastTab: boolean;
   /** Drop `utm_*` and other click identifiers from URLs. */
   stripTracking: boolean;
   /** Add stable noise to canvas, WebGL and audio reads. */

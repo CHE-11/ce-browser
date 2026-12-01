@@ -100,8 +100,18 @@ pub fn schedule(app: &AppHandle) {
 }
 
 pub fn save_now(app: &AppHandle) -> Result<(), String> {
+    save_session(app, false)
+}
+
+/// Writes the session even when no tabs are open. Closing the last window from its
+/// last tab uses this so the next start does not bring those tabs back.
+pub fn save_cleared(app: &AppHandle) -> Result<(), String> {
+    save_session(app, true)
+}
+
+fn save_session(app: &AppHandle, allow_empty: bool) -> Result<(), String> {
     let saved = tabs::session_tabs(app);
-    if saved.tabs.is_empty() {
+    if saved.tabs.is_empty() && !allow_empty {
         return Ok(());
     }
     let file = SessionFile {
