@@ -1,6 +1,6 @@
 import { Button } from "@/components/Button";
 import { PopupFrame } from "@/components/PopupFrame";
-import { addBookmark, closePopup } from "@/lib/browser-client";
+import { addBookmark, closePopup, closeThisPopup } from "@/lib/browser-client";
 import { useBookmarksState, useTabs, listFolders } from "@/lib/use-browser";
 import { useEffect, useMemo, useRef, useState } from "react";
 
@@ -50,6 +50,9 @@ export function BookmarkAdd({ mode, parentId, index = null }: BookmarkAddProps) 
 
   const valid = name.trim().length > 0 && (!isLink || url.trim().length > 0);
 
+  /** A folder is named over the list it joins. A bookmark closes that list. */
+  const finish = () => (isLink ? closePopup() : closeThisPopup());
+
   const save = async () => {
     if (!valid) {
       return;
@@ -57,7 +60,7 @@ export function BookmarkAdd({ mode, parentId, index = null }: BookmarkAddProps) 
     try {
       const at = folderId === parentId && index != null ? index : undefined;
       await addBookmark(folderId, name.trim(), isLink ? url.trim() : null, at);
-      await closePopup();
+      await finish();
     } catch (reason) {
       setError(String(reason));
     }
@@ -125,7 +128,7 @@ export function BookmarkAdd({ mode, parentId, index = null }: BookmarkAddProps) 
           </p>
         ) : null}
         <div id="bookmark-add-actions" className="flex justify-end gap-2">
-          <Button id="bookmark-add-cancel" variant="ghost" onClick={() => void closePopup()}>
+          <Button id="bookmark-add-cancel" variant="ghost" onClick={() => void finish()}>
             Cancel
           </Button>
           <Button id="bookmark-add-save" type="submit" variant="primary" disabled={!valid}>

@@ -350,6 +350,101 @@ pub fn move_to(
     })
 }
 
+/// How the bookmarks in one folder are ordered.
+#[derive(Clone, Copy)]
+enum BookmarkSort {
+    /// Folders and links together, by name.
+    Name,
+    /// Folders first, then links. Each group is by name.
+    FoldersTop,
+    /// Links first, then folders. Each group is by name.
+    FoldersBottom,
+}
+
+impl BookmarkSort {
+    fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "name" => Ok(Self::Name),
+            "foldersTop" => Ok(Self::FoldersTop),
+            "foldersBottom" => Ok(Self::FoldersBottom),
+            _ => Err("Unknown bookmark sort.".into()),
+        }
+    }
+}
+
+/// Name used for ordering. A link with no title sorts by its address.
+fn sort_label(node: &BookmarkNode) -> String {
+    let title = node.title.trim();
+    if !title.is_empty() {
+        return title.to_lowercase();
+    }
+    node.url.as_deref().unwrap_or("").trim().to_lowercase()
+}
+
+fn sort_rank(node: &BookmarkNode, sort: BookmarkSort) -> u8 {
+    let folder = node.is_folder();
+    match sort {
+        BookmarkSort::Name => 0,
+        BookmarkSort::FoldersTop => u8::from(!folder),
+        BookmarkSort::FoldersBottom => u8::from(folder),
+    }
+}
+
+/// Orders each run of bookmarks. A divider stays where it is and splits the folder,
+/// so a bookmarks bar keeps the sections the user placed.
+fn sort_children(children: &mut [BookmarkNode], sort: BookmarkSort) {
+    let mut start = 0;
+    while start < children.len() {
+        if children[start].separator {
+            start += 1;
+            continue;
+        }
+        let mut end = start + 1;
+        while end < children.len() && !children[end].separator {
+            end += 1;
+        }
+        children[start..end].sort_by(|left, right| {
+            sort_rank(left, sort)
+                .cmp(&sort_rank(right, sort))
+                .then_with(|| sort_label(left).cmp(&sort_label(right)))
+        });
+        start = end;
+    }
+}
+
+fn same_order(left: &[BookmarkNode], right: &[BookmarkNode]) -> bool {
+    left.len() == right.len() && left.iter().zip(right).all(|(a, b)| a.id == b.id)
+}
+
+/// Reorders the bookmarks directly inside a folder. Nested folders are left as they are.
+pub fn sort_folder(app: &AppHandle, parent_id: &str, sort: &str) -> Result<(), String> {
+    let sort = BookmarkSort::parse(sort)?;
+    let before = {
+        let snapshot = tree(app);
+        let folder = snapshot
+            .find(parent_id)
+            .ok_or("That folder no longer exists.")?;
+        if !folder.is_folder() {
+            return Err("Only a folder can be sorted.".into());
+        }
+        folder.children.clone().unwrap_or_default()
+    };
+    let mut ordered = before.clone();
+    sort_children(&mut ordered, sort);
+    if same_order(&before, &ordered) {
+        return Ok(());
+    }
+    change(app, |tree| {
+        let folder = tree
+            .find_mut(parent_id)
+            .ok_or("That folder no longer exists.")?;
+        if let Some(children) = folder.children.as_mut() {
+            sort_children(children, sort);
+        }
+        Ok(())
+    })
+}
+
 /// Removes a bookmark and returns it with its folder and position, so it can be put back.
 pub fn delete_returning(
     app: &AppHandle,
@@ -688,4 +783,101 @@ fn attribute(tag: &str, name: &str) -> Option<String> {
         });
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BookmarkNode, BookmarkSort, sort_children};
+
+    fn link(id: &str, title: &str) -> BookmarkNode {
+        BookmarkNode {
+            id: id.into(),
+            title: title.into(),
+            url: Some(format!("https://{id}.example")),
+            ..BookmarkNode::default()
+        }
+    }
+
+    fn link_url(id: &str, url: &str) -> BookmarkNode {
+        BookmarkNode {
+            id: id.into(),
+            title: String::new(),
+            url: Some(url.into()),
+            ..BookmarkNode::default()
+        }
+    }
+
+    fn folder(id: &str, title: &str) -> BookmarkNode {
+        BookmarkNode {
+            id: id.into(),
+            title: title.into(),
+            children: Some(Vec::new()),
+            ..BookmarkNode::default()
+        }
+    }
+
+    fn divider(id: &str) -> BookmarkNode {
+        BookmarkNode {
+            id: id.into(),
+            separator: true,
+            ..BookmarkNode::default()
+        }
+    }
+
+    fn ids(nodes: &[BookmarkNode]) -> Vec<&str> {
+        nodes.iter().map(|node| node.id.as_str()).collect()
+    }
+
+    #[test]
+    fn sorts_by_name_ignoring_case() {
+        let mut nodes = vec![folder("f", "zeta"), link("b", "Banana"), link("a", "apple")];
+        sort_children(&mut nodes, BookmarkSort::Name);
+        assert_eq!(ids(&nodes), ["a", "b", "f"]);
+    }
+
+    #[test]
+    fn puts_folders_on_top_or_bottom() {
+        let mut top = vec![link("b", "Alpha"), folder("f", "Zulu"), link("a", "Middle")];
+        sort_children(&mut top, BookmarkSort::FoldersTop);
+        assert_eq!(ids(&top), ["f", "b", "a"]);
+
+        let mut bottom = top;
+        sort_children(&mut bottom, BookmarkSort::FoldersBottom);
+        assert_eq!(ids(&bottom), ["b", "a", "f"]);
+    }
+
+    #[test]
+    fn keeps_dividers_and_sorts_each_side() {
+        let mut nodes = vec![
+            link("c", "Citrus"),
+            folder("f", "Apricot"),
+            divider("d1"),
+            link("b", "Banana"),
+            link("a", "Apple"),
+            divider("d2"),
+            folder("z", "Mango"),
+        ];
+        sort_children(&mut nodes, BookmarkSort::FoldersTop);
+        assert_eq!(ids(&nodes), ["f", "c", "d1", "a", "b", "d2", "z"]);
+    }
+
+    #[test]
+    fn keeps_equal_names_in_place_and_uses_the_address() {
+        let mut nodes = vec![
+            link("b", "Same"),
+            link("a", "Same"),
+            link_url("z", "https://aaa.example"),
+        ];
+        sort_children(&mut nodes, BookmarkSort::Name);
+        assert_eq!(ids(&nodes), ["z", "b", "a"]);
+    }
+
+    #[test]
+    fn rejects_an_unknown_sort() {
+        assert!(BookmarkSort::parse("newest").is_err());
+        assert!(matches!(
+            BookmarkSort::parse("foldersBottom"),
+            Ok(BookmarkSort::FoldersBottom)
+        ));
+    }
 }

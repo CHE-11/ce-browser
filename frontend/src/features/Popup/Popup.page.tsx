@@ -133,6 +133,33 @@ function UnknownPopup() {
   );
 }
 
+function batchPages(raw: string | null) {
+  if (!raw || !raw.startsWith("[")) {
+    return undefined;
+  }
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) {
+      return undefined;
+    }
+    const pages = parsed.flatMap((item) => {
+      if (!item || typeof item !== "object") {
+        return [];
+      }
+      const record = item as { title?: unknown; url?: unknown };
+      const url = typeof record.url === "string" ? record.url.trim() : "";
+      if (!url || url === "ce://newtab") {
+        return [];
+      }
+      const title = typeof record.title === "string" ? record.title.trim() : "";
+      return [{ title: title || url, url }];
+    });
+    return pages.length > 0 ? pages : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function menuIndex(params: URLSearchParams) {
   const raw = params.get("index");
   if (!raw) {
@@ -159,7 +186,13 @@ function PopupContent({ popup, params }: PopupPageProps) {
     case "history":
       return <HistoryPopover />;
     case "bookmark-edit":
-      return <BookmarkEditor url={params.get("url") ?? ""} title={params.get("title") ?? ""} />;
+      return (
+        <BookmarkEditor
+          url={params.get("url") ?? ""}
+          title={params.get("title") ?? ""}
+          batch={batchPages(params.get("batch"))}
+        />
+      );
     case "bookmark-folder":
       return (
         <BookmarkFolderMenu folderId={params.get("id") ?? "bar"} dragOpened={params.get("drag") === "1"} />

@@ -679,16 +679,22 @@ pub fn open(app: &AppHandle, sender: &Webview, request: PopupRequest) -> Result<
     open_at(app, &window, anchor, request, depth)
 }
 
-/// The rename popup's window, when opening `kind` at `depth` would close it.
-fn rename_kept_open(app: &AppHandle, window: &str, depth: usize, kind: &str) -> Option<String> {
+/// The rename or add-folder popup, when opening `kind` at `depth` would close it.
+fn editor_kept_open(app: &AppHandle, window: &str, depth: usize, kind: &str) -> Option<String> {
     if kind != "bookmark-folder" && kind != "bookmarks-bar-menu" {
         return None;
     }
     with(app, |state| {
         let stack = state.stacks.get(window)?;
         let top = stack.levels.last()?;
-        (top.kind == "bookmark-rename" && depth < stack.levels.len()).then(|| top.label.clone())
+        let editing = top.kind == "bookmark-rename" || folder_add(top);
+        (editing && depth < stack.levels.len()).then(|| top.label.clone())
     })
+}
+
+/// Add-folder sits on the folder list the same way rename does.
+fn folder_add(level: &Level) -> bool {
+    level.kind == "bookmark-add" && level.params.split('&').any(|part| part == "mode=folder")
 }
 
 /// Stack index for a new popup. `sender` is missing when the browser UI asked.
@@ -766,8 +772,8 @@ fn open_at(
     depth: usize,
 ) -> Result<bool, String> {
     let key = format!("{}?{}", request.kind, request.params);
-    // Hovering the folder list must not replace the rename popup sitting on top of it.
-    if let Some(label) = rename_kept_open(app, window, depth, &request.kind) {
+    // Hovering the folder list must not replace the rename or add-folder popup sitting on top of it.
+    if let Some(label) = editor_kept_open(app, window, depth, &request.kind) {
         focus_popup(app, &label);
         return Ok(true);
     }

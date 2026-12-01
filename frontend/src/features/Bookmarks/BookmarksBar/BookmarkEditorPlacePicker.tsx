@@ -8,7 +8,7 @@ import { cn } from "@/lib/cn";
 import { CHROME, CHROME_LIMITS } from "@/lib/chrome-metrics";
 import { findFolder, useSettings, useSiteFavicons } from "@/lib/use-browser";
 import { BookmarkNode, BookmarkTree } from "@type/browser";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, Folder } from "lucide-react";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type RefObject } from "react";
 
 /** Where the bookmark will sit. `index` is in that folder's current children, counting this bookmark if it is already there. */
@@ -40,6 +40,8 @@ type BookmarkPlacePickerProps = {
   foldRequest?: { expand: boolean; token: number } | null;
   /** True while any folder in the tree is open. */
   onFoldersOpen?: (open: boolean) => void;
+  /** The thing being placed is a folder, not a link. */
+  folder?: boolean;
 };
 
 type PlaceContextValue = {
@@ -47,6 +49,7 @@ type PlaceContextValue = {
   previewName: string;
   previewUrl: string;
   previewIcon: string | null;
+  previewFolder: boolean;
   place: BookmarkPlace;
   needle: string;
   expanded: ReadonlySet<string>;
@@ -261,7 +264,8 @@ function placeCaption(tree: BookmarkTree | null, place: BookmarkPlace, bookmarkI
 }
 
 function Preview({ depth }: { depth: number }) {
-  const { previewName, previewUrl, previewIcon, previewRef, rowStyle, iconSize } = usePlace();
+  const { previewName, previewUrl, previewIcon, previewFolder, previewRef, rowStyle, iconSize } = usePlace();
+  const iconStyle = { width: `${iconSize}rem`, height: `${iconSize}rem` };
   return (
     <div
       id="bookmark-place-preview"
@@ -271,7 +275,11 @@ function Preview({ depth }: { depth: number }) {
       className="flex min-w-0 items-center gap-[0.5em] rounded-md bg-sky-500/15 text-sky-100 ring-1 ring-inset ring-sky-500"
       style={placedStyle(depth, rowStyle)}
     >
-      <FavIcon id="bookmark-place-preview-icon" url={previewUrl} src={previewIcon} style={{ width: `${iconSize}rem`, height: `${iconSize}rem` }} />
+      {previewFolder ? (
+        <Folder id="bookmark-place-preview-icon" style={iconStyle} aria-hidden />
+      ) : (
+        <FavIcon id="bookmark-place-preview-icon" url={previewUrl} src={previewIcon} style={iconStyle} />
+      )}
       <span id="bookmark-place-preview-name" className="truncate">
         {previewName}
       </span>
@@ -487,6 +495,7 @@ export function BookmarkPlacePicker({
   expandRequest,
   foldRequest,
   onFoldersOpen,
+  folder = false,
 }: BookmarkPlacePickerProps) {
   const [query, setQuery] = useState("");
   const needle = query.trim().toLowerCase();
@@ -597,6 +606,7 @@ export function BookmarkPlacePicker({
     previewName,
     previewUrl: url,
     previewIcon,
+    previewFolder: folder,
     place,
     needle,
     expanded,

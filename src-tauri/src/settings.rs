@@ -72,12 +72,13 @@ const DIVIDER_THICKNESS_PX: (f32, f32) = (1.0, 12.0);
 const DIVIDER_LENGTH_PERCENT: (f32, f32) = (10.0, 100.0);
 /// Space at each end of a horizontal bookmark divider, in rem.
 const DIVIDER_INSET_REM: (f32, f32) = (0.0, 2.0);
-/// Folder and bookmark the editor last saved. The next new bookmark is placed beside it.
+/// The bookmark the editor last placed, or the folder created after it. The next new bookmark
+/// goes beside that bookmark, or at the end of that folder.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct BookmarkEditorLastPlace {
     pub parent_id: String,
-    /// Bookmark the new one sits beside. Empty when only the folder is known.
+    /// Bookmark the new one sits beside. Empty when a folder was just created.
     pub bookmark_id: String,
     /// Index of that bookmark in its folder. Used when the bookmark is gone.
     pub index: u32,
@@ -97,11 +98,7 @@ impl BookmarkEditorLastPlace {
     fn normalize(mut self) -> Option<Self> {
         self.parent_id = self.parent_id.trim().to_string();
         self.bookmark_id = self.bookmark_id.trim().to_string();
-        if self.parent_id.is_empty()
-            || self.bookmark_id.is_empty()
-            || self.parent_id.len() > 64
-            || self.bookmark_id.len() > 64
-        {
+        if self.parent_id.is_empty() || self.parent_id.len() > 64 || self.bookmark_id.len() > 64 {
             return None;
         }
         Some(self)
@@ -4100,10 +4097,21 @@ mod tests {
         assert_eq!(place.index, 3);
 
         let blank: super::BrowserSettings = serde_json::from_str(
-            r#"{"bookmarkEditorLastPlace":{"parentId":"  ","bookmarkId":"","index":2}}"#,
+            r#"{"bookmarkEditorLastPlace":{"parentId":"  ","bookmarkId":"b1a","index":2}}"#,
         )
         .expect("settings parse");
         assert!(blank.normalize().bookmark_editor_last_place.is_none());
+
+        let folder: super::BrowserSettings = serde_json::from_str(
+            r#"{"bookmarkEditorLastPlace":{"parentId":"f9","bookmarkId":"","index":0}}"#,
+        )
+        .expect("settings parse");
+        let place = folder
+            .normalize()
+            .bookmark_editor_last_place
+            .expect("folder place");
+        assert_eq!(place.parent_id, "f9");
+        assert!(place.bookmark_id.is_empty());
     }
 
     #[test]

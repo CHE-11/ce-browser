@@ -3,7 +3,7 @@ import { PopupFrame, PopupMenu, PopupMenuItem, PopupMenuSeparator } from "@/comp
 import { bookmarkItemStyle } from "@/lib/bookmark-size";
 import { CHROME, metric } from "@/lib/chrome-metrics";
 import { TAB_SIZE } from "@/lib/tab-size";
-import { closePopup, createEphemeralTab, createWorkspace, moveTabsToWorkspace, createTab, reload, duplicateTab, unpinTab, pinTab, setTabsMuted, addBookmark, detachTab, exitSplit, splitWith, removeFromGroup, createGroup, addToGroup, sleepTab, sleepOtherTabs, neverSleepSite, closeSelectedTabs, closeTab, closeOtherTabs, closeTabsToRight, reopenClosedTab, installedBrowsers, installSite, openInBrowser, groupBySite } from "@/lib/browser-client";
+import { closePopup, openPopup, createEphemeralTab, createWorkspace, moveTabsToWorkspace, createTab, reload, duplicateTab, unpinTab, pinTab, setTabsMuted, addBookmark, detachTab, exitSplit, splitWith, removeFromGroup, createGroup, addToGroup, sleepTab, sleepOtherTabs, neverSleepSite, closeSelectedTabs, closeTab, closeOtherTabs, closeTabsToRight, reopenClosedTab, installedBrowsers, installSite, openInBrowser, groupBySite } from "@/lib/browser-client";
 import type { ExternalBrowser } from "@type/browser";
 import { cn } from "@/lib/cn";
 import { groupColorClasses, GROUP_COLORS, groupLabel } from "@/lib/tab-rows";
@@ -11,6 +11,7 @@ import { useSettings, useTabs } from "@/lib/use-browser";
 import {
   AppWindow,
   AppWindowMac,
+  BookmarkPlus,
   ArrowRightToLine,
   Columns2,
   Copy,
@@ -91,6 +92,12 @@ export function TabContextMenu({ tabId }: TabMenuProps) {
   }
 
   const targetTabs = snapshot.tabs.filter((item) => targets.includes(item.id));
+  const bookmarkTargets = targetTabs.filter((item) => item.url !== "ce://newtab" && item.url.trim() !== "");
+  const openBookmarkAll = () => {
+    const pages = bookmarkTargets.map((item) => ({ title: item.title || item.url, url: item.url }));
+    const params = new URLSearchParams({ batch: JSON.stringify(pages) });
+    void openPopup("bookmark-edit", { x: 0, y: 0 }, { params: params.toString(), replace: true, placement: "center" });
+  };
   const allMuted = targetTabs.length > 0 && targetTabs.every((item) => item.muted);
   const split = snapshot.split;
   const inSplit = !!split && (split.left === tab.id || split.right === tab.id);
@@ -155,6 +162,16 @@ export function TabContextMenu({ tabId }: TabMenuProps) {
           disabled={tab.url === "ce://newtab"}
           onClick={run(() => addBookmark("bar", tab.title || tab.url, tab.url))}
         />
+        {grouped ? (
+          <TabMenuItem
+            id="tab-menu-bookmark-all"
+            icon={<BookmarkPlus />}
+            label="Bookmark all"
+            title="Save the selected tabs in a folder and choose where it goes"
+            disabled={bookmarkTargets.length === 0}
+            onClick={openBookmarkAll}
+          />
+        ) : null}
         {browsers.length > 0 && (tab.url.startsWith("http://") || tab.url.startsWith("https://")) ? (
           <>
             {browsers.map((browser) => (

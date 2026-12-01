@@ -13,9 +13,18 @@ import { BookmarkPlace, BookmarkPlacePicker } from "./BookmarkEditorPlacePicker"
 type BookmarkEditorProps = {
   url: string;
   title: string;
+  /** Selected pages saved together. They become one folder, placed where this editor says. */
+  batch?: BatchPage[];
 };
 
-/** Where a new bookmark goes: beside the last one this editor saved, or the end of the bar. */
+const BATCH_FOLDER = "Saved tabs";
+
+type BatchPage = {
+  title: string;
+  url: string;
+};
+
+/** Where a new bookmark goes: the end of a folder just created, beside the last one this editor saved, or the end of the bar. */
 function placeBesideLast(tree: BookmarkTree | null, last: BookmarkEditorLastPlace | null | undefined): { parentId: string; index?: number } {
   if (!tree) {
     return { parentId: "bar" };
@@ -29,7 +38,8 @@ function placeBesideLast(tree: BookmarkTree | null, last: BookmarkEditorLastPlac
   const folder = last?.parentId ? findFolder(tree, last.parentId) : null;
   if (folder) {
     const length = folder.children?.length ?? 0;
-    return { parentId: folder.id, index: Math.max(0, Math.min(last?.index ?? length, length)) };
+    const index = last?.bookmarkId ? Math.max(0, Math.min(last.index, length)) : length;
+    return { parentId: folder.id, index };
   }
   return { parentId: "bar", index: tree.bar.children?.length ?? 0 };
 }
@@ -43,8 +53,10 @@ function indexAfterMove(tree: BookmarkTree | null, bookmarkId: string, place: Bo
   return place.index;
 }
 
-/** The star adds the page right away, beside the last bookmark this editor saved. Done keeps the rename, move, or address and remembers that place. Cancel or Escape drops a bookmark this editor just added and leaves an existing one as it was. */
-export function BookmarkEditor({ url, title }: BookmarkEditorProps) {
+/** The star adds the page right away, beside the last bookmark this editor saved. Bookmark all adds a folder of the selected tabs the same way. Done keeps the rename, move, or address and remembers that place. Cancel or Escape drops a bookmark this editor just added and leaves an existing one as it was. */
+export function BookmarkEditor({ url, title, batch }: BookmarkEditorProps) {
+  const pages = batch ?? [];
+  const batchMode = pages.length > 0;
   const { tree, loaded } = useBookmarksState();
   const { settings, loaded: settingsLoaded } = useSettingsState();
   const textSize = metric(settings?.bookmarkEditorTextSize, CHROME.bookmarkEditorTextSize);
@@ -57,7 +69,7 @@ export function BookmarkEditor({ url, title }: BookmarkEditorProps) {
   const width = metric(settings?.bookmarkEditorWidth, CHROME.bookmarkEditorWidth);
   const [bookmark, setBookmark] = useState<BookmarkNode | null>(null);
   const [created, setCreated] = useState(false);
-  const [name, setName] = useState(title);
+  const [name, setName] = useState(batchMode ? BATCH_FOLDER : title);
   const [link, setLink] = useState(url);
   const [place, setPlace] = useState<BookmarkPlace | null>(null);
   const [foldersOpen, setFoldersOpen] = useState(true);
@@ -66,6 +78,8 @@ export function BookmarkEditor({ url, title }: BookmarkEditorProps) {
   const [menu, setMenu] = useState<{ x: number; y: number; target: BookmarkEditorMenuTarget } | null>(null);
   const [compose, setCompose] = useState<BookmarkEditorCompose | null>(null);
   const [expandRequest, setExpandRequest] = useState<{ id: string; token: number } | null>(null);
+  /** A folder made in this editor. It becomes the place once the tree shows it. */
+  const [newFolderId, setNewFolderId] = useState<string | null>(null);
   const started = useRef(false);
   const cancelled = useRef(false);
   const placeKnown = useRef(false);
@@ -103,6 +117,9 @@ export function BookmarkEditor({ url, title }: BookmarkEditorProps) {
     if (started.current || !loaded || !settingsLoaded) {
       return;
     }
+    if (batchMode) {
+      return;
+    }
     started.current = true;
     const spot = placeBesideLast(tree, settings?.bookmarkEditorLastPlace);
     void (async () => {
@@ -131,7 +148,15 @@ export function BookmarkEditor({ url, title }: BookmarkEditorProps) {
         setError(String(reason));
       }
     })();
-  }, [loaded, rememberPlace, settings, settingsLoaded, title, tree, url]);
+  }, [batchMode, loaded, rememberPlace, settings, settingsLoaded, title, tree, url]);
+
+  useEffect(() => {
+    if (!batchMode || place || !loaded || !settingsLoaded) {
+      return;
+    }
+    const spot = placeBesideLast(tree, settings?.bookmarkEditorLastPlace);
+    setPlace({ parentId: spot.parentId, index: spot.index ?? 0 });
+  }, [batchMode, loaded, place, settings, settingsLoaded, tree]);
 
   useEffect(() => {
     if (!bookmark || placeKnown.current) {
@@ -186,6 +211,20 @@ export function BookmarkEditor({ url, title }: BookmarkEditorProps) {
   }, [tree, place, bookmark]);
 
   useEffect(() => {
+    if (!newFolderId || !tree) {
+      return;
+    }
+    const folder = findFolder(tree, newFolderId);
+    if (!folder) {
+      return;
+    }
+    setNewFolderId(null);
+    setPlace({ parentId: folder.id, index: folder.children?.length ?? 0 });
+    expandToken.current += 1;
+    setExpandRequest({ id: folder.id, token: expandToken.current });
+  }, [newFolderId, tree]);
+
+  useEffect(() => {
     if (!menu?.target.node || !tree) {
       return;
     }
@@ -227,6 +266,28 @@ export function BookmarkEditor({ url, title }: BookmarkEditorProps) {
   };
 
   const save = async () => {
+    if (batchMode) {
+      if (!place || pages.length === 0) {
+        return;
+      }
+      const nextTitle = name.trim() || BATCH_FOLDER;
+      try {
+        const folder = await addBookmark(place.parentId, nextTitle, null, place.index);
+        try {
+          for (const page of pages) {
+            await addBookmark(folder.id, page.title, page.url);
+          }
+        } catch (reason) {
+          await deleteBookmark(folder.id).catch(() => undefined);
+          throw reason;
+        }
+        await rememberPlace(place.parentId, folder.id, place.index);
+        await closePopup();
+      } catch (reason) {
+        setError(String(reason));
+      }
+      return;
+    }
     if (!bookmark || !place) {
       return;
     }
@@ -364,8 +425,9 @@ export function BookmarkEditor({ url, title }: BookmarkEditorProps) {
     if (compose.kind === "rename") {
       await updateBookmark(compose.node.id, title, compose.node.url ? link : null);
     } else if (compose.kind === "add-folder") {
-      await addBookmark(compose.parentId, title, null, compose.index);
+      const folder = await addBookmark(compose.parentId, title, null, compose.index);
       shiftForInsert(compose.parentId, compose.index);
+      setNewFolderId(folder.id);
     } else {
       await addBookmark(compose.parentId, title, link, compose.index);
       shiftForInsert(compose.parentId, compose.index);
@@ -379,7 +441,7 @@ export function BookmarkEditor({ url, title }: BookmarkEditorProps) {
       id="bookmark-editor"
       width={width}
       maxHeight={Math.ceil(listHeight * 16 + 260 + textSize * 96)}
-      ready={loaded && (bookmark !== null || error !== null)}
+      ready={loaded && (bookmark !== null || error !== null || (batchMode && place !== null))}
     >
       <form
         id="bookmark-editor-form"
@@ -391,10 +453,10 @@ export function BookmarkEditor({ url, title }: BookmarkEditorProps) {
         }}
       >
         <h2 id="bookmark-editor-title" className="font-semibold">
-          {created ? "Bookmark added" : "Edit bookmark"}
+          {batchMode ? "Bookmark all" : created ? "Bookmark added" : "Edit bookmark"}
         </h2>
         <label id="bookmark-editor-name-label" className="flex flex-col gap-[0.25em] text-[0.8em] text-zinc-400">
-          Name
+          {batchMode ? "Folder" : "Name"}
           <input
             id="bookmark-editor-name"
             ref={nameRef}
@@ -404,23 +466,33 @@ export function BookmarkEditor({ url, title }: BookmarkEditorProps) {
             style={{ height: "2.15em", fontSize: `${textSize}rem` }}
           />
         </label>
-        <label id="bookmark-editor-url-label" className="flex flex-col gap-[0.25em] text-[0.8em] text-zinc-400">
-          URL
-          <input
-            id="bookmark-editor-url"
-            value={link}
-            spellCheck={false}
-            onChange={(event) => setLink(event.target.value)}
-            className="rounded-md border border-zinc-700 bg-zinc-950 px-[0.55em] text-zinc-100 outline-none focus:border-sky-500"
-            style={{ height: "2.15em", fontSize: `${textSize}rem` }}
-          />
-        </label>
+        {batchMode ? (
+          <ul id="bookmark-editor-batch" className="flex max-h-24 flex-col gap-[0.15em] overflow-y-auto text-[0.85em] text-zinc-300">
+            {pages.map((page, index) => (
+              <li id={`bookmark-editor-batch-${index}`} key={`${page.url}-${index}`} className="truncate" title={page.url}>
+                {page.title}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <label id="bookmark-editor-url-label" className="flex flex-col gap-[0.25em] text-[0.8em] text-zinc-400">
+            URL
+            <input
+              id="bookmark-editor-url"
+              value={link}
+              spellCheck={false}
+              onChange={(event) => setLink(event.target.value)}
+              className="rounded-md border border-zinc-700 bg-zinc-950 px-[0.55em] text-zinc-100 outline-none focus:border-sky-500"
+              style={{ height: "2.15em", fontSize: `${textSize}rem` }}
+            />
+          </label>
+        )}
         <div id="bookmark-editor-place" className="flex min-h-0 flex-col gap-[0.25em]">
           <div id="bookmark-editor-place-heading" className="flex items-center justify-between gap-[0.5em]">
             <span id="bookmark-editor-place-label" className="text-[0.8em] text-zinc-400">
               Place
             </span>
-            {bookmark && place ? (
+            {(bookmark || batchMode) && place ? (
               <Button
                 id="bookmark-editor-fold-all"
                 variant="ghost"
@@ -436,12 +508,12 @@ export function BookmarkEditor({ url, title }: BookmarkEditorProps) {
               </Button>
             ) : null}
           </div>
-          {bookmark && place ? (
+          {(bookmark || batchMode) && place ? (
             <BookmarkPlacePicker
               tree={tree}
-              bookmarkId={bookmark.id}
+              bookmarkId={bookmark?.id ?? "batch"}
               name={name}
-              url={link.trim() || bookmark.url || url}
+              url={link.trim() || bookmark?.url || url}
               place={place}
               textSize={textSize}
               rowPadding={rowPadding}
@@ -454,6 +526,7 @@ export function BookmarkEditor({ url, title }: BookmarkEditorProps) {
               expandRequest={expandRequest}
               foldRequest={foldRequest}
               onFoldersOpen={onFoldersOpen}
+              folder={batchMode}
             />
           ) : (
             <p id="bookmark-editor-place-loading" className="text-[0.85em] text-zinc-500">
@@ -467,26 +540,30 @@ export function BookmarkEditor({ url, title }: BookmarkEditorProps) {
           </p>
         ) : null}
         <div id="bookmark-editor-actions" className="flex justify-between gap-[0.5em] mt-2">
-          <Button id="bookmark-editor-remove" className="h-[2.15em] px-[0.8em] text-[1em]" variant="destructiveOutline" disabled={!bookmark} onClick={() => void remove()}>
-            <TrashIcon id="bookmark-editor-remove-icon" style={{ width: "1.1em", height: "1.1em" }} aria-hidden />
-            Remove
-          </Button>
+          {batchMode ? (
+            <span id="bookmark-editor-remove-spacer" />
+          ) : (
+            <Button id="bookmark-editor-remove" className="h-[2.15em] px-[0.8em] text-[1em]" variant="destructiveOutline" disabled={!bookmark} onClick={() => void remove()}>
+              <TrashIcon id="bookmark-editor-remove-icon" style={{ width: "1.1em", height: "1.1em" }} aria-hidden />
+              Remove
+            </Button>
+          )}
           <div id="bookmark-editor-save-actions" className="flex justify-end gap-[0.5em]">
             <Button id="bookmark-editor-cancel" className="h-[2.15em] px-[0.8em] text-[1em]" type="button" variant="ghost" onClick={() => void cancel()}>
               Cancel
             </Button>
-            <Button id="bookmark-editor-done" className="h-[2.15em] px-[0.8em] text-[1em]" type="submit" variant="primary" disabled={!bookmark || !place || !link.trim()}>
+            <Button id="bookmark-editor-done" className="h-[2.15em] px-[0.8em] text-[1em]" type="submit" variant="primary" disabled={batchMode ? !place : !bookmark || !place || !link.trim()}>
               Done
             </Button>
           </div>
         </div>
       </form>
-      {menu && bookmark ? (
+      {menu && (bookmark || batchMode) ? (
         <BookmarkEditorContextMenu
           x={menu.x}
           y={menu.y}
           target={menu.target}
-          bookmarkId={bookmark.id}
+          bookmarkId={bookmark?.id ?? "batch"}
           tree={tree}
           onClose={() => setMenu(null)}
           onAddBookmark={(parentId, index) => setCompose({ kind: "add-link", parentId, index })}

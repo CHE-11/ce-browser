@@ -44,6 +44,7 @@ import type {
   Pin,
   PinPatch,
   BookmarkNode,
+  BookmarkSort,
   ExternalBrowser,
   RewriteRule,
   ProductPrice,
@@ -1482,6 +1483,11 @@ export function updateBookmark(id: string, title: string, url: string | null) {
 
 export function moveBookmark(id: string, parentId: string, index?: number) {
   return invoke<void>("move_bookmark", { id, parentId, index });
+}
+
+/** Reorders the bookmarks in a folder. Dividers stay put. */
+export function sortBookmarks(parentId: string, sort: BookmarkSort) {
+  return invoke<void>("sort_bookmarks", { parentId, sort });
 }
 
 export function deleteBookmark(id: string) {

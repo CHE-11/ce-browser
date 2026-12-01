@@ -883,14 +883,28 @@ fn add_bookmark(
     index: Option<usize>,
     separator: Option<bool>,
 ) -> Result<BookmarkNode, String> {
-    bookmarks::add(
+    let node = bookmarks::add(
         &app,
         &parent_id,
         &title,
         url,
         index,
         separator.unwrap_or(false),
-    )
+    )?;
+    if node.url.is_none() && !node.separator {
+        let folder_id = node.id.clone();
+        let remembered = settings::update(&app, |settings| {
+            settings.bookmark_editor_last_place = Some(settings::BookmarkEditorLastPlace {
+                parent_id: folder_id,
+                bookmark_id: String::new(),
+                index: 0,
+            });
+        });
+        if let Err(error) = remembered {
+            eprintln!("bookmark editor place: {error}");
+        }
+    }
+    Ok(node)
 }
 
 #[tauri::command]
@@ -911,6 +925,11 @@ fn move_bookmark(
     index: Option<usize>,
 ) -> Result<(), String> {
     bookmarks::move_to(&app, &id, &parent_id, index)
+}
+
+#[tauri::command]
+fn sort_bookmarks(app: AppHandle, parent_id: String, sort: String) -> Result<(), String> {
+    bookmarks::sort_folder(&app, &parent_id, &sort)
 }
 
 #[tauri::command]
@@ -3364,6 +3383,7 @@ pub fn run() {
             add_bookmark,
             update_bookmark,
             move_bookmark,
+            sort_bookmarks,
             delete_bookmark,
             delete_bookmarks,
             find_bookmark,

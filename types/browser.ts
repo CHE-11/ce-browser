@@ -846,6 +846,9 @@ export type BookmarkTree = {
   other: BookmarkNode;
 };
 
+/** One-shot order for the bookmarks directly inside a folder. */
+export type BookmarkSort = "name" | "foldersTop" | "foldersBottom";
+
 /** A cached site icon. `host` is the lowercase URL hostname. `dataUrl` is a PNG data URL. */
 export type SiteFavicon = {
   host: string;
@@ -1056,9 +1059,10 @@ export type ToolbarSide = "top" | "right" | "bottom" | "left";
 /** Where folders and bookmarks sit on the bookmarks bar. */
 export type BookmarksBarAlign = "left" | "center" | "right";
 
-/** Bookmark the editor last saved, and where it sat in its folder. */
+/** The bookmark the editor last placed, or the folder created after it. */
 export type BookmarkEditorLastPlace = {
   parentId: string;
+  /** Empty when a folder was just created: the next bookmark goes at the end of `parentId`. */
   bookmarkId: string;
   /** Index of that bookmark. The next one uses this when the bookmark is gone. */
   index: number;

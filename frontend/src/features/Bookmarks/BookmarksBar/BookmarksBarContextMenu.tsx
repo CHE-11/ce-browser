@@ -1,10 +1,10 @@
 import { PopupMenu, PopupMenuItem, PopupMenuSeparator, PopupFrame } from "@/components/PopupFrame";
-import { openPopup, addBookmark, closePopup, closeThisPopup, createTab, deleteBookmark, getSettings, openFolderAsGroup, openInWindow, saveSettings } from "@/lib/browser-client";
+import { openPopup, addBookmark, closePopup, closeThisPopup, createTab, deleteBookmark, getSettings, openFolderAsGroup, openInWindow, saveSettings, sortBookmarks } from "@/lib/browser-client";
 import { BOOKMARK_SIZE, bookmarkItemStyle } from "@/lib/bookmark-size";
 import { CHROME, metric } from "@/lib/chrome-metrics";
 import { findFolder, useBookmarksState, useSettings } from "@/lib/use-browser";
-import { BookmarkTree } from "@type/browser";
-import { AppWindow, ExternalLink, FolderPlus, Group, Library, PencilLine, Pin, Plus, SeparatorHorizontal, SeparatorVertical, Trash2 } from "lucide-react";
+import { BookmarkSort, BookmarkTree } from "@type/browser";
+import { AppWindow, ArrowDownAZ, ExternalLink, FolderPlus, Group, Library, PencilLine, Pin, Plus, SeparatorHorizontal, SeparatorVertical, Trash2 } from "lucide-react";
 
 type DividerOrientation = "vertical" | "horizontal";
 
@@ -94,7 +94,7 @@ function dividerInsertIndex(
   return after ? Math.min(children.length, index + 1) : index;
 }
 
-/** Top-left of this menu. Add and rename open here. Rename keeps the folder menu under it. */
+/** Top-left of this menu. Add and rename open here. Rename and a new folder keep the folder menu under them. */
 const MENU_CORNER = { x: 0, y: 0 };
 
 function deleteLabel(kind: BookmarkMenuTarget["kind"]) {
@@ -105,6 +105,22 @@ function deleteLabel(kind: BookmarkMenuTarget["kind"]) {
     return "Delete divider";
   }
   return "Delete bookmark";
+}
+
+/** A stretch of two bookmarks can change order. A divider starts a new stretch. */
+function folderCanSort(children: { separator: boolean }[] | null | undefined) {
+  let run = 0;
+  for (const child of children ?? []) {
+    if (child.separator) {
+      run = 0;
+      continue;
+    }
+    run += 1;
+    if (run > 1) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** Same comparison the settings list uses: one trailing slash still matches. */
@@ -142,7 +158,11 @@ export function BookmarksBarContextMenuItems({
     if (mode === "folder" && after !== undefined) {
       params.set("index", String(dividerInsertIndex(tree, parentId, anchorId, index, after)));
     }
-    void openPopup("bookmark-add", MENU_CORNER, { params: params.toString() });
+    // A new folder replaces this menu. The folder list it opened from stays up.
+    void openPopup("bookmark-add", MENU_CORNER, {
+      params: params.toString(),
+      replace: mode === "folder",
+    });
   };
 
   const addDivider = (after: boolean) => {
@@ -157,7 +177,15 @@ export function BookmarksBarContextMenuItems({
   const afterLabel = vertical ? "Add vertical divider after" : "Add divider below";
   const canDelete = !!target && !PROTECTED_FOLDERS.has(target.id);
   const canRename = !!target && target.kind !== "separator" && !PROTECTED_FOLDERS.has(target.id);
+  const canSort = folderCanSort(findFolder(tree, parentId)?.children);
   const linkUrl = target?.kind === "link" ? target.url?.trim() : "";
+
+  const sortBy = (sort: BookmarkSort) => {
+    if (!canSort) {
+      return;
+    }
+    void sortBookmarks(parentId, sort).finally(onDone);
+  };
 
   const remove = () => {
     if (!target || !canDelete) {
@@ -226,6 +254,14 @@ export function BookmarksBarContextMenuItems({
       ) : null}
       <PopupMenuItem id={`${idPrefix}-add`} icon={<Plus />} label="Add bookmark" style={itemStyle} onClick={() => openAdd("link")} />
       <PopupMenuItem
+        id={`${idPrefix}-add-folder`}
+        icon={<FolderPlus />}
+        label="Add folder inside"
+        style={itemStyle}
+        onClick={() => openAdd("folder")}
+      />
+      <PopupMenuSeparator id={`${idPrefix}-add-folder-separator`} />
+      <PopupMenuItem
         id={`${idPrefix}-add-folder-before`}
         icon={<FolderPlus />}
         label={folderBeforeLabel}
@@ -288,6 +324,31 @@ export function BookmarksBarContextMenuItems({
           />
         </>
       ) : null}
+      <PopupMenuSeparator id={`${idPrefix}-sort-separator`} />
+      <PopupMenuItem
+        id={`${idPrefix}-sort-az`}
+        icon={<ArrowDownAZ />}
+        label="Sort A-Z"
+        style={itemStyle}
+        disabled={!canSort}
+        onClick={() => sortBy("name")}
+      />
+      <PopupMenuItem
+        id={`${idPrefix}-sort-folders-top`}
+        icon={<ArrowDownAZ />}
+        label="Sort A-Z, folders on top"
+        style={itemStyle}
+        disabled={!canSort}
+        onClick={() => sortBy("foldersTop")}
+      />
+      <PopupMenuItem
+        id={`${idPrefix}-sort-folders-bottom`}
+        icon={<ArrowDownAZ />}
+        label="Sort A-Z, folders on bottom"
+        style={itemStyle}
+        disabled={!canSort}
+        onClick={() => sortBy("foldersBottom")}
+      />
       <PopupMenuSeparator id={`${idPrefix}-manager-separator`} />
       <PopupMenuItem
         id={`${idPrefix}-manager`}
