@@ -757,10 +757,15 @@ fn on_exception(app: &AppHandle, incoming: &Incoming) {
         arg.description.clone()
     };
     let context = details.get("executionContextId").and_then(Value::as_i64);
+    let level = if marked_warning(&arg) {
+        "warn"
+    } else {
+        "error"
+    };
     let message = ConsoleMessage {
         tab_id: incoming.tab,
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
-        level: "error".to_string(),
+        level: level.to_string(),
         timestamp: body.get("timestamp").and_then(Value::as_f64).unwrap_or(0.0),
         origin: origin_of(incoming.tab, session, context),
         text,
@@ -769,6 +774,14 @@ fn on_exception(app: &AppHandle, incoming: &Incoming) {
         args: vec![arg],
     };
     emit_message(app, &message);
+}
+
+/// Google's Closure code throws a `WarningError` with `severity: "warning"` for problems it
+/// recovers from, such as Gmail giving up on waiting for the Google bar while the bar still loads.
+fn marked_warning(arg: &ConsoleArg) -> bool {
+    arg.preview
+        .iter()
+        .any(|entry| entry.name == "severity" && entry.value == "warning")
 }
 
 fn emit_message(app: &AppHandle, message: &ConsoleMessage) {
@@ -1940,7 +1953,39 @@ fn in_code_span(source: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{ConsoleArg, Query, completion_query, origin_of_url, split_object, tag_object};
+    use super::{
+        ConsoleArg, Query, completion_query, marked_warning, origin_of_url, slim_remote,
+        split_object, tag_object,
+    };
+    use serde_json::json;
+
+    #[test]
+    fn a_warning_severity_exception_is_a_warning() {
+        let gbar = slim_remote(&json!({
+            "type": "object",
+            "subtype": "error",
+            "className": "_.g6b",
+            "description": "Error: Exceeded max retries while waiting for Gbar to load.",
+            "preview": { "properties": [
+                { "name": "severity", "type": "string", "value": "warning" },
+                { "name": "name", "type": "string", "value": "WarningError" }
+            ] }
+        }));
+        assert!(marked_warning(&gbar));
+        let failure = slim_remote(&json!({
+            "type": "object",
+            "subtype": "error",
+            "description": "TypeError: x is undefined",
+            "preview": { "properties": [
+                { "name": "severity", "type": "string", "value": "fatal" }
+            ] }
+        }));
+        assert!(!marked_warning(&failure));
+        assert!(!marked_warning(&ConsoleArg::text(
+            "error",
+            "Uncaught exception"
+        )));
+    }
 
     #[test]
     fn child_object_ids_round_trip() {

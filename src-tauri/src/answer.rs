@@ -1,6 +1,8 @@
 //! Omnibox math, unit conversion and currency. Currency rates are fetched once a day.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -44,7 +46,10 @@ pub fn answer(query: &str) -> Option<OmniboxAnswer> {
         });
     }
     if let Some((amount, from, to)) = parse_currency(query) {
-        ensure_rates();
+        if !rates_are_fresh() {
+            refresh_rates();
+            return None;
+        }
         let value = convert_currency(amount, &from, &to)?;
         let text = format!("{} {}", format_number(value), to.to_uppercase());
         return Some(OmniboxAnswer {
@@ -56,37 +61,51 @@ pub fn answer(query: &str) -> Option<OmniboxAnswer> {
     None
 }
 
-fn ensure_rates() {
-    let fresh = RATES
+fn rates_are_fresh() -> bool {
+    RATES
         .lock()
         .expect("rates")
         .as_ref()
-        .is_some_and(|rates| rates.fetched.elapsed() < Duration::from_secs(24 * 60 * 60));
-    if fresh {
+        .is_some_and(|rates| rates.fetched.elapsed() < Duration::from_secs(24 * 60 * 60))
+}
+
+/// Fetches today's rates off the address-bar command. A stale or missing table skips the answer.
+fn refresh_rates() {
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    if rates_are_fresh() || BUSY.swap(true, Ordering::AcqRel) {
         return;
     }
-    let Ok(body) = ureq::get("https://api.frankfurter.app/latest").call() else {
-        return;
-    };
-    let Ok(body) = body.into_string() else {
-        return;
-    };
-    let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) else {
-        return;
-    };
-    let Some(map) = json.get("rates").and_then(|value| value.as_object()) else {
-        return;
-    };
+    let started = thread::Builder::new()
+        .name("currency-rates".into())
+        .spawn(|| {
+            if let Some(rates) = fetch_rates() {
+                *RATES.lock().expect("rates") = Some(rates);
+            }
+            BUSY.store(false, Ordering::Release);
+        });
+    if started.is_err() {
+        BUSY.store(false, Ordering::Release);
+    }
+}
+
+fn fetch_rates() -> Option<Rates> {
+    let body = ureq::get("https://api.frankfurter.app/latest")
+        .call()
+        .ok()?
+        .into_string()
+        .ok()?;
+    let json = serde_json::from_str::<serde_json::Value>(&body).ok()?;
+    let map = json.get("rates")?.as_object()?;
     let mut per_eur = vec![("EUR".into(), 1.0)];
     for (code, value) in map {
         if let Some(rate) = value.as_f64() {
             per_eur.push((code.to_uppercase(), rate));
         }
     }
-    *RATES.lock().expect("rates") = Some(Rates {
+    Some(Rates {
         fetched: Instant::now(),
         per_eur,
-    });
+    })
 }
 
 fn convert_currency(amount: f64, from: &str, to: &str) -> Option<f64> {

@@ -68,9 +68,16 @@ fn merchant_host(hosts: &serde_json::Value) -> Option<String> {
         .filter_map(|item| item.as_str())
         .find(|host| {
             !hosted_checkout(host)
-                && !["shopify.com", "stripe.com", "google.com", "apple.com", "facebook.com", "instagram.com"]
-                    .iter()
-                    .any(|skip| host == skip || host.ends_with(&format!(".{skip}")))
+                && ![
+                    "shopify.com",
+                    "stripe.com",
+                    "google.com",
+                    "apple.com",
+                    "facebook.com",
+                    "instagram.com",
+                ]
+                .iter()
+                .any(|skip| host == skip || host.ends_with(&format!(".{skip}")))
         })
         .map(str::to_string)
 }
@@ -113,7 +120,11 @@ fn store_feedback(file: &ShoppingFile, store: &str) -> Vec<CouponFeedback> {
         .find(|entry| entry.store == store)
         .map(|entry| entry.feedback.clone())
         .unwrap_or_default();
-    for entry in file.entries.iter().filter(|entry| entry.deals.store == store) {
+    for entry in file
+        .entries
+        .iter()
+        .filter(|entry| entry.deals.store == store)
+    {
         for item in &entry.feedback {
             if !out
                 .iter()
@@ -126,7 +137,12 @@ fn store_feedback(file: &ShoppingFile, store: &str) -> Vec<CouponFeedback> {
     out
 }
 
-fn view(entry: &StoreCoupons, feedback: &[CouponFeedback], ai_available: bool, cached: bool) -> CouponSearch {
+fn view(
+    entry: &StoreCoupons,
+    feedback: &[CouponFeedback],
+    ai_available: bool,
+    cached: bool,
+) -> CouponSearch {
     let mut coupons = entry.coupons.clone();
     for coupon in &mut coupons {
         if let Some(item) = feedback
@@ -189,11 +205,20 @@ fn fresh(app: &AppHandle, store: &str, ai_available: bool) -> Option<CouponSearc
     {
         return None;
     }
-    Some(view(entry, &store_feedback(&file, store), ai_available, true))
+    Some(view(
+        entry,
+        &store_feedback(&file, store),
+        ai_available,
+        true,
+    ))
 }
 
 /// Saves a fresh search for its store and keeps the store's feedback.
-fn remember(app: &AppHandle, mut entry: StoreCoupons, ai_available: bool) -> Result<CouponSearch, String> {
+fn remember(
+    app: &AppHandle,
+    mut entry: StoreCoupons,
+    ai_available: bool,
+) -> Result<CouponSearch, String> {
     let mut file = shopping::load_shopping(app);
     entry.feedback = store_feedback(&file, &entry.store);
     file.stores.retain(|kept| kept.store != entry.store);
@@ -212,7 +237,12 @@ pub(crate) struct Outcome {
 }
 
 /// Records tried codes for `store`, creating its entry when no search has run yet.
-fn record(app: &AppHandle, store: &str, outcomes: &[Outcome], currency: &str) -> Result<CouponSearch, String> {
+fn record(
+    app: &AppHandle,
+    store: &str,
+    outcomes: &[Outcome],
+    currency: &str,
+) -> Result<CouponSearch, String> {
     let mut file = shopping::load_shopping(app);
     let mut feedback = store_feedback(&file, store);
     let now = shopping::now_ms();
@@ -272,7 +302,12 @@ fn record(app: &AppHandle, store: &str, outcomes: &[Outcome], currency: &str) ->
     Ok(search)
 }
 
-pub fn set_feedback(app: &AppHandle, store: &str, code: &str, action: &str) -> Result<CouponSearch, String> {
+pub fn set_feedback(
+    app: &AppHandle,
+    store: &str,
+    code: &str,
+    action: &str,
+) -> Result<CouponSearch, String> {
     let code = code.trim();
     if code.is_empty() {
         return Err("That coupon has no code.".into());
@@ -339,7 +374,12 @@ mod tests {
 
     #[test]
     fn a_hosted_checkout_resolves_to_the_store_it_links_to() {
-        let hosts = serde_json::json!(["shopify.com", "pay.shopify.com", "katinusa.com", "instagram.com"]);
+        let hosts = serde_json::json!([
+            "shopify.com",
+            "pay.shopify.com",
+            "katinusa.com",
+            "instagram.com"
+        ]);
         assert_eq!(merchant_host(&hosts).as_deref(), Some("katinusa.com"));
         assert_eq!(merchant_host(&serde_json::json!(["shopify.com"])), None);
     }
@@ -386,9 +426,10 @@ mod tests {
 
     #[test]
     fn an_old_file_without_stores_still_loads() {
-        let file: ShoppingFile =
-            serde_json::from_str(r#"{"entries":[{"key":"mug","feedback":[{"code":"SAVE20","worked":true}]}]}"#)
-                .expect("old file");
+        let file: ShoppingFile = serde_json::from_str(
+            r#"{"entries":[{"key":"mug","feedback":[{"code":"SAVE20","worked":true}]}]}"#,
+        )
+        .expect("old file");
         assert!(file.stores.is_empty());
         assert_eq!(file.entries[0].feedback[0].saving, None);
     }

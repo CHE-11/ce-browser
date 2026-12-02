@@ -43,20 +43,126 @@ const COUPON_SITES: [&str; 17] = [
 
 /// Uppercase words that pass `code_tokens` but are page text, not codes.
 const COMMON_WORDS: &[&str] = &[
-    "ABOUT", "AFTERPAY", "AMAZON", "APPLY", "AUTUMN", "BLACK", "BONUS", "CANCEL", "CASHBACK",
-    "CHECKOUT", "CHRISTMAS", "CLEARANCE", "CLICK", "CLOSE", "CODES", "CONTACT", "COOKIE",
-    "COOKIES", "COPIED", "COUPON", "COUPONS", "CYBER", "DEALS", "DECEMBER", "DETAILS",
-    "DISCOUNT", "DISCOUNTS", "EASTER", "EMAIL", "ENDS", "ENTER", "EXCLUSIVE", "EXPIRED",
-    "EXPIRES", "FAQS", "FEBRUARY", "FIRST", "FREESHIPPING", "FRIDAY", "GROUPON", "HOLIDAY",
-    "HONEY", "HTTPS", "INSTORE", "JANUARY", "KLARNA", "LABOR", "LIMITED", "LOGIN", "MEMORIAL",
-    "MILITARY", "MONDAY", "NOVEMBER", "NURSE", "OCTOBER", "OFFER", "OFFERS", "ONLINE", "ORDER",
-    "ORDERS", "PAYPAL", "POINTS", "POLICY", "PRIME", "PRINTABLE", "PRIVACY", "PROMO", "PROMOS",
-    "REBATE", "REDDIT", "REDEEM", "REGISTER", "RETAILMENOT", "REVEAL", "REWARD", "REWARDS",
-    "SALES", "SAVINGS", "SENIOR", "SEPTEMBER", "SHIPPING", "SHOPS", "SIGNIN", "SIGNUP",
-    "SITEWIDE", "SLICKDEALS", "SPRING", "STORE", "STORES", "STUDENT", "SUBMIT", "SUMMER",
-    "TEACHER", "TERMS", "TODAY", "UPDATED", "VERIFIED", "VISIT", "WALMART", "WINTER", "RIGHT",
-    "WEEKS", "WEEK", "DAYS", "HOURS", "MONTHS", "YEARS", "NIGHT", "TONIGHT", "SHOPPER",
-    "WORKING", "WORKS", "HTML5", "UTF8", "COVID19", "MP3", "MP4", "USB3", "H264", "H265",
+    "ABOUT",
+    "AFTERPAY",
+    "AMAZON",
+    "APPLY",
+    "AUTUMN",
+    "BLACK",
+    "BONUS",
+    "CANCEL",
+    "CASHBACK",
+    "CHECKOUT",
+    "CHRISTMAS",
+    "CLEARANCE",
+    "CLICK",
+    "CLOSE",
+    "CODES",
+    "CONTACT",
+    "COOKIE",
+    "COOKIES",
+    "COPIED",
+    "COUPON",
+    "COUPONS",
+    "CYBER",
+    "DEALS",
+    "DECEMBER",
+    "DETAILS",
+    "DISCOUNT",
+    "DISCOUNTS",
+    "EASTER",
+    "EMAIL",
+    "ENDS",
+    "ENTER",
+    "EXCLUSIVE",
+    "EXPIRED",
+    "EXPIRES",
+    "FAQS",
+    "FEBRUARY",
+    "FIRST",
+    "FREESHIPPING",
+    "FRIDAY",
+    "GROUPON",
+    "HOLIDAY",
+    "HONEY",
+    "HTTPS",
+    "INSTORE",
+    "JANUARY",
+    "KLARNA",
+    "LABOR",
+    "LIMITED",
+    "LOGIN",
+    "MEMORIAL",
+    "MILITARY",
+    "MONDAY",
+    "NOVEMBER",
+    "NURSE",
+    "OCTOBER",
+    "OFFER",
+    "OFFERS",
+    "ONLINE",
+    "ORDER",
+    "ORDERS",
+    "PAYPAL",
+    "POINTS",
+    "POLICY",
+    "PRIME",
+    "PRINTABLE",
+    "PRIVACY",
+    "PROMO",
+    "PROMOS",
+    "REBATE",
+    "REDDIT",
+    "REDEEM",
+    "REGISTER",
+    "RETAILMENOT",
+    "REVEAL",
+    "REWARD",
+    "REWARDS",
+    "SALES",
+    "SAVINGS",
+    "SENIOR",
+    "SEPTEMBER",
+    "SHIPPING",
+    "SHOPS",
+    "SIGNIN",
+    "SIGNUP",
+    "SITEWIDE",
+    "SLICKDEALS",
+    "SPRING",
+    "STORE",
+    "STORES",
+    "STUDENT",
+    "SUBMIT",
+    "SUMMER",
+    "TEACHER",
+    "TERMS",
+    "TODAY",
+    "UPDATED",
+    "VERIFIED",
+    "VISIT",
+    "WALMART",
+    "WINTER",
+    "RIGHT",
+    "WEEKS",
+    "WEEK",
+    "DAYS",
+    "HOURS",
+    "MONTHS",
+    "YEARS",
+    "NIGHT",
+    "TONIGHT",
+    "SHOPPER",
+    "WORKING",
+    "WORKS",
+    "HTML5",
+    "UTF8",
+    "COVID19",
+    "MP3",
+    "MP4",
+    "USB3",
+    "H264",
+    "H265",
 ];
 
 const UNITS: &[&str] = &[
@@ -102,7 +208,14 @@ struct Reporter<'a> {
 }
 
 impl Reporter<'_> {
-    fn send(&self, stage: &str, message: String, source: &str, outcome: &str, update: impl FnOnce(&mut CouponSearchProgress)) {
+    fn send(
+        &self,
+        stage: &str,
+        message: String,
+        source: &str,
+        outcome: &str,
+        update: impl FnOnce(&mut CouponSearchProgress),
+    ) {
         let mut progress = self.progress.borrow_mut();
         progress.stage = stage.to_string();
         progress.message = message;
@@ -141,13 +254,28 @@ pub fn find_coupons(app: &AppHandle, id: u32, force: bool) -> Result<CouponSearc
     let file = shopping::load_shopping(app);
     let feedback = super::store_feedback(&file, &store);
     let found = RefCell::new(Found::default());
-    for entry in file.entries.iter().filter(|entry| entry.deals.store == store) {
-        for coupon in entry.deals.coupons.iter().filter(|coupon| worth_keeping(coupon, &label, &feedback)) {
+    for entry in file
+        .entries
+        .iter()
+        .filter(|entry| entry.deals.store == store)
+    {
+        for coupon in entry
+            .deals
+            .coupons
+            .iter()
+            .filter(|coupon| worth_keeping(coupon, &label, &feedback))
+        {
             found.borrow_mut().add_known(coupon);
         }
     }
 
-    report.send("reading", "Opening the browser to read coupon sites".into(), "", "", |_| {});
+    report.send(
+        "reading",
+        "Opening the browser to read coupon sites".into(),
+        "",
+        "",
+        |_| {},
+    );
     let readers: Vec<Reader> = (0..READERS).map_while(|_| Reader::open(app).ok()).collect();
     let mut pages_read = 0;
     let mut read_hosts: Vec<String> = Vec::new();
@@ -165,7 +293,10 @@ pub fn find_coupons(app: &AppHandle, id: u32, force: bool) -> Result<CouponSearc
                 pages_read += 1;
                 read_hosts.push(host.clone());
                 found.add_page(&shown_url(url), &page.html, &label);
-                (read_message(&host, found.items.len() - before), outcome_of(found.items.len() - before))
+                (
+                    read_message(&host, found.items.len() - before),
+                    outcome_of(found.items.len() - before),
+                )
             }
             Err(error) if error.contains("answered 404") || error.contains("answered 410") => {
                 (format!("{host} has no page for {store}"), "empty")
@@ -185,9 +316,15 @@ pub fn find_coupons(app: &AppHandle, id: u32, force: bool) -> Result<CouponSearc
         &queries,
         |query| search_everywhere(&readers, query, &region),
         |index, query| {
-            report.send("searching", format!("Searching for “{query}”"), "", "", |progress| {
-                progress.step = offset + index;
-            });
+            report.send(
+                "searching",
+                format!("Searching for “{query}”"),
+                "",
+                "",
+                |progress| {
+                    progress.step = offset + index;
+                },
+            );
         },
         |done| {
             let mut found = found.borrow_mut();
@@ -197,16 +334,28 @@ pub fn find_coupons(app: &AppHandle, id: u32, force: bool) -> Result<CouponSearc
             let codes = found.items.len();
             let (message, source, outcome) = match done.engine {
                 Some(engine) => (
-                    format!("{engine}: {} results for “{}”", done.results.len(), done.query),
+                    format!(
+                        "{engine}: {} results for “{}”",
+                        done.results.len(),
+                        done.query
+                    ),
                     engine,
                     "ok",
                 ),
                 None if !done.skipped.is_empty() => (
-                    format!("{} asked for a check on “{}”", done.skipped.join(", "), done.query),
+                    format!(
+                        "{} asked for a check on “{}”",
+                        done.skipped.join(", "),
+                        done.query
+                    ),
                     "",
                     "blocked",
                 ),
-                None => (format!("Nothing relevant for “{}”", done.query), "", "empty"),
+                None => (
+                    format!("Nothing relevant for “{}”", done.query),
+                    "",
+                    "empty",
+                ),
             };
             report.send("searching", message, source, outcome, |progress| {
                 progress.step = offset + done.index + 1;
@@ -251,7 +400,10 @@ pub fn find_coupons(app: &AppHandle, id: u32, force: bool) -> Result<CouponSearc
             Ok(page) => {
                 pages_read += 1;
                 found.add_page(url, &page.html, &label);
-                (read_message(&host, found.items.len() - before), outcome_of(found.items.len() - before))
+                (
+                    read_message(&host, found.items.len() - before),
+                    outcome_of(found.items.len() - before),
+                )
             }
             Err(_) => (format!("Couldn't open {host}"), "blocked"),
         };
@@ -268,7 +420,10 @@ pub fn find_coupons(app: &AppHandle, id: u32, force: bool) -> Result<CouponSearc
     if ai_available && !coupons.is_empty() {
         report.send(
             "describing",
-            format!("Asking the assistant about {} codes", coupons.len().min(AI_LIMIT)),
+            format!(
+                "Asking the assistant about {} codes",
+                coupons.len().min(AI_LIMIT)
+            ),
             "",
             "",
             |_| {},
@@ -383,11 +538,18 @@ fn coupon_pages(sources: &[SearchResult], store: &str) -> Vec<SearchResult> {
 
 /// Product searches also picked up title words such as `TRUCKER`, so an earlier code needs a digit,
 /// a coupon site, or a mark from the user.
-fn worth_keeping(coupon: &Coupon, label: &str, feedback: &[crate::shopping::CouponFeedback]) -> bool {
+fn worth_keeping(
+    coupon: &Coupon,
+    label: &str,
+    feedback: &[crate::shopping::CouponFeedback],
+) -> bool {
     if !plausible(&coupon.code, label) {
         return false;
     }
-    coupon.code.chars().any(|character| character.is_ascii_digit())
+    coupon
+        .code
+        .chars()
+        .any(|character| character.is_ascii_digit())
         || coupon_site(&coupon.source)
         || feedback
             .iter()
@@ -657,12 +819,17 @@ fn plausible(code: &str, label: &str) -> bool {
         return false;
     }
     let upper = code.to_ascii_uppercase();
-    if COMMON_WORDS.contains(&upper.as_str()) || (!label.is_empty() && upper == label.to_ascii_uppercase()) {
+    if COMMON_WORDS.contains(&upper.as_str())
+        || (!label.is_empty() && upper == label.to_ascii_uppercase())
+    {
         return false;
     }
     let number = upper.trim_end_matches(|character: char| character.is_ascii_alphabetic());
     let suffix = &upper[number.len()..];
-    if !number.is_empty() && number.chars().all(|character| character.is_ascii_digit()) && UNITS.contains(&suffix) {
+    if !number.is_empty()
+        && number.chars().all(|character| character.is_ascii_digit())
+        && UNITS.contains(&suffix)
+    {
         return false;
     }
     true
@@ -691,7 +858,11 @@ fn attribute_codes(html: &str) -> Vec<(String, String)> {
                     break;
                 };
                 let value = shopping::decode_entities(html[start..start + length].trim());
-                if !value.is_empty() && !out.iter().any(|(kept, _)| kept.eq_ignore_ascii_case(&value)) {
+                if !value.is_empty()
+                    && !out
+                        .iter()
+                        .any(|(kept, _)| kept.eq_ignore_ascii_case(&value))
+                {
                     out.push((value, tag_title(html, start)));
                 }
                 offset = start + length;
@@ -704,7 +875,10 @@ fn attribute_codes(html: &str) -> Vec<(String, String)> {
 /// The title of the tag around byte `at`, such as `data-title="15% off at Katin"`.
 fn tag_title(html: &str, at: usize) -> String {
     let open = html[..at].rfind('<').unwrap_or(at);
-    let close = html[at..].find('>').map(|index| at + index).unwrap_or(html.len());
+    let close = html[at..]
+        .find('>')
+        .map(|index| at + index)
+        .unwrap_or(html.len());
     let tag = &html[open..close];
     ["data-title", "aria-label", "title", "data-description"]
         .iter()
@@ -742,7 +916,10 @@ fn own_section(html: &str) -> &str {
         let Some(end) = lower[at..].find("</h").map(|index| at + index) else {
             break;
         };
-        let heading = lower[at..end].find('>').map(|index| &lower[at + index + 1..end]).unwrap_or("");
+        let heading = lower[at..end]
+            .find('>')
+            .map(|index| &lower[at + index + 1..end])
+            .unwrap_or("");
         if OTHER_STORES.iter().any(|word| heading.contains(word)) {
             return &html[..at];
         }
@@ -767,7 +944,15 @@ fn for_other_store(title: &str, label: &str) -> bool {
         .filter(char::is_ascii_alphanumeric)
         .collect::<String>()
         .to_ascii_lowercase();
-    let generic = ["checkout", "cart", "sitewide", "storewide", "online", "instore", "select"];
+    let generic = [
+        "checkout",
+        "cart",
+        "sitewide",
+        "storewide",
+        "online",
+        "instore",
+        "select",
+    ];
     !name.is_empty()
         && !generic.iter().any(|word| name.starts_with(word))
         && !name.contains(label)
@@ -803,7 +988,11 @@ fn page_text(html: &str) -> String {
     while offset < html.len() {
         let next = ["<script", "<style", "<noscript", "<svg"]
             .iter()
-            .filter_map(|tag| lower[offset..].find(tag).map(|index| (offset + index, *tag)))
+            .filter_map(|tag| {
+                lower[offset..]
+                    .find(tag)
+                    .map(|index| (offset + index, *tag))
+            })
             .min_by_key(|(index, _)| *index);
         let Some((start, tag)) = next else {
             out.push_str(&html[offset..]);
@@ -815,7 +1004,10 @@ fn page_text(html: &str) -> String {
         offset = match lower[start..].find(&close) {
             Some(index) => {
                 let end = start + index;
-                lower[end..].find('>').map(|index| end + index + 1).unwrap_or(html.len())
+                lower[end..]
+                    .find('>')
+                    .map(|index| end + index + 1)
+                    .unwrap_or(html.len())
             }
             None => html.len(),
         };
@@ -932,7 +1124,8 @@ fn no_results(store: &str, skipped: &[String]) -> String {
 fn search_note(pages_read: u32, skipped: &[String]) -> String {
     let mut parts = Vec::new();
     match pages_read {
-        0 => parts.push("No coupon page could be opened; codes come from search results.".to_string()),
+        0 => parts
+            .push("No coupon page could be opened; codes come from search results.".to_string()),
         1 => parts.push("Read 1 coupon page.".to_string()),
         count => parts.push(format!("Read {count} coupon pages.")),
     }
@@ -1005,7 +1198,8 @@ fn apply_ai(reply: &serde_json::Value, coupons: &mut Vec<Coupon>, keep: &[String
     if let Some(items) = reply.get("notCodes").and_then(|item| item.as_array()) {
         let dropped: Vec<&str> = items.iter().filter_map(|item| item.as_str()).collect();
         coupons.retain(|coupon| {
-            keep.iter().any(|code| code.eq_ignore_ascii_case(&coupon.code))
+            keep.iter()
+                .any(|code| code.eq_ignore_ascii_case(&coupon.code))
                 || !dropped
                     .iter()
                     .any(|code| code.trim().eq_ignore_ascii_case(&coupon.code))
@@ -1016,8 +1210,8 @@ fn apply_ai(reply: &serde_json::Value, coupons: &mut Vec<Coupon>, keep: &[String
 #[cfg(test)]
 mod tests {
     use super::{
-        Found, apply_ai, attribute_codes, build_queries, coupon_site, direct_pages, for_other_store, page_text,
-        plausible, shown_url, store_label, text_codes, unwrap_code,
+        Found, apply_ai, attribute_codes, build_queries, coupon_site, direct_pages,
+        for_other_store, page_text, plausible, shown_url, store_label, text_codes, unwrap_code,
     };
     use crate::shopping::SearchResult;
 
@@ -1038,18 +1232,34 @@ mod tests {
             <h2>Codes for Authorized Katin Resellers</h2>
             <button data-code="hobie10" data-title="10% off at Hobie Surf Shop">x</button>"#;
         let mut found = Found::default();
-        found.add_page("https://dealspotr.com/promo-codes/katinusa.com", html, "katinusa");
-        let codes: Vec<String> = found.into_coupons().into_iter().map(|coupon| coupon.code).collect();
+        found.add_page(
+            "https://dealspotr.com/promo-codes/katinusa.com",
+            html,
+            "katinusa",
+        );
+        let codes: Vec<String> = found
+            .into_coupons()
+            .into_iter()
+            .map(|coupon| coupon.code)
+            .collect();
         assert_eq!(codes, ["KATIN15"]);
         assert!(!for_other_store("15% off at checkout", "katinusa"));
         assert!(!for_other_store("15% off at Checkout", "katinusa"));
-        assert!(!for_other_store("15% off at Katin USA (min $50)", "katinusa"));
+        assert!(!for_other_store(
+            "15% off at Katin USA (min $50)",
+            "katinusa"
+        ));
     }
 
     #[test]
     fn a_word_code_must_follow_its_keyword() {
-        let text = page_text("<p>TYPICAL SAVINGS with a promo code are 15%.</p><p>Use code WELCOME today.</p>");
-        let codes: Vec<String> = text_codes(&text).into_iter().map(|(code, _)| code).collect();
+        let text = page_text(
+            "<p>TYPICAL SAVINGS with a promo code are 15%.</p><p>Use code WELCOME today.</p>",
+        );
+        let codes: Vec<String> = text_codes(&text)
+            .into_iter()
+            .map(|(code, _)| code)
+            .collect();
         assert_eq!(codes, ["WELCOME"]);
     }
 
@@ -1064,8 +1274,16 @@ mod tests {
     #[test]
     fn one_site_counts_once() {
         let mut found = Found::default();
-        found.add_page("https://dealspotr.com/promo-codes/a", "<p>Use code SAVE20.</p>", "mugshop");
-        found.add_page("https://dealspotr.com/promo-codes/a?ref=1", "<p>Use code SAVE20.</p>", "mugshop");
+        found.add_page(
+            "https://dealspotr.com/promo-codes/a",
+            "<p>Use code SAVE20.</p>",
+            "mugshop",
+        );
+        found.add_page(
+            "https://dealspotr.com/promo-codes/a?ref=1",
+            "<p>Use code SAVE20.</p>",
+            "mugshop",
+        );
         assert_eq!(found.into_coupons()[0].sources, 1);
     }
 
@@ -1103,8 +1321,16 @@ mod tests {
             snippet: "Use code SAVE20 for 20% off.".into(),
         };
         found.add_snippet(&snippet, "mugshop");
-        found.add_page("https://coupons.test/a", "<p>Use code SAVE20 today.</p>", "mugshop");
-        found.add_page("https://deals.test/b", r#"<p>Promo code: SAVE20</p><i data-code="TEN10"></i>"#, "mugshop");
+        found.add_page(
+            "https://coupons.test/a",
+            "<p>Use code SAVE20 today.</p>",
+            "mugshop",
+        );
+        found.add_page(
+            "https://deals.test/b",
+            r#"<p>Promo code: SAVE20</p><i data-code="TEN10"></i>"#,
+            "mugshop",
+        );
         let coupons = found.into_coupons();
         assert_eq!(coupons.len(), 2);
         assert_eq!(coupons[0].code, "SAVE20");
@@ -1115,7 +1341,11 @@ mod tests {
     #[test]
     fn the_assistant_cannot_add_codes() {
         let mut found = Found::default();
-        found.add_page("https://coupons.test/a", "<p>Use code SAVE20 or code ABC123.</p>", "mugshop");
+        found.add_page(
+            "https://coupons.test/a",
+            "<p>Use code SAVE20 or code ABC123.</p>",
+            "mugshop",
+        );
         let mut coupons = found.into_coupons();
         let reply = serde_json::json!({
             "coupons": [
@@ -1130,7 +1360,11 @@ mod tests {
         assert_eq!(coupons[0].description, "20% off");
 
         let mut found = Found::default();
-        found.add_page("https://coupons.test/a", "<p>Use code ABC123.</p>", "mugshop");
+        found.add_page(
+            "https://coupons.test/a",
+            "<p>Use code ABC123.</p>",
+            "mugshop",
+        );
         let mut coupons = found.into_coupons();
         apply_ai(&reply, &mut coupons, &["abc123".into()]);
         assert_eq!(coupons.len(), 1, "a code that worked here is never dropped");
@@ -1145,7 +1379,11 @@ mod tests {
             description: "50% off with Rakuten".into(),
             ..crate::shopping::Coupon::default()
         });
-        found.add_page("https://deals.test/b", "<p>Promo code: RAKUTEN50</p>", "katinusa");
+        found.add_page(
+            "https://deals.test/b",
+            "<p>Promo code: RAKUTEN50</p>",
+            "katinusa",
+        );
         let coupons = found.into_coupons();
         assert_eq!(coupons.len(), 1);
         assert_eq!(coupons[0].sources, 2);
@@ -1155,8 +1393,15 @@ mod tests {
     #[test]
     fn queries_cover_coupon_sites_and_the_product() {
         let queries = build_queries("mugshop.test", Some("Blue Mug"));
-        assert!(queries.iter().all(|query| !query.contains("site:")), "engines ask for a check on site: searches");
-        assert!(queries.iter().any(|query| query == "mugshop.test slickdeals"));
+        assert!(
+            queries.iter().all(|query| !query.contains("site:")),
+            "engines ask for a check on site: searches"
+        );
+        assert!(
+            queries
+                .iter()
+                .any(|query| query == "mugshop.test slickdeals")
+        );
         assert!(queries.iter().any(|query| query == "Blue Mug coupon"));
         assert_eq!(build_queries("mugshop.test", None).len(), 5);
         let direct = direct_pages("mugshop.test", "mugshop");

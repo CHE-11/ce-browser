@@ -5930,9 +5930,8 @@ fn close_tab_inner(app: &AppHandle, id: u32) -> Result<Option<ClosedTab>, String
         retire_webview(app, label);
         // The caller closes a window that just lost its last tab, after the
         // closed entry is recorded. A replacement tab would keep it open.
-        let close_window = visible_empty
-            && !discarding
-            && crate::settings::get(app).close_window_with_last_tab;
+        let close_window =
+            visible_empty && !discarding && crate::settings::get(app).close_window_with_last_tab;
         if !close_window {
             if last_window || !empty {
                 create_tab_on(app, &window, None, false, None)?;

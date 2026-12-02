@@ -76,7 +76,7 @@ import { cn } from "../../lib/cn";
 import { useHostExtensions } from "@/lib/use-browser";
 import { hostToolbarIds, movedToolbarOrder, splitToolbar } from "../../lib/toolbar-pin";
 import { httpNeedsConfirm } from "../../lib/http-confirm";
-import { buildSuggestions, inlineCompletion, looksLikeUrl } from "../../lib/omnibox";
+import { buildSuggestions, inlineCompletion, looksLikeUrl, prepareOmnibox } from "../../lib/omnibox";
 import { flattenBookmarks, useUpdateStatus, type WindowTabsState } from "../../lib/use-browser";
 import { focusRing } from "../../lib/focus-ring";
 import { formatKeys } from "../../lib/shortcut-keys";
@@ -101,6 +101,8 @@ type AddressBarProps = {
 };
 
 const EMPTY_OMNIBOX: OmniboxState = { suggestions: [], selected: 0 };
+/** Page-text search and keyword or answer rows wait until typing pauses. */
+const SUGGEST_PAUSE_MS = 150;
 
 /** What the address field shows when the user is not in the middle of typing. */
 function committedAddress(url: string | undefined) {
@@ -248,6 +250,8 @@ export function AddressBar({ snapshot, bookmarks, downloads, history, extensions
   const popupOpenRef = useRef(false);
   /** Bumped when the suggestions are dismissed, so a late search result cannot open them again. */
   const suggestEpoch = useRef(0);
+  /** Page-text search and keyword or answer rows, waiting for a pause in typing. */
+  const suggestTimer = useRef<number | null>(null);
   /** Identifies the open in flight. Dismissing the list makes that open close itself. */
   const popupTicket = useRef(0);
   const blurTimer = useRef<number | null>(null);
@@ -311,6 +315,18 @@ export function AddressBar({ snapshot, bookmarks, downloads, history, extensions
   }, [text, selectionTick]);
 
   const bookmarkLinks = useMemo(() => flattenBookmarks(bookmarks), [bookmarks]);
+  const omniboxIndex = useMemo(
+    () =>
+      prepareOmnibox(
+        bookmarkLinks,
+        history,
+        snapshot.windowTabs,
+        activeId,
+        snapshot.workspaces,
+        snapshot.workspace,
+      ),
+    [activeId, bookmarkLinks, history, snapshot.windowTabs, snapshot.workspace, snapshot.workspaces],
+  );
   const bookmarked = !!activeTab && bookmarkLinks.some((link) => link.url === activeTab.url);
   const micOrigin = activeTab ? pageOrigin(activeTab.url) : "";
   const micGrant = grants.find((grant) => grant.origin === micOrigin && grant.kind === "microphone");
@@ -612,6 +628,11 @@ export function AddressBar({ snapshot, bookmarks, downloads, history, extensions
   }, [editing]);
 
   const hideOmnibox = useCallback(() => {
+    suggestEpoch.current += 1;
+    if (suggestTimer.current !== null) {
+      window.clearTimeout(suggestTimer.current);
+      suggestTimer.current = null;
+    }
     popupTicket.current += 1;
     omniboxRef.current = EMPTY_OMNIBOX;
     setOmnibox(EMPTY_OMNIBOX);
@@ -623,7 +644,6 @@ export function AddressBar({ snapshot, bookmarks, downloads, history, extensions
   }, []);
 
   const dismissSuggestions = useCallback(() => {
-    suggestEpoch.current += 1;
     hideOmnibox();
   }, [hideOmnibox]);
   dismissRef.current = dismissSuggestions;
@@ -668,6 +688,10 @@ export function AddressBar({ snapshot, bookmarks, downloads, history, extensions
     typedRef.current = "";
     clearAddressSelection(inputRef.current);
     suggestEpoch.current += 1;
+    if (suggestTimer.current !== null) {
+      window.clearTimeout(suggestTimer.current);
+      suggestTimer.current = null;
+    }
     popupTicket.current += 1;
     omniboxRef.current = EMPTY_OMNIBOX;
     setOmnibox(EMPTY_OMNIBOX);
@@ -905,7 +929,7 @@ export function AddressBar({ snapshot, bookmarks, downloads, history, extensions
     typedRef.current = value;
     const input = inputRef.current;
     const atEnd = !input || input.selectionStart === value.length;
-    const completion = inserted && atEnd ? inlineCompletion(value, history, bookmarkLinks) : null;
+    const completion = inserted && atEnd ? inlineCompletion(value, omniboxIndex) : null;
     const shown = completion ?? value;
     const tab = activeRef.current;
     if (tab && !((armRef.current || redirectKeys.current) && tab.url !== "ce://newtab")) {
@@ -917,53 +941,58 @@ export function AddressBar({ snapshot, bookmarks, downloads, history, extensions
     }
     setText(shown);
     setEditing(true);
-    const suggestions = buildSuggestions(
-      value,
-      bookmarkLinks,
-      history,
-      snapshot.windowTabs,
-      activeId,
-      snapshot.workspaces,
-      snapshot.workspace,
-      completion,
-    );
+    const suggestions = buildSuggestions(value, omniboxIndex, completion);
     if (suggestions.length === 0) {
       hideOmnibox();
     } else {
       showOmnibox({ suggestions, selected: 0 });
     }
-    const asked = value;
-    const epoch = suggestEpoch.current;
-    if (asked.trim()) {
-      void searchHistory(asked).then((hits) => {
-        if (epoch !== suggestEpoch.current || typedRef.current !== asked || hits.length === 0) {
-          return;
-        }
-        const current = omniboxRef.current.suggestions;
-        const seen = new Set(current.map((item) => item.url));
-        const extra = hits
-          .filter((hit) => !seen.has(hit.url))
-          .slice(0, 4)
-          .map((hit) => ({ kind: "history" as const, title: hit.title || hit.url, url: hit.url, historyId: hit.id }));
-        if (extra.length === 0) {
-          return;
-        }
-        showOmnibox({ suggestions: [...current, ...extra].slice(0, 8), selected: omniboxRef.current.selected });
-      });
+    if (suggestTimer.current !== null) {
+      window.clearTimeout(suggestTimer.current);
+      suggestTimer.current = null;
     }
-    void omniboxExtra(asked).then((extra) => {
-      if (!extra || epoch !== suggestEpoch.current || typedRef.current !== asked) {
+    const asked = value;
+    const query = asked.trim();
+    if (!query) {
+      return;
+    }
+    const epoch = suggestEpoch.current;
+    suggestTimer.current = window.setTimeout(() => {
+      suggestTimer.current = null;
+      if (epoch !== suggestEpoch.current || typedRef.current !== asked) {
         return;
       }
-      const row = {
-        kind: extra.answer ? ("answer" as const) : ("url" as const),
-        title: extra.title,
-        url: extra.url,
-      };
-      const current = omniboxRef.current.suggestions.filter((item) => item.kind !== "answer" && item.title !== extra.title);
-      const withoutSearch = extra.answer ? current : current.filter((item) => item.kind !== "search");
-      showOmnibox({ suggestions: [row, ...withoutSearch].slice(0, 8), selected: 0 });
-    });
+      if (!looksLikeUrl(query)) {
+        void searchHistory(query).then((hits) => {
+          if (epoch !== suggestEpoch.current || typedRef.current !== asked || hits.length === 0) {
+            return;
+          }
+          const current = omniboxRef.current.suggestions;
+          const seen = new Set(current.map((item) => item.url));
+          const extra = hits
+            .filter((hit) => !seen.has(hit.url))
+            .slice(0, 4)
+            .map((hit) => ({ kind: "history" as const, title: hit.title || hit.url, url: hit.url, historyId: hit.id }));
+          if (extra.length === 0) {
+            return;
+          }
+          showOmnibox({ suggestions: [...current, ...extra].slice(0, 8), selected: omniboxRef.current.selected });
+        });
+      }
+      void omniboxExtra(query).then((extra) => {
+        if (!extra || epoch !== suggestEpoch.current || typedRef.current !== asked) {
+          return;
+        }
+        const row = {
+          kind: extra.answer ? ("answer" as const) : ("url" as const),
+          title: extra.title,
+          url: extra.url,
+        };
+        const current = omniboxRef.current.suggestions.filter((item) => item.kind !== "answer" && item.title !== extra.title);
+        const withoutSearch = extra.answer ? current : current.filter((item) => item.kind !== "search");
+        showOmnibox({ suggestions: [row, ...withoutSearch].slice(0, 8), selected: 0 });
+      });
+    }, SUGGEST_PAUSE_MS);
   };
   const changeRef = useRef(onChange);
   changeRef.current = onChange;

@@ -1,4 +1,5 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -51,8 +52,24 @@ struct Job {
     url: String,
 }
 
+/// Page text kept in memory so a search does not re-read the file or lowercase every body.
+struct CachedEntry {
+    text: String,
+    folded: String,
+    hash: String,
+    indexed_at: u64,
+}
+
+struct Cache {
+    path: PathBuf,
+    /// Newest first. The same order `history-text.json` is written in.
+    order: Vec<String>,
+    entries: HashMap<String, CachedEntry>,
+}
+
 static QUEUE: Mutex<VecDeque<Job>> = Mutex::new(VecDeque::new());
 static WORKER: Mutex<bool> = Mutex::new(false);
+static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
 
 pub fn queue(app: &AppHandle, tab_id: u32, url: &str) {
     if !settings::get(app).index_page_text || !history::tracked(url) {
@@ -128,46 +145,56 @@ fn index_job(job: Job) {
 fn remember(app: &AppHandle, url: &str, text: &str) {
     let key = paths::pin_key(url);
     let hash = digest(text);
-    let mut index = load(app);
-    if let Some(entry) = index.entries.iter_mut().find(|entry| entry.url == key) {
-        if entry.hash == hash {
-            return;
+    with_cache(app, |cache| {
+        if let Some(entry) = cache.entries.get_mut(&key) {
+            if entry.hash == hash {
+                return;
+            }
+            entry.folded = text.to_lowercase();
+            entry.text = text.to_string();
+            entry.hash = hash;
+            entry.indexed_at = now_ms();
+        } else {
+            cache.order.insert(0, key.clone());
+            cache.entries.insert(
+                key,
+                CachedEntry {
+                    folded: text.to_lowercase(),
+                    text: text.to_string(),
+                    hash,
+                    indexed_at: now_ms(),
+                },
+            );
         }
-        entry.text = text.to_string();
-        entry.hash = hash;
-        entry.indexed_at = now_ms();
-    } else {
-        index.entries.insert(
-            0,
-            TextEntry {
-                url: key,
-                text: text.to_string(),
-                hash,
-                indexed_at: now_ms(),
-            },
-        );
-    }
-    let live: std::collections::HashSet<String> = history::list(app)
-        .iter()
-        .map(|item| paths::pin_key(&item.url))
-        .collect();
-    index.entries.retain(|entry| live.contains(&entry.url));
-    index.entries.truncate(2000);
-    let _ = save(app, &index);
+        let live: HashSet<String> = history::list(app)
+            .iter()
+            .map(|item| paths::pin_key(&item.url))
+            .collect();
+        cache.order.retain(|item| live.contains(item));
+        cache.order.truncate(2000);
+        let kept: HashSet<&str> = cache.order.iter().map(String::as_str).collect();
+        cache.entries.retain(|url, _| kept.contains(url.as_str()));
+        let _ = save_cache(cache);
+    });
 }
 
 pub fn forget(app: &AppHandle, url: &str) {
     let key = paths::pin_key(url);
-    let mut index = load(app);
-    let before = index.entries.len();
-    index.entries.retain(|entry| entry.url != key);
-    if index.entries.len() != before {
-        let _ = save(app, &index);
-    }
+    with_cache(app, |cache| {
+        if cache.entries.remove(&key).is_none() {
+            return;
+        }
+        cache.order.retain(|item| item != &key);
+        let _ = save_cache(cache);
+    });
 }
 
 pub fn clear(app: &AppHandle) {
-    let _ = save(app, &TextIndex::default());
+    with_cache(app, |cache| {
+        cache.entries.clear();
+        cache.order.clear();
+        let _ = save_cache(cache);
+    });
 }
 
 pub fn search(app: &AppHandle, query: &str) -> Vec<HistoryHit> {
@@ -176,63 +203,73 @@ pub fn search(app: &AppHandle, query: &str) -> Vec<HistoryHit> {
         return Vec::new();
     }
     let needle = query.to_lowercase();
-    let index = load(app);
-    let mut hits = Vec::new();
-    for item in history::list(app) {
-        let text = index
-            .entries
-            .iter()
-            .find(|entry| entry.url == paths::pin_key(&item.url))
-            .map(|entry| entry.text.as_str())
-            .unwrap_or("");
-        let title = item.title.to_lowercase();
-        let url = item.url.to_lowercase();
-        let body = text.to_lowercase();
-        let title_match = title.contains(&needle);
-        let url_match = url.contains(&needle);
-        let text_match = !text.is_empty() && body.contains(&needle);
-        if !title_match && !url_match && !text_match {
-            continue;
-        }
-        let rank = if title_match {
-            0
-        } else if url_match {
-            1
-        } else {
-            2
-        };
-        hits.push((
-            rank,
-            HistoryHit {
-                id: item.id,
-                url: item.url,
-                title: item.title,
-                visit_count: item.visit_count,
-                last_visited: item.last_visited,
-                snippet: if text_match {
-                    snippet(text, &needle)
-                } else {
-                    String::new()
+    with_cache(app, |cache| {
+        let mut hits = Vec::new();
+        for item in history::list(app) {
+            let page = cache.entries.get(&paths::pin_key(&item.url));
+            let title_match = contains_folded(&item.title, &needle);
+            let url_match = contains_folded(&item.url, &needle);
+            let text_match = page.is_some_and(|entry| entry.folded.contains(&needle));
+            if !title_match && !url_match && !text_match {
+                continue;
+            }
+            let rank = if title_match {
+                0
+            } else if url_match {
+                1
+            } else {
+                2
+            };
+            let excerpt = if text_match {
+                page.map(|entry| snippet_from(entry, &needle))
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            hits.push((
+                rank,
+                HistoryHit {
+                    id: item.id,
+                    url: item.url,
+                    title: item.title,
+                    visit_count: item.visit_count,
+                    last_visited: item.last_visited,
+                    snippet: excerpt,
                 },
-            },
-        ));
-    }
-    hits.sort_by(|left, right| {
-        left.0
-            .cmp(&right.0)
-            .then(right.1.last_visited.cmp(&left.1.last_visited))
-    });
-    hits.truncate(MAX_HITS);
-    hits.into_iter().map(|(_, hit)| hit).collect()
+            ));
+        }
+        hits.sort_by(|left, right| {
+            left.0
+                .cmp(&right.0)
+                .then(right.1.last_visited.cmp(&left.1.last_visited))
+        });
+        hits.truncate(MAX_HITS);
+        hits.into_iter().map(|(_, hit)| hit).collect()
+    })
 }
 
 pub(crate) fn snippet(text: &str, needle: &str) -> String {
     let lower = text.to_lowercase();
-    let Some(pos) = lower.find(&needle.to_lowercase()) else {
+    let needle = needle.to_lowercase();
+    let Some(pos) = lower.find(&needle) else {
         return String::new();
     };
+    excerpt(text, pos, needle.len())
+}
+
+fn snippet_from(entry: &CachedEntry, needle_lower: &str) -> String {
+    if entry.folded.len() == entry.text.len() {
+        let Some(pos) = entry.folded.find(needle_lower) else {
+            return String::new();
+        };
+        return excerpt(&entry.text, pos, needle_lower.len());
+    }
+    snippet(&entry.text, needle_lower)
+}
+
+fn excerpt(text: &str, pos: usize, needle_len: usize) -> String {
     let start = text.floor_char_boundary(pos.saturating_sub(60));
-    let end = text.ceil_char_boundary((pos + needle.len() + 80).min(text.len()));
+    let end = text.ceil_char_boundary((pos + needle_len + 80).min(text.len()));
     let mut excerpt = text[start..end].replace(['\n', '\r', '\t'], " ");
     if start > 0 {
         excerpt.insert(0, '…');
@@ -243,12 +280,91 @@ pub(crate) fn snippet(text: &str, needle: &str) -> String {
     excerpt
 }
 
-fn load(app: &AppHandle) -> TextIndex {
-    files::read_json(&paths::data_file(app, FILE))
+/// Title and address matching. Page bodies use the folded text stored on the entry.
+fn contains_folded(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return false;
+    }
+    if haystack.is_ascii() {
+        return find_ascii(haystack.as_bytes(), needle_lower.as_bytes()).is_some();
+    }
+    haystack.to_lowercase().contains(needle_lower)
 }
 
-fn save(app: &AppHandle, index: &TextIndex) -> Result<(), String> {
-    files::write_json(&paths::data_file(app, FILE), index)
+fn find_ascii(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    let last = haystack.len() - needle.len();
+    'next: for start in 0..=last {
+        for (offset, expected) in needle.iter().enumerate() {
+            let found = haystack[start + offset];
+            let folded = if found.is_ascii_uppercase() {
+                found.to_ascii_lowercase()
+            } else {
+                found
+            };
+            if folded != *expected {
+                continue 'next;
+            }
+        }
+        return Some(start);
+    }
+    None
+}
+
+fn with_cache<T>(app: &AppHandle, body: impl FnOnce(&mut Cache) -> T) -> T {
+    let path = paths::data_file(app, FILE);
+    let mut guard = CACHE.lock().unwrap_or_else(|error| error.into_inner());
+    if guard.as_ref().is_none_or(|cache| cache.path != path) {
+        *guard = Some(read_cache(&path));
+    }
+    let cache = guard.as_mut().expect("history text cache");
+    body(cache)
+}
+
+fn read_cache(path: &std::path::Path) -> Cache {
+    let index: TextIndex = files::read_json(path);
+    let mut cache = Cache {
+        path: path.to_path_buf(),
+        order: Vec::new(),
+        entries: HashMap::new(),
+    };
+    for entry in index.entries {
+        if cache.entries.contains_key(&entry.url) {
+            continue;
+        }
+        cache.order.push(entry.url.clone());
+        cache.entries.insert(
+            entry.url,
+            CachedEntry {
+                folded: entry.text.to_lowercase(),
+                text: entry.text,
+                hash: entry.hash,
+                indexed_at: entry.indexed_at,
+            },
+        );
+    }
+    cache
+}
+
+fn save_cache(cache: &Cache) -> Result<(), String> {
+    let index = TextIndex {
+        entries: cache
+            .order
+            .iter()
+            .filter_map(|url| {
+                let entry = cache.entries.get(url)?;
+                Some(TextEntry {
+                    url: url.clone(),
+                    text: entry.text.clone(),
+                    hash: entry.hash.clone(),
+                    indexed_at: entry.indexed_at,
+                })
+            })
+            .collect(),
+    };
+    files::write_json(&cache.path, &index)
 }
 
 fn digest(text: &str) -> String {
@@ -283,5 +399,25 @@ mod tests {
     #[test]
     fn a_missing_word_has_no_snippet() {
         assert!(snippet("nothing to see", "zebra").is_empty());
+    }
+
+    #[test]
+    fn ascii_search_ignores_case() {
+        assert_eq!(find_ascii(b"Hello World", b"world"), Some(6));
+        assert_eq!(find_ascii(b"Hello", b"world"), None);
+        assert!(contains_folded("GitHub", "github"));
+        assert!(!contains_folded("GitHub", "zebra"));
+    }
+
+    #[test]
+    fn a_folded_body_matches_without_folding_it_again() {
+        let entry = CachedEntry {
+            text: "The Lazy fox".into(),
+            folded: "the lazy fox".into(),
+            hash: String::new(),
+            indexed_at: 0,
+        };
+        assert_eq!(snippet_from(&entry, "lazy"), "The Lazy fox");
+        assert!(entry.folded.contains("lazy"));
     }
 }

@@ -908,8 +908,16 @@ const ERROR_JS: &str = r#"(function () {
       if (host) host.postMessage({ type: "ce-error" });
     } catch (error) {}
   }
-  window.addEventListener("error", report);
-  window.addEventListener("unhandledrejection", report);
+  // Google's WarningError (severity "warning") is a problem the page recovered from.
+  function reportFailure(event) {
+    try {
+      var failure = event && (event.error || event.reason);
+      if (failure && failure.severity === "warning") return;
+    } catch (error) {}
+    report();
+  }
+  window.addEventListener("error", reportFailure);
+  window.addEventListener("unhandledrejection", reportFailure);
   var original = console.error;
   console.error = function () {
     report();

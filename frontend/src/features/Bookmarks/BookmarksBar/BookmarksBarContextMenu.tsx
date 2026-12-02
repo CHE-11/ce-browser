@@ -94,7 +94,7 @@ function dividerInsertIndex(
   return after ? Math.min(children.length, index + 1) : index;
 }
 
-/** Top-left of this menu. Add and rename open here. Rename and a new folder keep the folder menu under them. */
+/** Top-left of this menu. Add and edit open here. Edit and a new folder keep the folder menu under them. */
 const MENU_CORNER = { x: 0, y: 0 };
 
 function deleteLabel(kind: BookmarkMenuTarget["kind"]) {
@@ -176,7 +176,7 @@ export function BookmarksBarContextMenuItems({
   const beforeLabel = vertical ? "Add vertical divider before" : "Add divider above";
   const afterLabel = vertical ? "Add vertical divider after" : "Add divider below";
   const canDelete = !!target && !PROTECTED_FOLDERS.has(target.id);
-  const canRename = !!target && target.kind !== "separator" && !PROTECTED_FOLDERS.has(target.id);
+  const canEdit = !!target && target.kind !== "separator" && !PROTECTED_FOLDERS.has(target.id);
   const canSort = folderCanSort(findFolder(tree, parentId)?.children);
   const linkUrl = target?.kind === "link" ? target.url?.trim() : "";
 
@@ -195,8 +195,8 @@ export function BookmarksBarContextMenuItems({
     void deleteBookmark(target.id).then(() => closeThisPopup());
   };
 
-  const openRename = () => {
-    if (!target || !canRename) {
+  const openEdit = () => {
+    if (!target || !canEdit) {
       return;
     }
     const params = new URLSearchParams({ id: target.id });
@@ -305,13 +305,13 @@ export function BookmarksBarContextMenuItems({
       {canDelete && target ? (
         <>
           <PopupMenuSeparator id={`${idPrefix}-delete-separator`} />
-          {canRename ? (
+          {canEdit ? (
             <PopupMenuItem
-              id={`${idPrefix}-rename`}
+              id={`${idPrefix}-edit`}
               icon={<PencilLine />}
-              label="Rename"
+              label="Edit"
               style={itemStyle}
-              onClick={openRename}
+              onClick={openEdit}
             />
           ) : null}
           <PopupMenuItem

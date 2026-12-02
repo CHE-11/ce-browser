@@ -1,17 +1,24 @@
-import Fuse from "fuse.js";
 import type { HistoryItem, OmniboxSuggestion, TabInfo, Workspace } from "../../../types/browser";
 
 const MAX_SUGGESTIONS = 8;
+const HISTORY_LIMIT = 600;
 export const OMNIBOX_ROW_HEIGHT = 36;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-type Candidate = {
+export type OmniboxEntry = {
   title: string;
   url: string;
   kind: "bookmark" | "tab" | "history";
   tabId?: number;
   workspace?: string;
   historyId?: number;
+  titleLower: string;
+  urlLower: string;
+  /** Bare address, without a trailing slash, already lowercased. */
+  bareLower: string;
+  frecency: number;
+  /** Score used only for inline completion. Tabs are left out. */
+  inlineScore: number | null;
 };
 
 /** Matches the Rust `resolve_input` host detection closely enough to label the first row. */
@@ -43,10 +50,14 @@ export function frecency(item: Pick<HistoryItem, "visitCount" | "typedCount" | "
   return Math.min(1, (Math.log2(1 + visits) * recency) / 6);
 }
 
+function visitKey(url: string) {
+  return bareAddress(url).replace(/\/$/, "").toLowerCase();
+}
+
 function historyByUrl(history: HistoryItem[]) {
   const map = new Map<string, HistoryItem>();
   for (const item of history) {
-    const key = bareAddress(item.url).replace(/\/$/, "");
+    const key = visitKey(item.url);
     if (!map.has(key)) {
       map.set(key, item);
     }
@@ -54,14 +65,97 @@ function historyByUrl(history: HistoryItem[]) {
   return map;
 }
 
-export function buildSuggestions(
-  text: string,
+function entry(
+  row: Omit<OmniboxEntry, "titleLower" | "urlLower" | "bareLower">,
+): OmniboxEntry {
+  return {
+    ...row,
+    titleLower: row.title.toLowerCase(),
+    urlLower: row.url.toLowerCase(),
+    bareLower: visitKey(row.url),
+  };
+}
+
+/**
+ * Tabs, bookmarks, and the newest history rows, with the strings and frecency a keystroke needs.
+ * Built when those lists change, then scanned on each key instead of indexing them again.
+ */
+export function prepareOmnibox(
   bookmarks: { title: string; url: string }[],
   history: HistoryItem[],
   tabs: TabInfo[],
   activeId: number | null,
   workspaces: Workspace[] = [],
   currentWorkspace = "default",
+): OmniboxEntry[] {
+  const now = Date.now();
+  const visits = historyByUrl(history);
+  const workspaceName = (id: string) => workspaces.find((item) => item.id === id)?.name;
+  const rows: OmniboxEntry[] = [];
+  for (const tab of tabs) {
+    if (tab.id === activeId) {
+      continue;
+    }
+    const visited = frecency(visits.get(visitKey(tab.url)), now);
+    rows.push(
+      entry({
+        kind: "tab",
+        title: tab.title,
+        url: tab.url,
+        tabId: tab.id,
+        workspace: tab.workspace !== currentWorkspace ? workspaceName(tab.workspace) : undefined,
+        frecency: visited,
+        inlineScore: null,
+      }),
+    );
+  }
+  for (const bookmark of bookmarks) {
+    rows.push(
+      entry({
+        kind: "bookmark",
+        title: bookmark.title,
+        url: bookmark.url,
+        frecency: frecency(visits.get(visitKey(bookmark.url)), now),
+        inlineScore: 0.25,
+      }),
+    );
+  }
+  for (const item of history.slice(0, HISTORY_LIMIT)) {
+    const score = frecency(item, now);
+    rows.push(
+      entry({
+        kind: "history",
+        title: item.title,
+        url: item.url,
+        historyId: item.id,
+        frecency: score,
+        inlineScore: score + (item.typedCount > 0 ? 0.2 : 0),
+      }),
+    );
+  }
+  return rows;
+}
+
+function rank(row: OmniboxEntry, query: string) {
+  const titleHit = row.titleLower.includes(query);
+  const bareHit = row.bareLower.includes(query);
+  const urlHit = row.urlLower.includes(query);
+  if (!titleHit && !bareHit && !urlHit) {
+    return null;
+  }
+  const prefix = row.bareLower.startsWith(query)
+    ? 0.35
+    : row.bareLower.includes(`.${query}`) || row.bareLower.includes(`/${query}`)
+      ? 0.1
+      : 0;
+  const relevance = row.bareLower.startsWith(query) || row.titleLower.startsWith(query) ? 1 : titleHit ? 0.75 : 0.45;
+  const kindBoost = row.kind === "tab" ? 0.15 : row.kind === "bookmark" ? 0.1 : 0;
+  return relevance * 0.55 + row.frecency * 0.45 + prefix + kindBoost;
+}
+
+export function buildSuggestions(
+  text: string,
+  rows: readonly OmniboxEntry[],
   completion: string | null = null,
 ): OmniboxSuggestion[] {
   const query = text.trim();
@@ -73,62 +167,34 @@ export function buildSuggestions(
     ? { kind: "url", title: target, url: target }
     : { kind: "search", title: query, url: query };
 
-  const workspaceName = (id: string) => workspaces.find((item) => item.id === id)?.name;
-  const candidates: Candidate[] = [
-    ...tabs
-      .filter((tab) => tab.id !== activeId)
-      .map((tab) => ({
-        kind: "tab" as const,
-        title: tab.title,
-        url: tab.url,
-        tabId: tab.id,
-        workspace: tab.workspace !== currentWorkspace ? workspaceName(tab.workspace) : undefined,
-      })),
-    ...bookmarks.map((bookmark) => ({ kind: "bookmark" as const, title: bookmark.title, url: bookmark.url })),
-    ...history.slice(0, 600).map((item) => ({ kind: "history" as const, title: item.title, url: item.url, historyId: item.id })),
-  ];
-  const fuse = new Fuse(candidates, {
-    keys: [
-      { name: "title", weight: 0.6 },
-      { name: "url", weight: 0.4 },
-    ],
-    threshold: 0.35,
-    ignoreLocation: true,
-    includeScore: true,
-  });
-
-  const visits = historyByUrl(history);
   const lower = query.toLowerCase();
-  const now = Date.now();
-  const ranked = fuse.search(query, { limit: 80 }).map((result) => {
-    const item = result.item;
-    const bare = bareAddress(item.url).toLowerCase();
-    const relevance = 1 - (result.score ?? 1);
-    const visited = frecency(visits.get(bare.replace(/\/$/, "")), now);
-    const prefix = bare.startsWith(lower) ? 0.35 : bare.includes(`.${lower}`) || bare.includes(`/${lower}`) ? 0.1 : 0;
-    const kindBoost = item.kind === "tab" ? 0.15 : item.kind === "bookmark" ? 0.1 : 0;
-    return { item, score: relevance * 0.55 + visited * 0.45 + prefix + kindBoost };
-  });
+  const ranked: { row: OmniboxEntry; score: number }[] = [];
+  for (const row of rows) {
+    const score = rank(row, lower);
+    if (score !== null) {
+      ranked.push({ row, score });
+    }
+  }
   ranked.sort((left, right) => right.score - left.score);
 
-  const firstKey = bareAddress(first.url).replace(/\/$/, "").toLowerCase();
+  const firstKey = visitKey(first.url);
   const seen = new Set<string>([firstKey]);
   const matches: OmniboxSuggestion[] = [];
-  for (const { item } of ranked) {
-    const key = bareAddress(item.url).replace(/\/$/, "").toLowerCase();
-    const tabKey = item.kind === "tab" ? `tab:${item.tabId}` : key;
-    if (seen.has(tabKey) || (item.kind !== "tab" && seen.has(key))) {
+  for (const { row } of ranked) {
+    const key = row.bareLower;
+    const tabKey = row.kind === "tab" ? `tab:${row.tabId}` : key;
+    if (seen.has(tabKey) || (row.kind !== "tab" && seen.has(key))) {
       continue;
     }
     seen.add(tabKey);
     seen.add(key);
     matches.push({
-      kind: item.kind,
-      title: item.title || item.url,
-      url: item.url,
-      tabId: item.tabId,
-      workspace: item.workspace,
-      historyId: item.historyId,
+      kind: row.kind,
+      title: row.title || row.url,
+      url: row.url,
+      tabId: row.tabId,
+      workspace: row.workspace,
+      historyId: row.historyId,
     });
     if (matches.length >= MAX_SUGGESTIONS - 1) {
       break;
@@ -141,22 +207,24 @@ export function buildSuggestions(
  * What the address bar fills in after `typed`: the best visited or bookmarked address that starts
  * with it. Without a `/` in the text only the host is completed. Null when nothing fits.
  */
-export function inlineCompletion(typed: string, history: HistoryItem[], bookmarks: { url: string }[]) {
+export function inlineCompletion(typed: string, rows: readonly OmniboxEntry[]) {
   const text = typed.trimStart();
   if (!text || /\s/.test(text) || text.startsWith("?")) {
     return null;
   }
   const lower = text.toLowerCase();
   const typedScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(text);
-  const now = Date.now();
   let best: { completion: string; score: number } | null = null;
-  const consider = (url: string, score: number) => {
-    if (!/^https?:\/\//i.test(url)) {
-      return;
+  for (const row of rows) {
+    if (row.inlineScore === null || !/^https?:\/\//i.test(row.url)) {
+      continue;
     }
-    const shown = typedScheme ? url : bareAddress(url);
-    if (!shown.toLowerCase().startsWith(lower) || shown.length <= text.length) {
-      return;
+    if (typedScheme ? !row.urlLower.startsWith(lower) : !row.bareLower.startsWith(lower)) {
+      continue;
+    }
+    const shown = typedScheme ? row.url : bareAddress(row.url);
+    if (shown.length <= text.length) {
+      continue;
     }
     let completion = shown;
     if (!text.includes("/")) {
@@ -165,18 +233,11 @@ export function inlineCompletion(typed: string, history: HistoryItem[], bookmark
     }
     completion = completion.replace(/\/$/, "");
     if (completion.length <= text.length) {
-      return;
+      continue;
     }
-    if (!best || score > best.score) {
-      best = { completion, score };
+    if (!best || row.inlineScore > best.score) {
+      best = { completion, score: row.inlineScore };
     }
-  };
-  for (const item of history.slice(0, 600)) {
-    consider(item.url, frecency(item, now) + (item.typedCount > 0 ? 0.2 : 0));
   }
-  for (const bookmark of bookmarks) {
-    consider(bookmark.url, 0.25);
-  }
-  const found = best as { completion: string; score: number } | null;
-  return found ? text + found.completion.slice(text.length) : null;
+  return best ? text + best.completion.slice(text.length) : null;
 }

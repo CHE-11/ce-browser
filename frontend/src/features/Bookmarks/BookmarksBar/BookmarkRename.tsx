@@ -8,16 +8,17 @@ type BookmarkRenameProps = {
   id: string;
 };
 
-/** Renames a bookmark or folder. The address is left as it is. */
+/** Edits a bookmark's name and address, or a folder's name. */
 export function BookmarkRename({ id }: BookmarkRenameProps) {
   const { tree, loaded } = useBookmarksState();
   const node = findFolder(tree, id);
   const [name, setName] = useState("");
+  const [url, setUrl] = useState("");
   const [error, setError] = useState<string | null>(null);
   const filled = useRef(false);
   const nameRef = useRef<HTMLInputElement>(null);
   const isFolder = !!node && !node.url && !node.separator;
-  const valid = name.trim().length > 0;
+  const valid = name.trim().length > 0 && (isFolder || url.trim().length > 0);
 
   useEffect(() => {
     if (!node || filled.current) {
@@ -25,6 +26,7 @@ export function BookmarkRename({ id }: BookmarkRenameProps) {
     }
     filled.current = true;
     setName(node.title);
+    setUrl(node.url ?? "");
     requestAnimationFrame(() => {
       nameRef.current?.focus();
       nameRef.current?.select();
@@ -36,7 +38,7 @@ export function BookmarkRename({ id }: BookmarkRenameProps) {
       return;
     }
     try {
-      await updateBookmark(node.id, name.trim(), node.url);
+      await updateBookmark(node.id, name.trim(), isFolder ? null : url.trim());
       await closeThisPopup();
     } catch (reason) {
       setError(String(reason));
@@ -54,23 +56,37 @@ export function BookmarkRename({ id }: BookmarkRenameProps) {
         }}
       >
         <h2 id="bookmark-rename-title" className="text-sm font-semibold">
-          {isFolder ? "Rename folder" : "Rename bookmark"}
+          {isFolder ? "Edit folder" : "Edit bookmark"}
         </h2>
         {loaded && !node ? (
           <p id="bookmark-rename-missing" className="text-xs text-red-300">
             That bookmark no longer exists.
           </p>
         ) : (
-          <label id="bookmark-rename-name-label" className="flex flex-col gap-1 text-xs text-zinc-400">
-            Name
-            <input
-              id="bookmark-rename-name"
-              ref={nameRef}
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              className="h-8 rounded-md border border-zinc-700 bg-zinc-950 px-2 text-sm text-zinc-100 outline-none focus:border-sky-500"
-            />
-          </label>
+          <>
+            <label id="bookmark-rename-name-label" className="flex flex-col gap-1 text-xs text-zinc-400">
+              Name
+              <input
+                id="bookmark-rename-name"
+                ref={nameRef}
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                className="h-8 rounded-md border border-zinc-700 bg-zinc-950 px-2 text-sm text-zinc-100 outline-none focus:border-sky-500"
+              />
+            </label>
+            {node && !isFolder ? (
+              <label id="bookmark-rename-url-label" className="flex flex-col gap-1 text-xs text-zinc-400">
+                URL
+                <input
+                  id="bookmark-rename-url"
+                  value={url}
+                  spellCheck={false}
+                  onChange={(event) => setUrl(event.target.value)}
+                  className="h-8 rounded-md border border-zinc-700 bg-zinc-950 px-2 text-sm text-zinc-100 outline-none focus:border-sky-500"
+                />
+              </label>
+            ) : null}
+          </>
         )}
         {error ? (
           <p id="bookmark-rename-error" className="text-xs text-red-300">

@@ -1,5 +1,5 @@
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
@@ -61,7 +61,10 @@ impl Reader {
             .get_window(&tabs::focused_window(app))
             .or_else(|| app.get_window(tabs::WINDOW))
             .ok_or("The browser window is missing.")?;
-        let label = format!("coupon-reader-{}", NEXT_READER.fetch_add(1, Ordering::Relaxed));
+        let label = format!(
+            "coupon-reader-{}",
+            NEXT_READER.fetch_add(1, Ordering::Relaxed)
+        );
         let blank = Url::parse("about:blank").map_err(|error| error.to_string())?;
         let (tx, loads) = mpsc::channel::<String>();
         let builder = tabs::base_builder(app, &label, WebviewUrl::External(blank))
@@ -87,7 +90,10 @@ impl Reader {
     /// Loads `address` and returns its HTML once the page has settled.
     pub fn read(&self, address: &str, timeout: Duration) -> Result<Page, String> {
         let target = Url::parse(address).map_err(|_| "That address isn't valid.".to_string())?;
-        let loads = self.loads.lock().map_err(|_| "The coupon reader is busy.".to_string())?;
+        let loads = self
+            .loads
+            .lock()
+            .map_err(|_| "The coupon reader is busy.".to_string())?;
         while loads.try_recv().is_ok() {}
         self.webview
             .navigate(target)

@@ -809,7 +809,12 @@ Reply with one JSON object {{\"queries\": [\"...\"]}} of up to 4 short web searc
 }
 
 pub(crate) fn gather(queries: &[String], region: &str) -> Gathered {
-    gather_with(queries, |query| search_query(query, region), |_, _| {}, |_| {})
+    gather_with(
+        queries,
+        |query| search_query(query, region),
+        |_, _| {},
+        |_| {},
+    )
 }
 
 /// One finished query, passed to the `after` callback of `gather_with`.
@@ -889,7 +894,10 @@ pub(crate) struct Searched {
     pub(crate) engine: Option<&'static str>,
 }
 
-pub(crate) type Attempt<'a> = (&'static str, &'a dyn Fn() -> Result<Vec<SearchResult>, String>);
+pub(crate) type Attempt<'a> = (
+    &'static str,
+    &'a dyn Fn() -> Result<Vec<SearchResult>, String>,
+);
 
 pub(crate) const DUCKDUCKGO: &str = "DuckDuckGo";
 pub(crate) const BING: &str = "Bing";
@@ -1007,11 +1015,18 @@ fn relevant(result: &SearchResult, terms: &[String]) -> bool {
     }
     let blob = format!("{} {} {}", result.title, result.snippet, result.url).to_ascii_lowercase();
     let needed = terms.len().div_ceil(3).max(1);
-    terms.iter().filter(|term| blob.contains(term.as_str())).count() >= needed
+    terms
+        .iter()
+        .filter(|term| blob.contains(term.as_str()))
+        .count()
+        >= needed
 }
 
 fn search_duckduckgo(query: &str, region: &str) -> Result<Vec<SearchResult>, String> {
-    engine_results(DUCKDUCKGO, &fetch_search(&engine_url(DUCKDUCKGO, query, region))?)
+    engine_results(
+        DUCKDUCKGO,
+        &fetch_search(&engine_url(DUCKDUCKGO, query, region))?,
+    )
 }
 
 fn search_bing(query: &str) -> Result<Vec<SearchResult>, String> {
@@ -1085,7 +1100,10 @@ pub(crate) fn blocked_page(body: &str) -> bool {
 fn bing_target(href: &str) -> Option<String> {
     use base64::Engine;
     let parsed = url::Url::parse(href).ok()?;
-    if !parsed.host_str().is_some_and(|host| host.ends_with("bing.com")) {
+    if !parsed
+        .host_str()
+        .is_some_and(|host| host.ends_with("bing.com"))
+    {
         return Some(href.to_string());
     }
     let encoded = parsed
@@ -1101,7 +1119,10 @@ fn bing_target(href: &str) -> Option<String> {
 
 fn parse_bing(html: &str, limit: usize) -> Vec<SearchResult> {
     parse_blocks(html, "class=\"b_algo\"", limit, |block| {
-        let heading = block.find("<h2").map(|index| &block[index..]).unwrap_or(block);
+        let heading = block
+            .find("<h2")
+            .map(|index| &block[index..])
+            .unwrap_or(block);
         let href = bing_target(&first_href(heading)?)?;
         if store_host(&href).is_some_and(|host| host.contains("bing.com")) {
             return None;
@@ -1794,7 +1815,11 @@ mod tests {
         let found = move || Ok(vec![hit.clone()]);
         let searched = combine_engines(
             "\"Blue Mug\" price",
-            &[("DuckDuckGo", &blocked), ("Bing", &found), ("Brave", &blocked)],
+            &[
+                ("DuckDuckGo", &blocked),
+                ("Bing", &found),
+                ("Brave", &blocked),
+            ],
         );
         assert_eq!(searched.results.len(), 1);
         assert_eq!(searched.results[0].url, "https://other.test/mug");
@@ -1807,7 +1832,11 @@ mod tests {
         let blocked = || Err("captcha".to_string());
         let searched = combine_engines(
             "Blue Mug",
-            &[("DuckDuckGo", &blocked), ("Bing", &blocked), ("Brave", &blocked)],
+            &[
+                ("DuckDuckGo", &blocked),
+                ("Bing", &blocked),
+                ("Brave", &blocked),
+            ],
         );
         assert!(searched.results.is_empty());
         assert_eq!(searched.skipped, vec!["DuckDuckGo", "Bing", "Brave"]);

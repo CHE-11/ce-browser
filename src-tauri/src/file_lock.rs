@@ -9,7 +9,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows::Win32::Foundation::{
+    CloseHandle, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
 use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
 use windows::core::PCWSTR;
 
@@ -36,7 +38,10 @@ pub fn lock(path: &Path) -> Result<FileLock, String> {
     let key = absolute.to_string_lossy().replace('/', "\\").to_lowercase();
     let digest = Sha256::digest(key.as_bytes());
     let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-    acquire(&format!("Local\\ce-browser-store-{hex}"), &absolute.display().to_string())
+    acquire(
+        &format!("Local\\ce-browser-store-{hex}"),
+        &absolute.display().to_string(),
+    )
 }
 
 /// Locks a fixed name shared by every process, such as the sync bookkeeping gate.
@@ -58,7 +63,10 @@ fn acquire(name: &str, label: &str) -> Result<FileLock, String> {
     if result == WAIT_TIMEOUT {
         Err(format!("{label} is busy in another window. Try again."))
     } else {
-        Err(format!("Could not lock {label}: {}", std::io::Error::last_os_error()))
+        Err(format!(
+            "Could not lock {label}: {}",
+            std::io::Error::last_os_error()
+        ))
     }
 }
 

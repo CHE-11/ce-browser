@@ -75,7 +75,12 @@ impl Drop for Running {
 fn run(app: &AppHandle, id: u32, call: &str) -> Result<serde_json::Value, String> {
     let webview = tabs::page_view(app, id).ok_or("This page is not loaded yet.")?;
     let expression = format!("(async function () {{\n{SCRIPT}\nreturn await {call};\n}})()");
-    webview2::evaluate(&webview, &expression, EVAL_TIMEOUT, "Couldn't reach the checkout page.")
+    webview2::evaluate(
+        &webview,
+        &expression,
+        EVAL_TIMEOUT,
+        "Couldn't reach the checkout page.",
+    )
 }
 
 fn read(app: &AppHandle, id: u32, open: bool) -> Result<PageState, String> {
@@ -312,7 +317,9 @@ pub fn try_codes(app: &AppHandle, id: u32, codes: Vec<String>) -> Result<CouponS
         progress.message = "Stopped.".into();
     } else if let Some(best_saving) = progress.best_saving {
         let best = progress.best_code.clone();
-        let mut kept = applied.as_deref().is_some_and(|code| code.eq_ignore_ascii_case(&best));
+        let mut kept = applied
+            .as_deref()
+            .is_some_and(|code| code.eq_ignore_ascii_case(&best));
         if !kept {
             if applied.is_some() {
                 clear(app, id);
@@ -321,7 +328,10 @@ pub fn try_codes(app: &AppHandle, id: u32, codes: Vec<String>) -> Result<CouponS
         }
         progress.status = "done".into();
         progress.message = if kept {
-            format!("Best: {best} saved {}, applied.", money(best_saving, &currency))
+            format!(
+                "Best: {best} saved {}, applied.",
+                money(best_saving, &currency)
+            )
         } else {
             format!(
                 "Best: {best} saved {}, but it could not be applied again. Enter it by hand.",
@@ -344,7 +354,12 @@ mod tests {
 
     #[test]
     fn codes_are_trimmed_deduplicated_and_capped() {
-        let codes = unique_codes(vec![" SAVE20 ".into(), "save20".into(), "".into(), "TEN10".into()]);
+        let codes = unique_codes(vec![
+            " SAVE20 ".into(),
+            "save20".into(),
+            "".into(),
+            "TEN10".into(),
+        ]);
         assert_eq!(codes, ["SAVE20", "TEN10"]);
         let many = unique_codes((0..40).map(|index| format!("CODE{index}")).collect());
         assert_eq!(many.len(), super::MAX_CODES);

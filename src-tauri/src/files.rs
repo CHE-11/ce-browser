@@ -337,7 +337,10 @@ pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if result.is_err() {
         let _ = fs::remove_file(&temp);
     }
-    if path.extension().is_some_and(|extension| extension == "json") {
+    if path
+        .extension()
+        .is_some_and(|extension| extension == "json")
+    {
         let _ = fs::remove_file(path.with_extension("json.tmp"));
     }
     result.map_err(|error| format!("Could not write {}: {error}", path.display()))
