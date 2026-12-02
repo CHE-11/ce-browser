@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { History, Search, SearchX, Trash2 } from "lucide-react";
 import { Button } from "@/components/Button";
 import { EmptyState } from "@/components/EmptyState";
@@ -6,12 +6,15 @@ import { FavIcon } from "@/components/FavIcon";
 import { IconButton } from "@/components/IconButton";
 import { PageShell } from "@/components/PageShell";
 import { SkeletonRows } from "@/components/Skeleton";
-import { createTab, removeHistory, searchHistory } from "@/lib/browser-client";
+import { createTab, removeHistory } from "@/lib/browser-client";
 import { ClearHistoryDialog } from "./ClearHistoryDialog";
 import { hostOf } from "@/lib/format";
+import { useHistorySearch } from "@/lib/history-search";
+import { matchesPinned } from "@/lib/pins";
+import { useRoute } from "@/lib/route";
 import { absoluteTime, relativeTime } from "@/lib/time";
-import { useHistoryState } from "@/lib/use-browser";
-import { HistoryHit, HistoryItem } from "../../../../types/browser";
+import { useHistoryState, useSettings } from "@/lib/use-browser";
+import { HistoryItem } from "../../../../types/browser";
 
 
 function dayLabel(ms: number) {
@@ -78,58 +81,32 @@ function HistoryRow({ item, snippet }: { item: HistoryItem; snippet?: string }) 
 
 export function HistoryPage() {
   const { history, loaded } = useHistoryState();
-  const [query, setQuery] = useState("");
-  const [hits, setHits] = useState<HistoryHit[] | null>(null);
-  const [hitsFor, setHitsFor] = useState("");
+  const settings = useSettings();
+  const route = useRoute();
+  const routeQuery = route.kind === "page" && route.page === "history" ? (route.params.get("q") ?? "") : "";
+  const [query, setQuery] = useState(routeQuery);
+  const routeQuerySeen = useRef(routeQuery);
   const [clearOpen, setClearOpen] = useState(false);
+  const searched = useHistorySearch(history, query);
+  const pins = settings?.pinnedTabs ?? [];
 
   useEffect(() => {
-    const needle = query.trim();
-    if (!needle) {
-      setHits(null);
-      setHitsFor("");
+    if (routeQuery === routeQuerySeen.current) {
       return;
     }
-    let cancelled = false;
-    const timer = window.setTimeout(() => {
-      void searchHistory(needle)
-        .then((found) => {
-          if (!cancelled) {
-            setHits(found);
-            setHitsFor(needle);
-          }
-        })
-        .catch(() => {
-          if (!cancelled) {
-            setHits(null);
-            setHitsFor("");
-          }
-        });
-    }, 200);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [query]);
+    routeQuerySeen.current = routeQuery;
+    setQuery(routeQuery);
+  }, [routeQuery]);
 
   const groups = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    const searched = needle && hitsFor === needle ? hits : null;
-    const filtered = searched
-      ? searched
-      : needle
-        ? history.filter(
-            (item) => item.title.toLowerCase().includes(needle) || item.url.toLowerCase().includes(needle),
-          )
-        : history;
-    const byDay = new Map<string, HistoryHit[]>();
-    for (const item of filtered) {
+    const visible = searched.filter((item) => !matchesPinned(item.url, pins));
+    const byDay = new Map<string, typeof visible>();
+    for (const item of visible) {
       const label = dayLabel(item.lastVisited);
-      const snippet = "snippet" in item && typeof item.snippet === "string" ? item.snippet : "";
-      byDay.set(label, [...(byDay.get(label) ?? []), { ...item, snippet }]);
+      byDay.set(label, [...(byDay.get(label) ?? []), item]);
     }
     return [...byDay.entries()];
-  }, [history, hits, hitsFor, query]);
+  }, [pins, searched]);
 
   return (
     <PageShell
@@ -159,7 +136,7 @@ export function HistoryPage() {
         {!loaded ? (
           <SkeletonRows id="history-page-loading" rows={8} icon />
         ) : groups.length === 0 ? (
-          query ? (
+          query.trim() ? (
             <EmptyState id="history-page-empty" icon={SearchX} title="No history matches that search" hint="Search looks at titles, addresses and the text of pages you read." />
           ) : (
             <EmptyState id="history-page-empty" icon={History} title="No history yet" hint="Pages you visit appear here. InPrivate tabs are left out." />

@@ -3089,8 +3089,16 @@ fn attach_adblock(
                     }
                     let mut navigation_id = 0u64;
                     let _ = args.NavigationId(&mut navigation_id);
-                    crate::page_errors::note_navigation(id, &uri, navigation_id, load_kind(&args));
-                    tabs::navigation_started(&navigation_app, id, &uri);
+                    let kind = load_kind(&args);
+                    let user_initiated = read_bool(|value| args.IsUserInitiated(value));
+                    crate::page_errors::note_navigation(id, &uri, navigation_id, kind);
+                    tabs::navigation_started(
+                        &navigation_app,
+                        id,
+                        &uri,
+                        user_initiated,
+                        kind == crate::page_errors::LoadKind::Reload,
+                    );
                     crate::page_console::on_navigation_started(&navigation_app, id, &uri);
                     tabs::clear_errors(&navigation_app, id);
                     tabs::clear_accent(&navigation_app, id);
@@ -4565,6 +4573,15 @@ fn attach_accelerators(
                     target,
                 );
                 if let Some(action) = action {
+                    // The history popover uses Escape to clear a search before it closes.
+                    let history_search = action == shortcuts::Action::ClosePopup
+                        && own.as_deref().is_some_and(|label| {
+                            crate::popup::current(&app, label)
+                                .is_some_and(|show| show.kind == "history")
+                        });
+                    if history_search {
+                        return Ok(());
+                    }
                     args.SetHandled(true)?;
                     match &own {
                         Some(label) if is_devtools_action(action) => open_own_devtools(&app, label),

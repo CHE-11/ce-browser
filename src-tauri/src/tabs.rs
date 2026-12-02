@@ -358,6 +358,9 @@ struct Tab {
     blank: bool,
     /// The current title belongs to `info.url`, not the page this tab showed before.
     title_ready: bool,
+    /// A restored, refreshed, or auto-reloaded pinned tab. That load is not a history visit.
+    /// A click or an address the user typed clears it.
+    history_quiet: bool,
     /// Last time the page was on screen. The sleep timer counts from here.
     last_shown: Instant,
     /// Last time the page started or stopped playing sound. The sleep timer also counts from
@@ -1394,6 +1397,8 @@ pub struct OpenTab {
     pub shelf: bool,
     /// The address bar confirmed this `http` site. That host stays on `http` for this session.
     pub allow_http: bool,
+    /// The first loads of this tab are not history. Session restore and saved pins use this.
+    pub history_quiet: bool,
 }
 
 impl OpenTab {
@@ -1413,6 +1418,7 @@ impl OpenTab {
             keep_bookmarks: false,
             shelf: false,
             allow_http: false,
+            history_quiet: false,
         }
     }
 }
@@ -1574,6 +1580,7 @@ pub fn open(app: &AppHandle, tab: OpenTab) -> Result<u32, String> {
                 blank_next: false,
                 blank: false,
                 title_ready: false,
+                history_quiet: tab.history_quiet,
                 last_shown: Instant::now(),
                 last_heard: Instant::now(),
                 hidden: false,
@@ -4825,11 +4832,16 @@ pub fn awake_ids(app: &AppHandle) -> HashSet<u32> {
 /// A page that has already painted stays on screen and the load bar shows progress.
 /// Replacing a failure still parks that view, so the error stays up until the next document paints.
 /// Runs inside the WebView2 event on the main thread, so moving views is left to a task.
-pub fn navigation_started(app: &AppHandle, id: u32, uri: &str) {
+pub fn navigation_started(app: &AppHandle, id: u32, uri: &str, user_initiated: bool, reload: bool) {
     crate::page_errors::clear_unresponsive(id);
     let target = displayed_navigation(app, uri);
     let plan = with_state(app, |state| {
         let tab = state.tab_mut(id)?;
+        // The pin's own load is started by the browser, so it is not user-initiated.
+        // A reload stays quiet even when WebView2 reports it as the user's.
+        if user_initiated && !reload {
+            tab.history_quiet = false;
+        }
         tab.info.unresponsive = false;
         tab.info.progress = 10;
         let recovered = tab.info.failure.take().map(|_| tab.info.window.clone());
@@ -5167,14 +5179,15 @@ fn remember_visit(app: &AppHandle, id: u32) {
     let Some((url, title)) = with_state(app, |state| {
         let index = state.index_of(id)?;
         let tab = &state.tabs[index];
+        // A restored or refreshed pin is not a visit, and neither is an InPrivate tab.
+        if tab.history_quiet || tab.info.ephemeral {
+            return None;
+        }
         let title = if tab.title_ready {
             tab.info.title.clone()
         } else {
             String::new()
         };
-        if tab.info.ephemeral {
-            return None;
-        }
         Some((tab.info.url.clone(), title))
     }) else {
         return;
@@ -5182,6 +5195,15 @@ fn remember_visit(app: &AppHandle, id: u32) {
     history::visit(app, &url, &title);
     crate::history_index::queue(app, id, &url);
     crate::automation::scheduler::on_visit(app, id, &url);
+}
+
+/// The address bar or a bookmark moved this tab. The next load counts, even on a pinned tab.
+pub fn note_user_navigation(app: &AppHandle, id: u32) {
+    with_state(app, |state| {
+        if let Some(tab) = state.tab_mut(id) {
+            tab.history_quiet = false;
+        }
+    });
 }
 
 pub fn update_favicon(app: &AppHandle, id: u32, favicon: Option<String>) {
@@ -6608,7 +6630,19 @@ pub fn stop(app: &AppHandle, id: u32) {
     });
 }
 
+/// The next loads of a pinned tab are not history. A click or a typed address clears it.
+fn quiet_pinned_history(app: &AppHandle, id: u32) {
+    with_state(app, |state| {
+        if let Some(tab) = state.tab_mut(id)
+            && tab.info.pinned
+        {
+            tab.history_quiet = true;
+        }
+    });
+}
+
 pub fn reload(app: &AppHandle, id: u32) -> Result<(), String> {
+    quiet_pinned_history(app, id);
     match page_view(app, id) {
         Some(webview) => webview.reload().map_err(|error| error.to_string()),
         None => activate(app, id),
@@ -6716,6 +6750,7 @@ pub fn restore_saved_pins(app: &AppHandle, window: &str) -> Result<(), String> {
                         pinned: true,
                         window: window.to_string(),
                         workspace: workspace.clone(),
+                        history_quiet: true,
                         ..OpenTab::new(url)
                     },
                 )?;
@@ -6732,6 +6767,7 @@ pub fn restore_saved_pins(app: &AppHandle, window: &str) -> Result<(), String> {
 
 /// Reloads a pinned tab that is already open. One that has no page view yet is loaded instead.
 fn refresh_pinned_tab(app: &AppHandle, id: u32) {
+    quiet_pinned_history(app, id);
     let needs_view = with_state(app, |state| {
         state
             .tabs
@@ -9231,6 +9267,7 @@ pub fn restore(app: &AppHandle, restored: RestoreState) -> Result<(), String> {
                 workspace: tab.workspace,
                 muted: tab.muted,
                 keep_bookmarks: true,
+                history_quiet: tab.pinned,
                 ..OpenTab::new(url)
             },
         )?;
@@ -10758,6 +10795,7 @@ mod tests {
             blank_next: false,
             blank: false,
             title_ready: false,
+            history_quiet: false,
             last_shown: Instant::now(),
             last_heard: Instant::now(),
             hidden: false,

@@ -175,6 +175,7 @@ async fn navigate(
     input: String,
     allow_http: Option<bool>,
 ) -> Result<(), String> {
+    tabs::note_user_navigation(&app, id);
     if allow_http == Some(true) {
         tabs::navigate_allowing_http(&app, id, &input)
     } else {
