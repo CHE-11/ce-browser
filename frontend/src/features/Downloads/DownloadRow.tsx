@@ -75,11 +75,6 @@ function extension(name: string) {
   return name.split(".").pop()?.toLowerCase() ?? "";
 }
 
-function previewable(name: string) {
-  const ext = extension(name);
-  return ext === "json" || ext === "csv" || ext === "md" || ext === "markdown" || ext === "log" || ext === "txt";
-}
-
 function failure(reason: unknown, fallback: string) {
   if (typeof reason === "string" && reason.trim()) {
     return reason;
@@ -269,11 +264,7 @@ export function DownloadRow({ item, compact, renamable }: DownloadRowProps) {
     if (!usable || editing || performance.now() < suppressClickUntil.current) {
       return;
     }
-    if (previewable(item.fileName)) {
-      void createTab(`ce://files?path=${encodeURIComponent(item.path)}`);
-    } else {
-      void openDownload(item.id);
-    }
+    void openDownload(item.id);
   }
 
   function beginFileDrag(event: ReactPointerEvent<HTMLDivElement>) {
