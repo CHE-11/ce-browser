@@ -1,9 +1,10 @@
 [package]
 name = "ce-browser"
-version = "0.1.161"
+version = "0.1.163"
 description = "Tabbed WebView2 browser"
 authors = ["you"]
 edition = "2024"
+publish = false
 
 [lib]
 name = "ce_browser_lib"
@@ -22,9 +23,9 @@ rand = "0.8"
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
 serde_json = "1"
-tauri = { version = "2", features = ["image-ico", "image-png", "devtools", "unstable", "tray-icon"] }
-tauri-plugin-dialog = "2"
-tauri-plugin-updater = "2"
+tauri = { version = ">=2.12.5, <2.13", features = ["image-ico", "image-png", "devtools", "unstable", "tray-icon"] }
+tauri-plugin-dialog = ">=2.8.4, <2.9"
+tauri-plugin-updater = ">=2.14.1, <2.15"
 url = "2"
 tiny_http = "0.12"
 ureq = "2"
@@ -33,8 +34,8 @@ zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 # webview2-com and windows must match the versions wry is built against, or the
 # WebView2 interface types will not line up with `PlatformWebview::controller()`.
 [target.'cfg(windows)'.dependencies]
-webview2-com = "0.38"
-windows = { version = "0.61", features = [
+webview2-com = "0.39"
+windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Security_Cryptography",
     "Win32_System_Com",
@@ -72,7 +73,7 @@ windows = { version = "0.61", features = [
     "Win32_System_WinRT",
     "Storage_Streams",
 ] }
-windows-core = "0.61"
+windows-core = "0.62"
 
 [profile.dev]
 debug = "line-tables-only"
@@ -86,7 +87,7 @@ strip = true
 
 # Wry's WebView2 IPC bridge installs a permanent global named `ipc`. Google Sheets
 # declares that same name, so the spreadsheet fails to parse until the property is
-# configurable. `vendor/wry` is wry 0.55.1 with that change. It also skips the
+# configurable. `vendor/wry` is wry 0.57.0 with that change. It also skips the
 # first navigation for `about:blank#ce-new-window` so a NewWindowRequested target
 # can commit its own document, and it leaves non-invoke postMessage traffic out
 # of Tauri's IPC parser so pages do not log `missing field cmd`.

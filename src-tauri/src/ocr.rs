@@ -40,7 +40,7 @@ pub fn recognize_png(bytes: &[u8]) -> Result<String, String> {
     writer
         .StoreAsync()
         .map_err(|error| format!("{FAILURE} {error}"))?
-        .get()
+        .join()
         .map_err(|error| format!("{FAILURE} {error}"))?;
     writer
         .DetachStream()
@@ -50,17 +50,17 @@ pub fn recognize_png(bytes: &[u8]) -> Result<String, String> {
         .map_err(|error| format!("{FAILURE} {error}"))?;
     let decoder = BitmapDecoder::CreateAsync(&stream)
         .map_err(|error| format!("{FAILURE} {error}"))?
-        .get()
+        .join()
         .map_err(|error| format!("{FAILURE} {error}"))?;
     let bitmap = decoder
         .GetSoftwareBitmapAsync()
         .map_err(|error| format!("{FAILURE} {error}"))?
-        .get()
+        .join()
         .map_err(|error| format!("{FAILURE} {error}"))?;
     let result = engine
         .RecognizeAsync(&bitmap)
         .map_err(|error| format!("{FAILURE} {error}"))?
-        .get()
+        .join()
         .map_err(|error| format!("{FAILURE} {error}"))?;
     let text = result
         .Text()
