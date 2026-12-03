@@ -44,6 +44,8 @@ export function DealList({
   onFeedback,
   coupons,
   pricesOnly = false,
+  savedCodes,
+  onSaveCode,
 }: {
   id: string;
   deals: ShoppingDeals | null;
@@ -56,6 +58,10 @@ export function DealList({
   coupons?: CouponsState;
   /** Skips coupons and opens on lower prices at other stores. */
   pricesOnly?: boolean;
+  /** Codes already saved for this site. */
+  savedCodes?: string[];
+  /** Saves a found code for this site. Without it, codes have no Save button. */
+  onSaveCode?: (code: string) => void;
 }) {
   const [focus, setFocus] = useState<"coupons" | "prices" | null>(() => {
     if (pricesOnly) {
@@ -172,6 +178,8 @@ export function DealList({
             onTryAll={coupons.tryAll}
             onCancel={coupons.cancel}
             onMark={coupons.mark}
+            savedCodes={savedCodes}
+            onSave={onSaveCode}
           />
         ) : (
           <CouponList
@@ -184,6 +192,8 @@ export function DealList({
             onTryAll={() => undefined}
             onCancel={() => undefined}
             onMark={markDealCoupon}
+            savedCodes={savedCodes}
+            onSave={onSaveCode}
           />
         )
       ) : null}

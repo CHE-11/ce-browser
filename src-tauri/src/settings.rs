@@ -705,6 +705,9 @@ pub struct BrowserSettings {
     /// Store hosts used for one extra deal search, for example `walmart.com`. Empty skips that query.
     #[serde(default)]
     pub shopping_competitors: Vec<String>,
+    /// Shows a reminder when a tab opens a site with saved coupons or gift cards.
+    #[serde(default = "default_true")]
+    pub shopping_saved_prompt: bool,
     /// Restores the window and focuses the address bar. Default is Ctrl+Alt+Space.
     #[serde(default = "default_hotkey")]
     pub summon_hotkey: String,
@@ -1775,6 +1778,7 @@ impl Default for BrowserSettings {
             shopping_region: default_shopping_region(),
             shopping_model: String::new(),
             shopping_competitors: Vec::new(),
+            shopping_saved_prompt: true,
             summon_hotkey: default_hotkey(),
             battery_saver: true,
             adblock: AdblockSettings::default(),

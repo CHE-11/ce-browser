@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Check, Copy } from "lucide-react";
+import { Bookmark, BookmarkCheck, Check, Copy } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { createTab } from "@/lib/browser-client";
 import type { Coupon, CouponSearch, CouponTryProgress } from "@type/browser";
@@ -31,6 +31,8 @@ export function CouponList({
   onTryAll,
   onCancel,
   onMark,
+  savedCodes = [],
+  onSave,
 }: {
   id: string;
   search: CouponSearch;
@@ -43,7 +45,12 @@ export function CouponList({
   onTryAll: () => void;
   onCancel: () => void;
   onMark: (code: string, action: "tried" | "worked" | "failed") => void;
+  /** Codes already saved for this site, compared without case. */
+  savedCodes?: string[];
+  /** Saves a code for this site. Without it, codes have no Save button. */
+  onSave?: (code: string) => void;
 }) {
+  const saved = new Set(savedCodes.map((code) => code.toLowerCase()));
   const [copied, setCopied] = useState("");
   const running = trying || tryRunning(progress);
   const count = codesToTry(search).length;
@@ -155,6 +162,24 @@ export function CouponList({
                         <Copy id={`${id}-coupon-copy-icon-${index}`} className="size-3.5" />
                       )}
                     </button>
+                    {onSave ? (
+                      saved.has(coupon.code.toLowerCase()) ? (
+                        <span id={`${id}-coupon-saved-${index}`} className="rounded p-1 text-emerald-400" title="Saved for this site" aria-label="Saved for this site">
+                          <BookmarkCheck id={`${id}-coupon-saved-icon-${index}`} className="size-3.5" aria-hidden />
+                        </span>
+                      ) : (
+                        <button
+                          id={`${id}-coupon-save-${index}`}
+                          type="button"
+                          className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                          aria-label={`Save ${coupon.code} for this site`}
+                          title="Save for this site"
+                          onClick={() => onSave(coupon.code)}
+                        >
+                          <Bookmark id={`${id}-coupon-save-icon-${index}`} className="size-3.5" aria-hidden />
+                        </button>
+                      )
+                    ) : null}
                   </div>
                   <div id={`${id}-coupon-feedback-${index}`} className="mt-1 flex gap-1">
                     {(["tried", "worked", "failed"] as const).map((action) => (

@@ -764,8 +764,13 @@ const COPY_PARTS: &[PartSpec] = &[
         ..bare("ai")
     },
     PartSpec {
-        files: &["prices.json"],
-        settings: &["shoppingRegion", "shoppingModel", "shoppingCompetitors"],
+        files: &["prices.json", "wallet.json"],
+        settings: &[
+            "shoppingRegion",
+            "shoppingModel",
+            "shoppingCompetitors",
+            "shoppingSavedPrompt",
+        ],
         ..bare("shopping")
     },
     PartSpec {
@@ -2185,6 +2190,7 @@ pub(crate) const PROFILE_FILES: &[&str] = &[
     "shortcuts.json",
     "rewrite-rules.json",
     "prices.json",
+    "wallet.json",
     "boards.json",
     "stats.json",
     "window-icon.png",

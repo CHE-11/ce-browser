@@ -8,7 +8,7 @@ import {
   setStoreCouponFeedback,
   tryCoupons,
 } from "@/lib/browser-client";
-import type { CouponField, CouponSearch, CouponSearchProgress, CouponTryProgress } from "@type/browser";
+import type { Coupon, CouponField, CouponSearch, CouponSearchProgress, CouponTryProgress } from "@type/browser";
 import { errorText } from "../use-page-tool";
 import { siteDomain } from "./format";
 
@@ -215,6 +215,52 @@ export function useCoupons(tabId: number | undefined, url: string) {
       .finally(() => setTrying(false));
   }, [field?.currency, search, tabId, trying]);
 
+  /** Tries one code on the page, such as a saved one. Resolves with how that code did. */
+  const tryCode = useCallback(
+    (code: string): Promise<Coupon | null> => {
+      if (tabId === undefined || trying) {
+        return Promise.resolve(null);
+      }
+      const forStore = store;
+      setTrying(true);
+      setError("");
+      setProgress({
+        tabId,
+        index: 0,
+        total: 1,
+        code,
+        status: "trying",
+        saving: null,
+        bestCode: "",
+        bestSaving: null,
+        currency: field?.currency ?? "",
+        message: "",
+      });
+      return tryCoupons(tabId, [code])
+        .then((result) => {
+          const resultStore = result.store || forStore;
+          // A store-wide search keeps its own codes; the saved code is only recorded on it.
+          if (readSession(resultStore).search) {
+            writeSession(resultStore, { search: result, error: "" });
+            if (storeRef.current === resultStore) {
+              setSearch(result);
+            }
+          }
+          return result.coupons.find((coupon) => coupon.code.toLowerCase() === code.toLowerCase()) ?? null;
+        })
+        .catch((reason: unknown) => {
+          const message = errorText(reason);
+          writeSession(forStore, { error: message });
+          if (storeRef.current === forStore) {
+            setError(message);
+          }
+          return null;
+        })
+        .finally(() => setTrying(false));
+    },
+    [field?.currency, store, tabId, trying],
+  );
+
   const cancel = useCallback(() => {
     void cancelCouponTry();
   }, []);
@@ -243,7 +289,7 @@ export function useCoupons(tabId: number | undefined, url: string) {
     [search],
   );
 
-  return { store, search, busy, trying, error, progress, field, searchProgress, searchLog, find, tryAll, cancel, mark };
+  return { store, search, busy, trying, error, progress, field, searchProgress, searchLog, find, tryAll, tryCode, cancel, mark };
 }
 
 export type CouponsState = ReturnType<typeof useCoupons>;

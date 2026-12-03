@@ -2598,6 +2598,7 @@ fn attach_page_state(app: &AppHandle, core: &ICoreWebView2, id: u32) -> windows:
                 if success {
                     tabs::set_progress(&done_app, id, 100);
                     crate::page_console::on_navigated(&done_app, id);
+                    crate::wallet::on_navigated(&done_app, id);
                     return Ok(());
                 }
                 let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();

@@ -48,6 +48,9 @@ import type {
   ExternalBrowser,
   RewriteRule,
   ProductPrice,
+  Wallet,
+  WalletCouponInput,
+  WalletGiftCardInput,
   PriceCheckProgress,
   TrackedPricePatch,
   ReadingStats,
@@ -776,6 +779,38 @@ export function updateTrackedPrice(patch: TrackedPricePatch) {
 
 export function onPricesChanged(handler: (items: ProductPrice[]) => void): Promise<UnlistenFn> {
   return listen<ProductPrice[]>("prices-changed", (event) => handler(event.payload));
+}
+
+// Saved coupons and gift cards
+
+export function listWallet() {
+  return invoke<Wallet>("list_wallet");
+}
+
+export function saveWalletCoupon(input: WalletCouponInput) {
+  return invoke<Wallet>("save_wallet_coupon", { input });
+}
+
+export function saveWalletGiftCard(input: WalletGiftCardInput) {
+  return invoke<Wallet>("save_wallet_gift_card", { input });
+}
+
+export function deleteWalletItem(id: string) {
+  return invoke<Wallet>("delete_wallet_item", { id });
+}
+
+/** Stops or restarts the reminder for `domain` and its subdomains. */
+export function setWalletDomainMuted(domain: string, muted: boolean) {
+  return invoke<Wallet>("set_wallet_domain_muted", { domain, muted });
+}
+
+/** Shows the saved items reminder for the page in `tabId` now. */
+export function showWalletPrompt(tabId: number) {
+  return invoke<void>("show_wallet_prompt", { tabId });
+}
+
+export function onWalletChanged(handler: (wallet: Wallet) => void): Promise<UnlistenFn> {
+  return listen<Wallet>("wallet-changed", (event) => handler(event.payload));
 }
 
 export function onPriceCheckProgress(handler: (progress: PriceCheckProgress) => void): Promise<UnlistenFn> {

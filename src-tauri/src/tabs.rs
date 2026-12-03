@@ -5141,6 +5141,55 @@ pub fn show_permission_prompt(app: &AppHandle, id: u32, params: &str) -> Result<
     .map(|_| ())
 }
 
+/// Shows the saved coupons and gift cards reminder at the top right of the pages. It does not
+/// take focus, so typing on the page carries on. Unless `force` is set, it is skipped for a
+/// background tab and while another popup is open. Returns whether it opened.
+pub fn show_wallet_prompt(
+    app: &AppHandle,
+    id: u32,
+    params: &str,
+    force: bool,
+) -> Result<bool, String> {
+    let (window, foreground) = with_state(app, |state| {
+        state
+            .tab_window(id)
+            .map(|window| (window, state.is_foreground(id)))
+    })
+    .ok_or("That tab is not open.")?;
+    if !force && (!foreground || crate::popup::kind(app, &window).is_some()) {
+        return Ok(false);
+    }
+    let handle = app
+        .get_window(&window)
+        .ok_or("The browser window is missing.")?;
+    let ui = with_state(app, |state| {
+        state.chrome(&window).map(|chrome| chrome.ui.clone())
+    })
+    .and_then(|label| app.get_webview(&label))
+    .ok_or("The browser window is missing.")?;
+    let (position, size) = page_area(app, &window);
+    let scale = handle.scale_factor().unwrap_or(1.0);
+    crate::popup::open(
+        app,
+        &ui,
+        crate::popup::PopupRequest {
+            kind: "shopping-saved".into(),
+            params: params.to_string(),
+            anchor: crate::popup::PopupRect {
+                x: (f64::from(position.x) + f64::from(size.width)) / scale - 17.0,
+                y: f64::from(position.y) / scale,
+                width: 1.0,
+                height: 1.0,
+            },
+            placement: "bottom-end".into(),
+            focus: false,
+            child: false,
+            replace: false,
+            min_width: 0.0,
+        },
+    )
+}
+
 pub fn update_url(app: &AppHandle, id: u32, raw: &str) {
     let url = paths::display_url(app, raw);
     let opening_zoom = page_zoom_for(app, &url);

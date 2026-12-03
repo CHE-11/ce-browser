@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, Crosshair, ExternalLink } from "lucide-react";
+import { Bookmark, Check, Crosshair, ExternalLink } from "lucide-react";
 import { IconButton } from "@/components/IconButton";
 import {
   addPriceUrl,
@@ -17,8 +17,10 @@ import { DealList } from "@/built_in_extensions/shopping/DealList";
 import { checkedLabel, formatPrice, priceChange, siteDomain } from "@/built_in_extensions/shopping/format";
 import { PriceSparkline } from "@/built_in_extensions/shopping/PriceSparkline";
 import { errorText } from "../use-page-tool";
+import { SavedSection } from "./SavedSection";
 import { TrackedSection } from "./TrackedSection";
 import { useCoupons } from "./use-coupons";
+import { useWallet } from "./use-wallet";
 
 /** Keeps Compare Prices results when switching tabs and coming back to the same page. */
 const dealsByUrl = new Map<string, ShoppingDeals>();
@@ -51,6 +53,9 @@ export function ShoppingPanel() {
   const [busy, setBusy] = useState(() => (url ? dealsBusyByUrl.has(url) : false));
   const [deals, setDeals] = useState<ShoppingDeals | null>(() => (url ? dealsByUrl.get(url) ?? null : null));
   const coupons = useCoupons(tab?.id, url);
+  const domain = siteDomain(url);
+  const wallet = useWallet(domain);
+  const [formRequest, setFormRequest] = useState(0);
   const urlRef = useRef(url);
 
   useEffect(() => {
@@ -71,7 +76,7 @@ export function ShoppingPanel() {
   }, [url]);
 
   const current = items.find((item) => samePage(item, url));
-  const domain = siteDomain(url);
+  const savedCodes = wallet.coupons.map((coupon) => coupon.code);
   const onSite = domain ? items.filter((item) => siteDomain(item.url) === domain) : [];
   const change = current ? priceChange(current) : null;
 
@@ -89,6 +94,11 @@ export function ShoppingPanel() {
     void trackPrice(tab.id)
       .then(() => listPrices().then(setItems))
       .catch((reason: unknown) => setError(errorText(reason)));
+  };
+
+  const saveFoundCode = (code: string) => {
+    const store = coupons.search?.store || domain;
+    void wallet.saveCoupon({ domain: store, code, notes: "" }).catch((reason: unknown) => setError(errorText(reason)));
   };
 
   const search = (force: boolean) => {
@@ -136,6 +146,11 @@ export function ShoppingPanel() {
               <Check id="shopping-check-icon" aria-hidden />
             </IconButton>
           ) : null}
+          {domain ? (
+            <IconButton id="shopping-save" label="Save a coupon or gift card" className="text-zinc-400" onClick={() => setFormRequest((count) => count + 1)}>
+              <Bookmark id="shopping-save-icon" aria-hidden />
+            </IconButton>
+          ) : null}
           <IconButton
             id="shopping-track"
             label={current ? "Untrack" : "Track"}
@@ -164,6 +179,8 @@ export function ShoppingPanel() {
               busy={busy}
               onSearch={search}
               coupons={coupons}
+              savedCodes={savedCodes}
+              onSaveCode={saveFoundCode}
               onTrack={(offerUrl) => {
                 void addPriceUrl(offerUrl)
                   .then(setItems)
@@ -205,15 +222,18 @@ export function ShoppingPanel() {
           </>
         ) : null}
         {domain ? (
+          <SavedSection id="shopping-saved" host={domain} tabId={tab?.id} wallet={wallet} coupons={coupons} formRequest={formRequest} />
+        ) : null}
+        {domain ? (
           <TrackedSection id="shopping-tracked" items={onSite} error="" onCheck={(id) => void checkPrice(id).then(setItems).catch((reason: unknown) => setListError(errorText(reason)))} />
         ) : (
           <p id="shopping-tracked-empty" className="text-sm text-zinc-500">
             Open a site to see products tracked there.
           </p>
         )}
-        {listError || error || coupons.error ? (
+        {listError || error || coupons.error || wallet.error ? (
           <p id="shopping-error" className="text-xs text-amber-300">
-            {error || coupons.error || listError}
+            {error || coupons.error || wallet.error || listError}
           </p>
         ) : null}
       </div>

@@ -329,6 +329,52 @@ export type PriceCheckProgress = {
   done: boolean;
 };
 
+/** A coupon code the user saved for a site. `domain` also covers its subdomains. */
+export type SavedCoupon = {
+  id: string;
+  domain: string;
+  code: string;
+  notes: string;
+  /** Milliseconds since the Unix epoch. */
+  addedAt: number;
+};
+
+/** A gift card balance the user saved for a site. */
+export type SavedGiftCard = {
+  id: string;
+  domain: string;
+  amount: number;
+  /** ISO code such as `USD`. Empty uses the locale's currency. */
+  currency: string;
+  notes: string;
+  /** Milliseconds since the Unix epoch. */
+  addedAt: number;
+};
+
+/** Every saved coupon and gift card, and the sites whose reminder is muted. */
+export type Wallet = {
+  coupons: SavedCoupon[];
+  giftCards: SavedGiftCard[];
+  mutedDomains: string[];
+};
+
+/** Adds a coupon, or edits the one with `id`. */
+export type WalletCouponInput = {
+  id?: string | null;
+  domain: string;
+  code: string;
+  notes: string;
+};
+
+/** Adds a gift card, or edits the one with `id`. */
+export type WalletGiftCardInput = {
+  id?: string | null;
+  domain: string;
+  amount: number;
+  currency: string;
+  notes: string;
+};
+
 export type TrackedPricePatch = {
   id: string;
   targetPrice?: number | null;
@@ -759,7 +805,8 @@ export type PopupKind =
   | "style-picker"
   | "font-picker"
   | "profile-switcher"
-  | "permission";
+  | "permission"
+  | "shopping-saved";
 
 /** Windows app theme. Sites that support `prefers-color-scheme` follow this. */
 export type WindowsColorScheme = "light" | "dark";
@@ -1265,6 +1312,8 @@ export type BrowserSettings = {
   shoppingModel: string;
   /** Store hosts added to one extra deal search. Empty skips that query. */
   shoppingCompetitors: string[];
+  /** Shows a reminder when a tab opens a site with saved coupons or gift cards. */
+  shoppingSavedPrompt: boolean;
   /** Restores the window and focuses the address bar. */
   summonHotkey: string;
   /** On battery, background tabs sleep sooner and the visible page stays near 30 frames a second. */

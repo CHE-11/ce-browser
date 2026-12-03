@@ -1,3 +1,4 @@
+import { Toggle } from "@/components/Toggle";
 import { providerName, remoteProvider } from "../../../../lib/ai/ai-providers";
 import { AiModelPicker } from "./AiModelPicker";
 import { SETTINGS_SECTIONS } from "../../settings-sections";
@@ -11,6 +12,8 @@ const REGION_HINT = "DuckDuckGo region for coupon and price searches, for exampl
 const MODEL_LABEL = "Model";
 const COMPETITORS_LABEL = "Competitor stores";
 const COMPETITORS_HINT = "Optional hosts, separated by commas. Adds one extra deal search.";
+const SAVED_PROMPT_LABEL = "Remind me about saved coupons and gift cards";
+const SAVED_PROMPT_HINT = "Shows them when you open a site you saved them for. Each site can also be muted from the Shopping panel.";
 
 export function ShoppingSection({ settings, query, onUpdate, onMatch }: SettingsSectionProps) {
   const provider = settings.aiProvider;
@@ -34,9 +37,14 @@ export function ShoppingSection({ settings, query, onUpdate, onMatch }: Settings
     modelHint,
     COMPETITORS_LABEL,
     COMPETITORS_HINT,
+    SAVED_PROMPT_LABEL,
+    SAVED_PROMPT_HINT,
     "coupons",
     "deals",
     "stores",
+    "gift card",
+    "saved",
+    "reminder",
   );
   useReportMatch(section.id, visible, onMatch);
 
@@ -81,6 +89,19 @@ export function ShoppingSection({ settings, query, onUpdate, onMatch }: Settings
                 .filter(Boolean),
             })
           }
+        />
+      </Row>
+      <Row
+        id="settings-shopping-saved-prompt"
+        setting="shoppingSavedPrompt"
+        label={SAVED_PROMPT_LABEL}
+        hint={SAVED_PROMPT_HINT}
+        search={["coupons", "gift card", "saved", "reminder"]}
+      >
+        <Toggle
+          id="settings-shopping-saved-prompt-toggle"
+          checked={settings.shoppingSavedPrompt}
+          onChange={(shoppingSavedPrompt) => onUpdate({ shoppingSavedPrompt })}
         />
       </Row>
     </Section>

@@ -74,6 +74,7 @@ mod tools;
 mod undo;
 mod update;
 mod user_styles;
+mod wallet;
 mod webview2;
 mod what_runs;
 
@@ -1675,6 +1676,48 @@ fn update_tracked_price(
     patch: prices::TrackedPricePatch,
 ) -> Result<Vec<tools::ProductPrice>, String> {
     prices::update_tracked(&app, patch)
+}
+
+// Saved coupons and gift cards for a site.
+
+#[tauri::command]
+fn list_wallet(app: AppHandle) -> wallet::Wallet {
+    wallet::list(&app)
+}
+
+#[tauri::command]
+fn save_wallet_coupon(
+    app: AppHandle,
+    input: wallet::WalletCouponInput,
+) -> Result<wallet::Wallet, String> {
+    wallet::save_coupon(&app, input)
+}
+
+#[tauri::command]
+fn save_wallet_gift_card(
+    app: AppHandle,
+    input: wallet::WalletGiftCardInput,
+) -> Result<wallet::Wallet, String> {
+    wallet::save_gift_card(&app, input)
+}
+
+#[tauri::command]
+fn delete_wallet_item(app: AppHandle, id: String) -> Result<wallet::Wallet, String> {
+    wallet::delete_item(&app, &id)
+}
+
+#[tauri::command]
+fn set_wallet_domain_muted(
+    app: AppHandle,
+    domain: String,
+    muted: bool,
+) -> Result<wallet::Wallet, String> {
+    wallet::set_muted(&app, &domain, muted)
+}
+
+#[tauri::command]
+async fn show_wallet_prompt(app: AppHandle, tab_id: u32) -> Result<(), String> {
+    blocking(move || wallet::show_prompt(&app, tab_id)).await
 }
 
 // Boards: an asset library of pins in nested folders.
@@ -3489,6 +3532,12 @@ pub fn run() {
             preview_price_url,
             add_price_url,
             update_tracked_price,
+            list_wallet,
+            save_wallet_coupon,
+            save_wallet_gift_card,
+            delete_wallet_item,
+            set_wallet_domain_muted,
+            show_wallet_prompt,
             list_boards,
             create_board_folder,
             rename_board_folder,
