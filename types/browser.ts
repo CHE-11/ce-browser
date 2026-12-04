@@ -187,6 +187,8 @@ export type SidePanelInfo = {
   collapsed: boolean;
   extensionId: string;
   resizable: boolean;
+  /** Open on every tab in the window, including tabs opened later. */
+  pinned: boolean;
 };
 
 export type RewriteRule = {

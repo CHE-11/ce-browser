@@ -854,6 +854,7 @@ pub fn restored_panel_entry(
             collapsed: record.collapsed,
             min: f64::from(layout.min_width).max(1.0),
             resizable: layout.resizable,
+            pinned: record.pinned,
         });
     }
     if crate::extensions::store_panel_url(app, extension_id).is_err() {
@@ -867,6 +868,7 @@ pub fn restored_panel_entry(
         collapsed: record.collapsed,
         min: f64::from(PANEL_MIN),
         resizable: store_panel_resizable(app, extension_id),
+        pinned: record.pinned,
     })
 }
 
@@ -878,7 +880,7 @@ fn panel_document_url(app: &AppHandle, extension_id: &str) -> Result<Url, String
         }
         return file_url(extension_id, path);
     }
-    crate::extensions::store_panel_url(app, extension_id)
+    crate::extensions::store_panel_url(app, extension_id).map(store_panel_document)
 }
 
 pub fn place_bookmarks_bar(app: &AppHandle, window: &str, x: f64, y: f64, width: f64, height: f64) {
@@ -2106,6 +2108,126 @@ fn background_label(id: &str) -> String {
 
 pub fn note_tabs(app: &AppHandle) {
     broadcast(app, "tabs");
+    sync_panel_tabs(app);
+}
+
+/// Store panels whose page reads the current tab only once, when it loads. A panel on one of
+/// these routes reloads when the active tab moves to another site. Bitwarden's vault list
+/// refreshes its autofill suggestions only from its own refresh button.
+const PANEL_FOLLOW_ROUTES: &[(&str, &[&str])] =
+    &[("nngceckbapebfimnlniiiahkandclblb", &["/tabs/vault"])];
+
+/// The page an extension panel last showed suggestions for.
+struct PanelSeen {
+    tab: u32,
+    host: String,
+    /// The panel has caught up with `host`. False while a follow route waits to be shown.
+    current: bool,
+}
+
+fn panel_seen() -> &'static Mutex<HashMap<String, PanelSeen>> {
+    static SEEN: std::sync::OnceLock<Mutex<HashMap<String, PanelSeen>>> =
+        std::sync::OnceLock::new();
+    SEEN.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn follow_routes(extension_id: &str) -> Option<&'static [&'static str]> {
+    PANEL_FOLLOW_ROUTES
+        .iter()
+        .find(|(id, _)| *id == extension_id)
+        .map(|(_, routes)| *routes)
+}
+
+/// Tells each expanded extension panel when the active tab changes site, so it can show the
+/// logins and suggestions for that page. A panel webview is shared by every tab in the window.
+fn sync_panel_tabs(app: &AppHandle) {
+    let snapshot = tabs::snapshot(app);
+    for window in &snapshot.windows {
+        let Some(active) = window.active_id else {
+            continue;
+        };
+        let panels: Vec<&tabs::SidePanelInfo> = window
+            .side_panels
+            .iter()
+            .filter(|panel| !panel.collapsed && !panel.extension_id.is_empty())
+            .collect();
+        if panels.is_empty() {
+            continue;
+        }
+        let Some(tab) = snapshot.tabs.iter().find(|tab| tab.id == active) else {
+            continue;
+        };
+        let url = extension_page_url(app, active, &tab.url);
+        let host = Url::parse(&url)
+            .ok()
+            .and_then(|parsed| parsed.host_str().map(str::to_string))
+            .unwrap_or_default();
+        for panel in panels {
+            let label = tabs::host_panel_label(&window.label, &panel.extension_id);
+            let routes = follow_routes(&panel.extension_id);
+            let (notify, reload) = {
+                let mut seen = panel_seen().lock().expect("panel seen");
+                let Some(entry) = seen.get_mut(&label) else {
+                    seen.insert(
+                        label,
+                        PanelSeen {
+                            tab: active,
+                            host: host.clone(),
+                            current: true,
+                        },
+                    );
+                    continue;
+                };
+                let moved = entry.tab != active || entry.host != host;
+                let site_changed = entry.host != host;
+                if moved {
+                    entry.tab = active;
+                    if site_changed {
+                        entry.host = host.clone();
+                        entry.current = routes.is_none();
+                    }
+                }
+                (moved, !entry.current && routes.is_some())
+            };
+            if notify {
+                post_label(
+                    app,
+                    &label,
+                    &json!({
+                        "type": "ce-tab-activated",
+                        "tabId": active,
+                        "url": url,
+                        "title": tab.title,
+                    }),
+                );
+            }
+            if reload && let Some(routes) = routes {
+                follow_panel_route(app, &label, routes);
+            }
+        }
+    }
+}
+
+/// Reloads a panel that is on one of `routes`. Another route is left alone and catches up the
+/// next time the tabs change while it is on a follow route.
+fn follow_panel_route(app: &AppHandle, label: &str, routes: &[&str]) {
+    let Some(view) = app.get_webview(label) else {
+        return;
+    };
+    let Ok(current) = view.url() else {
+        return;
+    };
+    let route = current.fragment().unwrap_or("");
+    if !routes.iter().any(|prefix| route.starts_with(prefix)) {
+        return;
+    }
+    if let Some(entry) = panel_seen().lock().expect("panel seen").get_mut(label) {
+        entry.current = true;
+    }
+    eprintln!("panel: {label} reloads for the active tab's site");
+    if let Err(error) = view.reload() {
+        eprintln!("panel: reload {label} failed: {error}");
+    }
 }
 
 pub fn note_downloads(app: &AppHandle) {
@@ -3177,6 +3299,16 @@ fn remember_store_panel_side(app: &AppHandle, id: &str, side: &str) {
     });
 }
 
+/// A store popup page shown as a side panel. Bitwarden reads `uilocation`: without it the page
+/// believes it is a toolbar popup and pins `body` to its popup width, which cuts off a wide panel.
+fn store_panel_document(mut url: Url) -> Url {
+    if url.scheme() != "chrome-extension" || url.query_pairs().any(|(key, _)| key == "uilocation") {
+        return url;
+    }
+    url.query_pairs_mut().append_pair("uilocation", "sidepanel");
+    url
+}
+
 fn open_store_panel(
     app: &AppHandle,
     window: &str,
@@ -3185,6 +3317,7 @@ fn open_store_panel(
     edge: tabs::PanelEdge,
     width_override: Option<f64>,
 ) -> Result<(), String> {
+    let url = store_panel_document(url);
     let label = tabs::host_panel_label(window, id);
     eprintln!("panel: open store extension {id} in {window} at {url}");
     ensure_child(app, window, &label, url.clone()).map_err(|error| {
@@ -3303,7 +3436,7 @@ fn reload_store_panel(app: &AppHandle, label: &str, id: &str) {
     let wanted = panel_target_url(label).or_else(|| {
         crate::extensions::store_panel_url(app, id)
             .ok()
-            .map(|url| url.to_string())
+            .map(|url| store_panel_document(url).to_string())
     });
     let Some(url) = wanted.and_then(|wanted| Url::parse(&wanted).ok()) else {
         return;
@@ -4179,6 +4312,10 @@ pub const EXTENSION_TAB_JS: &str = r##"(function () {
     if (typeof data === "string") {
       try { data = JSON.parse(data); } catch (error) { return; }
     }
+    if (data && data.type === "ce-tab-activated") {
+      tabActivated();
+      return;
+    }
     if (!data || (data.type !== "ce-active-tab" && data.type !== "ce-tabs")) return;
     var wait = pending[data.token];
     if (!wait) return;
@@ -4330,6 +4467,47 @@ pub const EXTENSION_TAB_JS: &str = r##"(function () {
     });
   }
   var installedQuery = null;
+  // A side panel outlives tab switches, but Chromium never tells it about this browser's tabs.
+  // Listeners are kept here too, so the host can say when the active page changed.
+  var tabListeners = { activated: [], updated: [] };
+  function wrapTabEvent(event, list) {
+    if (!event || event.__ceExtensionTabs || typeof event.addListener !== "function") return;
+    var add = event.addListener.bind(event);
+    var remove = typeof event.removeListener === "function" ? event.removeListener.bind(event) : null;
+    var has = typeof event.hasListener === "function" ? event.hasListener.bind(event) : null;
+    try {
+      event.addListener = function (listener) {
+        if (typeof listener === "function" && list.indexOf(listener) === -1) list.push(listener);
+        return add.apply(null, arguments);
+      };
+      event.removeListener = function (listener) {
+        var at = list.indexOf(listener);
+        if (at !== -1) list.splice(at, 1);
+        return remove ? remove.apply(null, arguments) : undefined;
+      };
+      event.hasListener = function (listener) {
+        return list.indexOf(listener) !== -1 || (has ? has(listener) : false);
+      };
+      event.__ceExtensionTabs = true;
+    } catch (error) {}
+  }
+  function tabActivated() {
+    if (!tabListeners.activated.length && !tabListeners.updated.length) return;
+    model().then(function (built) {
+      if (!built) return;
+      var tab = null;
+      for (var i = 0; i < built.tabs.length; i++) {
+        if (built.tabs[i].active && built.tabs[i].windowId === built.snap.currentWindowId) tab = built.tabs[i];
+      }
+      if (!tab) return;
+      tabListeners.activated.slice().forEach(function (listener) {
+        try { listener({ tabId: tab.id, windowId: tab.windowId }); } catch (error) {}
+      });
+      tabListeners.updated.slice().forEach(function (listener) {
+        try { listener(tab.id, { status: "complete", url: tab.url }, tab); } catch (error) {}
+      });
+    }, function () {});
+  }
   function wantsPage(info) {
     if (!info || info.active !== true) return false;
     if (info.currentWindow === true || info.lastFocusedWindow === true) return true;
@@ -4408,6 +4586,8 @@ pub const EXTENSION_TAB_JS: &str = r##"(function () {
     }
     wrapped.__ceExtensionTabs = true;
     try { chrome.tabs.query = wrapped; } catch (error) { return false; }
+    wrapTabEvent(chrome.tabs.onActivated, tabListeners.activated);
+    wrapTabEvent(chrome.tabs.onUpdated, tabListeners.updated);
     if (typeof chrome.tabs.getCurrent === "function") {
       chrome.tabs.getCurrent = function (callback) {
         var promise = ask().then(function (page) { return pageTab(query, page); });
@@ -5076,6 +5256,10 @@ mod tests {
             "chrome-extension://abc/popup.html?uilocation=panel",
             "chrome-extension://abc/popup.html"
         ));
+        assert!(super::panel_document_ready(
+            "chrome-extension://abc/popup.html?uilocation=sidepanel#/tabs/vault",
+            "chrome-extension://abc/popup.html?uilocation=sidepanel"
+        ));
         assert!(!super::panel_document_ready(
             "chrome-extension://other/popup.html",
             "chrome-extension://abc/popup.html"
@@ -5084,6 +5268,28 @@ mod tests {
             "https://notes.ce-ext.localhost/panel.html",
             "https://notes.ce-ext.localhost/panel.html"
         ));
+    }
+
+    #[test]
+    fn a_store_panel_document_says_it_is_a_side_panel() {
+        let document =
+            |raw: &str| super::store_panel_document(super::Url::parse(raw).unwrap()).to_string();
+        assert_eq!(
+            document("chrome-extension://bw/popup/index.html"),
+            "chrome-extension://bw/popup/index.html?uilocation=sidepanel"
+        );
+        assert_eq!(
+            document("chrome-extension://bw/popup/index.html#/tabs/vault"),
+            "chrome-extension://bw/popup/index.html?uilocation=sidepanel#/tabs/vault"
+        );
+        assert_eq!(
+            document("chrome-extension://bw/popup/index.html?uilocation=popout"),
+            "chrome-extension://bw/popup/index.html?uilocation=popout"
+        );
+        assert_eq!(
+            document("https://notes.ce-ext.localhost/panel.html"),
+            "https://notes.ce-ext.localhost/panel.html"
+        );
     }
 
     #[test]

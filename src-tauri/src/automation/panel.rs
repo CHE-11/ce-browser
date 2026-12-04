@@ -865,6 +865,7 @@ fn entry_from_record(app: &AppHandle, record: &tabs::DockRecord) -> Option<tabs:
             collapsed: record.collapsed,
             min: panel_min(kind),
             resizable: true,
+            pinned: record.pinned,
         });
     }
     let extension = tabs::extension_id_of(id)?;

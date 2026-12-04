@@ -2857,6 +2857,21 @@ async fn close_side_panel(app: AppHandle, window: Window, id: String) -> Result<
 }
 
 #[tauri::command]
+async fn pin_side_panel(
+    app: AppHandle,
+    window: Window,
+    id: String,
+    pinned: bool,
+) -> Result<(), String> {
+    let window = browser_window(&window);
+    if !tabs::dock_contains(&app, &window, &id) {
+        return Err("That panel is not open on this tab.".into());
+    }
+    tabs::set_dock_pinned(&app, &window, &id, pinned);
+    Ok(())
+}
+
+#[tauri::command]
 async fn set_side_panel_edge(
     app: AppHandle,
     window: Window,
@@ -3706,6 +3721,7 @@ pub fn run() {
             set_agent_panel_width,
             collapse_side_panel,
             close_side_panel,
+            pin_side_panel,
             set_side_panel_edge,
             resize_side_panel,
             reorder_side_panel,

@@ -1,9 +1,18 @@
 import { useRef, type KeyboardEvent, type PointerEvent } from "react";
-import { ChevronsLeft, ChevronsRight, GripVertical, X } from "lucide-react";
+import { ChevronsLeft, ChevronsRight, GripVertical, Pin, X } from "lucide-react";
 import type { SidePanelInfo } from "@type/browser";
+import { PanelPin } from "@/components/PanelPin";
 import { PanelSide } from "@/components/PanelSide";
 import { PANEL_RAIL } from "@/features/DevTools/page-column";
-import { closeSidePanel, collapseSidePanel, nudgeSidePanel, reorderSidePanel, resizeSidePanel, setSidePanelEdge } from "@/lib/browser-client";
+import {
+  closeSidePanel,
+  collapseSidePanel,
+  nudgeSidePanel,
+  pinSidePanel,
+  reorderSidePanel,
+  resizeSidePanel,
+  setSidePanelEdge,
+} from "@/lib/browser-client";
 import { cn } from "@/lib/cn";
 
 function domId(id: string) {
@@ -107,6 +116,15 @@ function PanelColumn({ panel }: { panel: SidePanelInfo }) {
                 <ChevronsRight id={`panel-dock-${id}-expand-icon`} className="size-3.5" aria-hidden />
               )}
             </button>
+            {panel.pinned ? (
+              <span
+                id={`panel-dock-${id}-pinned`}
+                className="flex size-6 items-center justify-center text-zinc-300"
+                title="Open on all tabs"
+              >
+                <Pin id={`panel-dock-${id}-pinned-icon`} className="size-3 fill-current" aria-hidden />
+              </span>
+            ) : null}
             <button
               id={`panel-dock-${id}-close`}
               type="button"
@@ -134,6 +152,11 @@ function PanelColumn({ panel }: { panel: SidePanelInfo }) {
           <span id={`panel-dock-${id}-title`} className="min-w-0 flex-1 truncate text-sm font-medium">
             {panel.title}
           </span>
+          <PanelPin
+            id={`panel-dock-${id}-pin`}
+            pinned={panel.pinned}
+            onChange={(pinned) => run(() => pinSidePanel(panel.id, pinned))}
+          />
           {panel.extensionId ? (
             <div id={`panel-dock-${id}-side-wrap`} className="shrink-0">
               <PanelSide

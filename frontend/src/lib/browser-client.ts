@@ -2425,6 +2425,11 @@ export function closeSidePanel(id: string) {
   return invoke<void>("close_side_panel", { id });
 }
 
+/** Keeps a docked panel open on every tab in the window, or only on the current tab. */
+export function pinSidePanel(id: string, pinned: boolean) {
+  return invoke<void>("pin_side_panel", { id, pinned });
+}
+
 /** Moves an open extension panel to the left or right edge and remembers that side. */
 export function setSidePanelEdge(id: string, side: HostPanelSide) {
   return invoke<void>("set_side_panel_edge", { id, side });

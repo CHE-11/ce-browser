@@ -253,6 +253,8 @@ pub struct SidePanelInfo {
     pub collapsed: bool,
     pub extension_id: String,
     pub resizable: bool,
+    /// Open on every tab in the window, including tabs opened later.
+    pub pinned: bool,
 }
 
 /// Panel list written to `session.json`. Older files omit it and start with an empty dock.
@@ -264,6 +266,7 @@ pub struct DockRecord {
     pub edge: String,
     pub width: f64,
     pub collapsed: bool,
+    pub pinned: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -521,6 +524,8 @@ pub struct DockEntry {
     pub collapsed: bool,
     pub min: f64,
     pub resizable: bool,
+    /// Every tab in the window holds a copy of this entry. Changes apply to all copies.
+    pub pinned: bool,
 }
 
 /// Which side of the page area a host panel occupies. Built-in panels stay on the right.
@@ -924,6 +929,81 @@ impl TabsState {
         let id = self.active_of(window)?;
         let index = self.index_of(id)?;
         Some(&mut self.tabs[index].panels)
+    }
+
+    /// Copies the active tab's pinned panels onto every other tab in `window`. A tab that
+    /// already has one keeps its place in that tab's dock.
+    fn spread_pinned(&mut self, window: &str) {
+        let Some(active) = self.active_of(window) else {
+            return;
+        };
+        let pinned: Vec<DockEntry> = self
+            .active_panels(window)
+            .iter()
+            .filter(|entry| entry.pinned)
+            .cloned()
+            .collect();
+        if pinned.is_empty() {
+            return;
+        }
+        for tab in self
+            .tabs
+            .iter_mut()
+            .filter(|tab| tab.info.window == window && tab.info.id != active)
+        {
+            for entry in &pinned {
+                match tab.panels.iter_mut().find(|panel| panel.id == entry.id) {
+                    Some(panel) => *panel = entry.clone(),
+                    None => tab.panels.push(entry.clone()),
+                }
+            }
+        }
+    }
+
+    /// Pinned panels a new tab in `window` opens with.
+    fn pinned_panels(&self, window: &str) -> Vec<DockEntry> {
+        let mut pinned: Vec<DockEntry> = self.active_panels(window).to_vec();
+        if !pinned.iter().any(|entry| entry.pinned) {
+            pinned = self
+                .tabs
+                .iter()
+                .find(|tab| tab.info.window == window && tab.panels.iter().any(|entry| entry.pinned))
+                .map(|tab| tab.panels.clone())
+                .unwrap_or_default();
+        }
+        pinned.retain(|entry| entry.pinned);
+        pinned
+    }
+
+    fn set_pinned(&mut self, window: &str, id: &str, pinned: bool) -> bool {
+        let Some(panels) = self.active_panels_mut(window) else {
+            return false;
+        };
+        let Some(entry) = panels.iter_mut().find(|entry| entry.id == id) else {
+            return false;
+        };
+        if entry.pinned == pinned {
+            return false;
+        }
+        entry.pinned = pinned;
+        if pinned {
+            self.spread_pinned(window);
+        } else {
+            self.remove_from_other_tabs(window, id);
+        }
+        true
+    }
+
+    /// Drops `id` from every tab in `window` except the active one.
+    fn remove_from_other_tabs(&mut self, window: &str, id: &str) {
+        let active = self.active_of(window);
+        for tab in self
+            .tabs
+            .iter_mut()
+            .filter(|tab| tab.info.window == window && Some(tab.info.id) != active)
+        {
+            tab.panels.retain(|entry| entry.id != id);
+        }
     }
 
     fn snapshot(&self) -> TabsSnapshot {
@@ -1535,6 +1615,11 @@ pub fn open(app: &AppHandle, tab: OpenTab) -> Result<u32, String> {
                 _ => None,
             }
         };
+        let pinned_panels = if tab.shelf {
+            Vec::new()
+        } else {
+            state.pinned_panels(&window)
+        };
         let title = tab
             .title
             .clone()
@@ -1590,7 +1675,7 @@ pub fn open(app: &AppHandle, tab: OpenTab) -> Result<u32, String> {
                 content_mark: None,
                 accent_locked: false,
                 shelf: tab.shelf,
-                panels: Vec::new(),
+                panels: pinned_panels,
             },
         );
         state.normalize_groups();
@@ -8460,6 +8545,7 @@ fn published_panels(fullscreen: bool, panels: &[DockEntry]) -> Vec<SidePanelInfo
             collapsed: entry.collapsed,
             extension_id: extension_id_of(&entry.id).unwrap_or("").to_string(),
             resizable: entry.resizable,
+            pinned: entry.pinned,
         })
         .collect()
 }
@@ -8583,6 +8669,7 @@ fn dock_record(entry: &DockEntry) -> DockRecord {
         },
         width: entry.width,
         collapsed: entry.collapsed,
+        pinned: entry.pinned,
     }
 }
 
@@ -8660,6 +8747,10 @@ pub fn open_dock_panel(
     let min = if min.is_finite() { min.max(1.0) } else { 1.0 };
     let span = content_span(app, window);
     with_state(app, |state| {
+        let pinned_elsewhere = state.tabs.iter().any(|tab| {
+            tab.info.window == window
+                && tab.panels.iter().any(|entry| entry.id == id && entry.pinned)
+        });
         let panels = state.active_panels_mut(window)?;
         if let Some(index) = panels.iter().position(|entry| entry.id == id) {
             let mut entry = panels.remove(index);
@@ -8687,24 +8778,31 @@ pub fn open_dock_panel(
                 collapsed: false,
                 min,
                 resizable,
+                pinned: pinned_elsewhere,
             });
         }
         if let Some(span) = span {
             squeeze_panels(panels, id, span);
         }
+        state.spread_pinned(window);
         Some(())
     });
     layout(app, window);
     emit_tabs(app);
 }
 
-/// Removes one panel from the active tab. The same panel on another tab stays open.
+/// Removes one panel from the active tab. The same panel on another tab stays open unless it is pinned.
 pub fn close_dock_panel(app: &AppHandle, window: &str, id: &str) {
     let removed = with_state(app, |state| {
         let panels = state.active_panels_mut(window)?;
+        let pinned = panels.iter().any(|entry| entry.id == id && entry.pinned);
         let before = panels.len();
         panels.retain(|entry| entry.id != id);
-        (panels.len() != before).then_some(())
+        let removed = panels.len() != before;
+        if pinned {
+            state.remove_from_other_tabs(window, id);
+        }
+        removed.then_some(())
     });
     if removed.is_some() {
         layout(app, window);
@@ -8810,12 +8908,23 @@ pub fn set_dock_collapsed(app: &AppHandle, window: &str, id: &str, collapsed: bo
         if !collapsed && let Some(span) = span {
             squeeze_panels(panels, id, span);
         }
+        state.spread_pinned(window);
         Some(())
     });
     if changed.is_some() {
         layout(app, window);
         emit_tabs(app);
     }
+}
+
+/// Pins `id` so every tab in `window` shows it, or unpins it so only the active tab keeps it.
+pub fn set_dock_pinned(app: &AppHandle, window: &str, id: &str, pinned: bool) -> bool {
+    let changed = with_state(app, |state| state.set_pinned(window, id, pinned));
+    if changed {
+        layout(app, window);
+        emit_tabs(app);
+    }
+    changed
 }
 
 /// Moves one panel along its edge. `index` counts from the page outward among the panels that stay.
@@ -9083,6 +9192,10 @@ pub fn resize_dock_panel(app: &AppHandle, window: &str, id: &str, width: f64) ->
         let next = width.max(entry.min);
         let changed = (entry.width - next).abs() >= 0.5;
         entry.width = next;
+        let pinned = entry.pinned;
+        if changed && pinned {
+            state.spread_pinned(window);
+        }
         Some((changed, next))
     })?;
     if applied.0 {
@@ -11378,6 +11491,7 @@ mod tests {
             collapsed: false,
             min: 480.0,
             resizable: true,
+            pinned: false,
         });
         state.tabs[1].panels.push(DockEntry {
             id: AGENT_PANEL_ID.into(),
@@ -11387,6 +11501,7 @@ mod tests {
             collapsed: true,
             min: 280.0,
             resizable: true,
+            pinned: false,
         });
         state.windows[0].active = Some(1);
         let showing = state.snapshot();
@@ -11401,6 +11516,57 @@ mod tests {
         assert!(showing.windows[0].side_panels[0].collapsed);
         assert!(!showing.windows[0].scripting_panel);
         assert_eq!(state.tabs[0].panels[0].id, SCRIPTING_PANEL_ID);
+    }
+
+    #[test]
+    fn a_pinned_panel_opens_on_every_tab_in_its_window() {
+        let mut state = state(
+            vec![
+                tab(1, None, DEFAULT_WORKSPACE),
+                tab(2, None, DEFAULT_WORKSPACE),
+                tab(3, None, DEFAULT_WORKSPACE),
+            ],
+            &[],
+        );
+        let bitwarden = extension_panel_id("bw");
+        state.tabs[0].panels.push(DockEntry {
+            id: bitwarden.clone(),
+            title: "Bitwarden".into(),
+            edge: PanelEdge::Left,
+            width: 420.0,
+            collapsed: false,
+            min: 240.0,
+            resizable: true,
+            pinned: false,
+        });
+        state.windows[0].active = Some(1);
+
+        assert!(state.set_pinned(WINDOW, &bitwarden, true));
+        for tab in &state.tabs {
+            assert_eq!(tab.panels.len(), 1);
+            assert!(tab.panels[0].pinned);
+            assert_eq!(tab.panels[0].edge, PanelEdge::Left);
+        }
+        assert_eq!(state.pinned_panels(WINDOW)[0].id, bitwarden);
+
+        state.tabs[0].panels[0].width = 500.0;
+        state.spread_pinned(WINDOW);
+        assert_eq!(state.tabs[2].panels[0].width, 500.0);
+
+        assert!(state.set_pinned(WINDOW, &bitwarden, false));
+        assert_eq!(state.tabs[0].panels.len(), 1);
+        assert!(!state.tabs[0].panels[0].pinned);
+        assert!(state.tabs[1].panels.is_empty());
+        assert!(state.tabs[2].panels.is_empty());
+        assert!(state.pinned_panels(WINDOW).is_empty());
+    }
+
+    #[test]
+    fn an_older_session_panel_is_not_pinned() {
+        let record: DockRecord =
+            serde_json::from_str(r#"{"id":"ext:bw","title":"Bitwarden","edge":"right","width":380,"collapsed":false}"#)
+                .unwrap();
+        assert!(!record.pinned);
     }
 
     #[test]
