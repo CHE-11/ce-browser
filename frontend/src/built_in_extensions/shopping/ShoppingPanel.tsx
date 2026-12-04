@@ -20,6 +20,8 @@ import { errorText } from "../use-page-tool";
 import { SavedSection } from "./SavedSection";
 import { TrackedSection } from "./TrackedSection";
 import { useCoupons } from "./use-coupons";
+import { resetDealProgress } from "./use-deal-progress";
+import { useDupes } from "./use-dupes";
 import { useWallet } from "./use-wallet";
 
 /** Keeps Compare Prices results when switching tabs and coming back to the same page. */
@@ -53,6 +55,7 @@ export function ShoppingPanel() {
   const [busy, setBusy] = useState(() => (url ? dealsBusyByUrl.has(url) : false));
   const [deals, setDeals] = useState<ShoppingDeals | null>(() => (url ? dealsByUrl.get(url) ?? null : null));
   const coupons = useCoupons(tab?.id, url);
+  const dupes = useDupes(tab?.id, url);
   const domain = siteDomain(url);
   const wallet = useWallet(domain);
   const [formRequest, setFormRequest] = useState(0);
@@ -107,6 +110,7 @@ export function ShoppingPanel() {
     }
     const forUrl = tab.url;
     dealsBusyByUrl.add(forUrl);
+    resetDealProgress(forUrl);
     setBusy(true);
     setError("");
     void findDeals(tab.id, force)
@@ -178,7 +182,9 @@ export function ShoppingPanel() {
               deals={deals}
               busy={busy}
               onSearch={search}
+              progressUrl={url}
               coupons={coupons}
+              dupes={dupes}
               savedCodes={savedCodes}
               onSaveCode={saveFoundCode}
               onTrack={(offerUrl) => {
@@ -231,9 +237,9 @@ export function ShoppingPanel() {
             Open a site to see products tracked there.
           </p>
         )}
-        {listError || error || coupons.error || wallet.error ? (
+        {listError || error || coupons.error || dupes.error || wallet.error ? (
           <p id="shopping-error" className="text-xs text-amber-300">
-            {error || coupons.error || wallet.error || listError}
+            {error || coupons.error || dupes.error || wallet.error || listError}
           </p>
         ) : null}
       </div>

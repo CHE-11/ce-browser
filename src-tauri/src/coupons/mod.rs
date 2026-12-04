@@ -10,7 +10,9 @@ use tauri::AppHandle;
 use crate::shopping::{self, Coupon, CouponFeedback, SearchResult, ShoppingFile};
 
 pub use apply::{CouponField, cancel, detect_field, try_codes};
+pub(crate) use browse::Reader;
 pub use search::find_coupons;
+pub(crate) use search::search_everywhere;
 
 const CACHE_MS: u64 = 60 * 60 * 1000;
 const MAX_STORES: usize = 100;
@@ -416,6 +418,7 @@ mod tests {
                 }],
                 ..StoreCoupons::default()
             }],
+            ..ShoppingFile::default()
         };
         let feedback = store_feedback(&file, "mugshop.test");
         assert_eq!(feedback.len(), 2);

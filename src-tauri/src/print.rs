@@ -630,6 +630,7 @@ pub fn print_tab_to_pdf(
     options: PdfOptions,
     path: &Path,
 ) -> Result<(), String> {
+    crate::engine::reject_hosted(app, id, "Print")?;
     let webview =
         tabs::page_view(app, id).ok_or("That tab is closed or its page is not loaded.")?;
     prepare_target(path)?;

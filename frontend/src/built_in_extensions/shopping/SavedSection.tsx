@@ -96,11 +96,11 @@ export function SavedSection({
         </h1>
         <Button id={`${id}-add-coupon`} size="xs" variant="ghost" onClick={() => setForm({ mode: "coupon" })}>
           <TicketPercent id={`${id}-add-coupon-icon`} className="size-3.5" aria-hidden />
-          Coupon
+          Coupons
         </Button>
         <Button id={`${id}-add-gift-card`} size="xs" variant="ghost" onClick={() => setForm({ mode: "giftCard" })}>
           <Gift id={`${id}-add-gift-card-icon`} className="size-3.5" aria-hidden />
-          Gift card
+          Gift Cards
         </Button>
       </div>
 

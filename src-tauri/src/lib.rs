@@ -14,6 +14,8 @@ mod coupons;
 mod debug;
 mod devtools;
 mod downloads;
+mod dupes;
+mod engine;
 mod extension_actions;
 mod extension_popouts;
 mod extension_store;
@@ -585,8 +587,10 @@ async fn find_in_tabs(
 }
 
 #[tauri::command]
-async fn open_devtools(app: AppHandle, id: u32) {
+async fn open_devtools(app: AppHandle, id: u32) -> Result<(), String> {
+    engine::reject_hosted(&app, id, "DevTools")?;
     tabs::open_devtools(&app, id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1970,6 +1974,15 @@ async fn find_deals_for_product(
 }
 
 #[tauri::command]
+async fn find_dupes(
+    app: AppHandle,
+    id: u32,
+    force: Option<bool>,
+) -> Result<dupes::ShoppingDupes, String> {
+    blocking(move || dupes::find_dupes(&app, id, force.unwrap_or(false))).await
+}
+
+#[tauri::command]
 fn set_coupon_feedback(
     app: AppHandle,
     key: String,
@@ -3146,6 +3159,7 @@ fn build_window(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    engine::bootstrap();
     debug::stderr::capture();
     system::read_args();
     profiles::read_args();
@@ -3577,6 +3591,7 @@ pub fn run() {
             save_pin_file,
             find_deals,
             find_deals_for_product,
+            find_dupes,
             set_coupon_feedback,
             find_coupons,
             try_coupons,

@@ -73,7 +73,15 @@ export function ProductDetail({
           {item.note}
         </p>
       ) : null}
-      <DealList id="shopping-detail-deals" deals={deals} busy={busy} onSearch={onSearch} onFeedback={onFeedback} onTrack={onTrackOffer} />
+      <DealList
+        id="shopping-detail-deals"
+        deals={deals}
+        busy={busy}
+        onSearch={onSearch}
+        onFeedback={onFeedback}
+        onTrack={onTrackOffer}
+        progressUrl={item.url}
+      />
     </aside>
   );
 }

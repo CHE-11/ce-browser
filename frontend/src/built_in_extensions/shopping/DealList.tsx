@@ -6,8 +6,25 @@ import { createTab, setCouponFeedback } from "@/lib/browser-client";
 import type { CouponSearch, ShoppingDeals } from "@type/browser";
 import { CouponList } from "./CouponList";
 import { CouponSearchStatus } from "./CouponSearchStatus";
-import { formatPrice, hostOf } from "./format";
+import { DealSearchStatus } from "./DealSearchStatus";
+import { DupeList } from "./DupeList";
+import { absoluteImage, formatPrice, hostOf } from "./format";
 import type { CouponsState } from "./use-coupons";
+import { useDealProgress } from "./use-deal-progress";
+import type { DupesState } from "./use-dupes";
+
+type Focus = "coupons" | "prices" | "dupes";
+
+/** The cheapest confirmed offer under this page's price, and how much it saves. */
+function bestDeal(deals: ShoppingDeals) {
+  const current = deals.product?.price;
+  const best = deals.offers.find((offer) => offer.lower && offer.price !== null);
+  if (!best || best.price === null || !current) {
+    return null;
+  }
+  const saving = current - best.price;
+  return { offer: best, saving, percent: Math.round((saving / current) * 100) };
+}
 
 /** Coupons from a product deal search, shown in the same list as a store-wide search. */
 function dealCoupons(deals: ShoppingDeals | null): CouponSearch | null {
@@ -27,12 +44,31 @@ function dealCoupons(deals: ShoppingDeals | null): CouponSearch | null {
   };
 }
 
-function offerImage(image: string, page: string) {
-  try {
-    return new URL(image, page).href;
-  } catch {
-    return image;
+function BestDeal({ id, deals }: { id: string; deals: ShoppingDeals }) {
+  const best = bestDeal(deals);
+  if (!best) {
+    return null;
   }
+  const currency = best.offer.currency || deals.product?.currency || "";
+  return (
+    <button
+      id={id}
+      type="button"
+      className="flex items-center gap-2 rounded-md border border-emerald-800 bg-emerald-950/40 px-2 py-1.5 text-left hover:border-emerald-600"
+      onClick={() => void createTab(best.offer.url)}
+    >
+      <span id={`${id}-text`} className="min-w-0 flex-1">
+        <span id={`${id}-title`} className="block text-xs font-semibold text-emerald-300">
+          Save {formatPrice(best.saving, currency)} ({best.percent}%)
+        </span>
+        <span id={`${id}-store`} className="block truncate text-xs text-zinc-300">
+          {formatPrice(best.offer.price, currency)} at {best.offer.store || hostOf(best.offer.url)}
+          {best.offer.variantMismatch ? " · check the variant" : ""}
+        </span>
+      </span>
+      <ExternalLink id={`${id}-icon`} aria-hidden className="size-3.5 shrink-0 text-emerald-400" />
+    </button>
+  );
 }
 
 export function DealList({
@@ -46,6 +82,8 @@ export function DealList({
   pricesOnly = false,
   savedCodes,
   onSaveCode,
+  progressUrl = "",
+  dupes,
 }: {
   id: string;
   deals: ShoppingDeals | null;
@@ -62,13 +100,22 @@ export function DealList({
   savedCodes?: string[];
   /** Saves a found code for this site. Without it, codes have no Save button. */
   onSaveCode?: (code: string) => void;
+  /** Page whose Compare Prices and Find Dupes steps are shown while searching. */
+  progressUrl?: string;
+  /** Find Dupes for an open tab. Without it, there is no Find Dupes button. */
+  dupes?: DupesState;
 }) {
-  const [focus, setFocus] = useState<"coupons" | "prices" | null>(() => {
+  const dealProgress = useDealProgress(progressUrl);
+  const dupeProgress = useDealProgress(progressUrl, "dupes");
+  const [focus, setFocus] = useState<Focus | null>(() => {
     if (pricesOnly) {
       return "prices";
     }
     if (coupons?.search || coupons?.busy) {
       return "coupons";
+    }
+    if (dupes?.busy || (dupes?.dupes && !deals)) {
+      return "dupes";
     }
     if (deals) {
       return "prices";
@@ -91,23 +138,31 @@ export function DealList({
       setHidden(false);
       return;
     }
+    if (dupes?.busy || (dupes?.dupes && !deals)) {
+      setFocus("dupes");
+      setHidden(false);
+      return;
+    }
     if (deals) {
       setFocus("prices");
       setHidden(false);
     }
-  }, [coupons?.busy, coupons?.search, coupons?.store, deals, pricesOnly]);
+  }, [coupons?.busy, coupons?.search, coupons?.store, deals, dupes?.busy, dupes?.dupes, pricesOnly]);
 
   const couponSearch = coupons ? coupons.search : dealCoupons(deals);
   const couponBusy = coupons ? coupons.busy : busy;
-  const checkedAt = focus === "coupons" ? couponSearch?.checkedAt : deals?.checkedAt;
+  const dupeResult = dupes?.dupes ?? null;
+  const dupesBusy = Boolean(dupes?.busy);
+  const checkedAt = focus === "coupons" ? couponSearch?.checkedAt : focus === "dupes" ? dupeResult?.checkedAt : deals?.checkedAt;
   const minutes = checkedAt ? Math.max(0, Math.round((Date.now() - checkedAt) / 60000)) : null;
   const showingCoupons = Boolean(focus === "coupons" && couponSearch && !hidden);
   const showingPrices = Boolean(focus === "prices" && deals && !hidden);
-  const showing = showingCoupons || showingPrices;
-  const searching = (focus === "coupons" && couponBusy) || (focus === "prices" && busy);
+  const showingDupes = Boolean(focus === "dupes" && dupeResult && !hidden);
+  const showing = showingCoupons || showingPrices || showingDupes;
+  const searching = (focus === "coupons" && couponBusy) || (focus === "prices" && busy) || (focus === "dupes" && dupesBusy);
 
-  const choose = (next: "coupons" | "prices") => {
-    const current = next === "coupons" ? couponSearch : deals;
+  const choose = (next: Focus) => {
+    const current = next === "coupons" ? couponSearch : next === "dupes" ? dupeResult : deals;
     const refresh = focus === next && Boolean(current) && !hidden;
     setFocus(next);
     setHidden(false);
@@ -116,6 +171,8 @@ export function DealList({
     }
     if (next === "coupons" && coupons) {
       coupons.find(Boolean(current));
+    } else if (next === "dupes" && dupes) {
+      dupes.find(Boolean(current));
     } else {
       onSearch(Boolean(current));
     }
@@ -146,6 +203,17 @@ export function DealList({
           <Button id={`${id}-prices-find`} className="flex-1" variant={focus === "prices" ? "primary" : "secondary"} disabled={busy} onClick={() => choose("prices")}>
             {busy && focus === "prices" ? "Searching…" : pricesOnly && deals ? "Search again" : "Compare Prices"}
           </Button>
+          {dupes && !pricesOnly ? (
+            <Button
+              id={`${id}-dupes-find`}
+              className="flex-1"
+              variant={focus === "dupes" ? "primary" : "secondary"}
+              disabled={dupesBusy}
+              onClick={() => choose("dupes")}
+            >
+              {dupesBusy && focus === "dupes" ? "Searching…" : showingDupes ? "Search again" : "Find Dupes"}
+            </Button>
+          ) : null}
         </div>
         {showing || minutes !== null ? (
           <div id={`${id}-action-meta`} className="flex items-center justify-between gap-2">
@@ -167,6 +235,13 @@ export function DealList({
       {focus === "coupons" && coupons && (coupons.busy || !hidden) ? (
         <CouponSearchStatus id={`${id}-coupon-search`} live={coupons.busy} progress={coupons.searchProgress} log={coupons.searchLog} />
       ) : null}
+      {focus === "prices" && progressUrl && (busy || !hidden) ? (
+        <DealSearchStatus id={`${id}-price-search`} live={busy} progress={dealProgress.progress} log={dealProgress.log} />
+      ) : null}
+      {focus === "dupes" && progressUrl && (dupesBusy || !hidden) ? (
+        <DealSearchStatus id={`${id}-dupe-search`} live={dupesBusy} progress={dupeProgress.progress} log={dupeProgress.log} />
+      ) : null}
+      {showingDupes && dupeResult ? <DupeList id={`${id}-dupes`} result={dupeResult} onTrack={onTrack} /> : null}
       {showingCoupons && couponSearch ? (
         coupons ? (
           <CouponList
@@ -207,6 +282,7 @@ export function DealList({
           {deals.summary}
         </p>
       ) : null}
+      {showingPrices && deals ? <BestDeal id={`${id}-best`} deals={deals} /> : null}
       {showingPrices && deals ? (
         <>
           <section id={`${id}-offers`} className="flex flex-col gap-1">
@@ -216,6 +292,11 @@ export function DealList({
             {deals.searchNote ? (
               <p id={`${id}-search-note`} className="text-xs text-zinc-500">
                 {deals.searchNote}
+              </p>
+            ) : null}
+            {deals.offers.length > 0 && deals.product?.price && !deals.offers.some((offer) => offer.lower) ? (
+              <p id={`${id}-offers-none-lower`} className="text-xs text-zinc-400">
+                None of these are lower than {formatPrice(deals.product.price, deals.product.currency)} here.
               </p>
             ) : null}
             {deals.offers.length === 0 ? (
@@ -230,7 +311,7 @@ export function DealList({
                       {!offer.variantMismatch && offer.imageUrl ? (
                         <img
                           id={`${id}-offer-image-${index}`}
-                          src={offerImage(offer.imageUrl, offer.url)}
+                          src={absoluteImage(offer.imageUrl, offer.url)}
                           alt=""
                           className="size-12 shrink-0 rounded bg-zinc-800 object-contain"
                         />

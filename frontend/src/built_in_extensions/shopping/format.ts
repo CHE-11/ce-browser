@@ -11,6 +11,15 @@ export function formatPrice(price: number | null | undefined, currency: string) 
   }
 }
 
+/** An image address from a store page, made absolute against that page. */
+export function absoluteImage(image: string, page: string) {
+  try {
+    return new URL(image, page).href;
+  } catch {
+    return image;
+  }
+}
+
 export function hostOf(url: string) {
   try {
     return new URL(url).hostname.replace(/^www\./, "");

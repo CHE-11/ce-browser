@@ -508,6 +508,70 @@ export type ShoppingDeals = {
   key: string;
   /** Which identifier was searched, and which engines were skipped. */
   searchNote: string;
+  /** Store pages opened to confirm a price. */
+  pagesRead: number;
+};
+
+export type DealSearchStage = "planning" | "searching" | "matching" | "reading" | "done" | "error";
+
+/** A similar product from another brand or model, read from its store page. */
+export type Dupe = {
+  title: string;
+  store: string;
+  price: number | null;
+  currency: string;
+  url: string;
+  /** Product image from the store page. May be relative to `url`. */
+  imageUrl: string;
+  shipping: string;
+  /** Why it is similar, when the assistant picked it. */
+  note: string;
+  /** Share of the product's name words found in this title, 0 to 100. */
+  similarity: number;
+  /** The price is under the price of the product on the open page. */
+  cheaper: boolean;
+};
+
+/** Result of `findDupes`: similar products at their own prices. */
+export type ShoppingDupes = {
+  product: ProductPrice | null;
+  query: string;
+  store: string;
+  summary: string;
+  /** Cheapest first. */
+  dupes: Dupe[];
+  sources: SearchResult[];
+  aiAvailable: boolean;
+  checkedAt: number;
+  cached: boolean;
+  key: string;
+  searchNote: string;
+  pagesRead: number;
+};
+
+/** One step of `findDeals`, `findDealsForProduct` or `findDupes`, sent as `deal-search-progress`. */
+export type DealSearchProgress = {
+  kind: "prices" | "dupes";
+  /** Page whose product is being compared. */
+  url: string;
+  store: string;
+  stage: DealSearchStage;
+  message: string;
+  /** Steps finished so far, out of `steps`. */
+  step: number;
+  steps: number;
+  /** Engine that answered, or the host of the page being read. */
+  source: string;
+  /** `ok`, `empty` or `blocked` for a finished step. Empty while the step runs. */
+  outcome: "" | "ok" | "empty" | "blocked";
+  /** Search results kept so far. */
+  results: number;
+  /** Prices confirmed on other stores' pages so far. */
+  prices: number;
+  /** Confirmed prices under the price on this page. */
+  lower: number;
+  bestPrice: number | null;
+  currency: string;
 };
 
 export type StoragePair = {

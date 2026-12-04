@@ -1041,6 +1041,7 @@ impl TabsState {
 pub struct Tabs(Mutex<TabsState>);
 
 pub fn init(app: &AppHandle) {
+    crate::engine::attach(app);
     app.manage(Tabs(Mutex::new(TabsState {
         tabs: Vec::new(),
         windows: vec![WindowChrome::new(WINDOW, UI)],
@@ -1643,11 +1644,16 @@ fn open_page_view(app: &AppHandle, id: u32, dismiss: bool) -> Result<(), String>
         if tab.webview.is_some() {
             return None;
         }
-        let label = format!("tab-{id}");
+        let url = tab.pending_url.take().unwrap_or(fallback);
+        let label = if crate::engine::hosts_remote() && crate::engine::is_remote_url(&url) {
+            crate::engine::hosted_label(id)
+        } else {
+            format!("tab-{id}")
+        };
         tab.webview = Some(label.clone());
         tab.info.loaded = true;
         tab.info.loading = true;
-        Some((label, tab.pending_url.take().unwrap_or(fallback)))
+        Some((label, url))
     });
     let Some((label, url)) = pending else {
         return Ok(());
@@ -1657,7 +1663,12 @@ fn open_page_view(app: &AppHandle, id: u32, dismiss: bool) -> Result<(), String>
             crate::popup::close_all(app, &window, true);
         }
     }
-    if let Err(error) = build_page_view(app, id, &label, url.clone()) {
+    let built = if crate::engine::is_remote_url(&url) {
+        crate::engine::open(app, id, &label, url.clone())
+    } else {
+        build_page_view(app, id, &label, url.clone()).map(|_| ())
+    };
+    if let Err(error) = built {
         with_state(app, |state| {
             if let Some(tab) = state.tab_mut(id) {
                 tab.webview = None;
@@ -1677,7 +1688,12 @@ fn open_page_view(app: &AppHandle, id: u32, dismiss: bool) -> Result<(), String>
     Ok(())
 }
 
-fn build_page_view(app: &AppHandle, id: u32, label: &str, url: Url) -> Result<Webview, String> {
+pub(crate) fn build_page_view(
+    app: &AppHandle,
+    id: u32,
+    label: &str,
+    url: Url,
+) -> Result<Webview, String> {
     let extension_page = is_extension_url(url.as_str());
     let window_label =
         with_state(app, |state| state.tab_window(id)).unwrap_or_else(|| WINDOW.to_string());
@@ -1723,6 +1739,7 @@ fn build_page_view(app: &AppHandle, id: u32, label: &str, url: Url) -> Result<We
             }
             let extension_page = is_extension_url(&url);
             let new_tab_page = url == paths::NEW_TAB;
+            let bench_url = url.clone();
             let fresh = with_state(&load_app, |state| {
                 state.tab_mut(id).is_some_and(|tab| !tab.painted)
             });
@@ -1756,6 +1773,7 @@ fn build_page_view(app: &AppHandle, id: u32, label: &str, url: Url) -> Result<We
                 .unwrap_or_else(|| WINDOW.to_string());
             if finished {
                 remember_visit(&load_app, id);
+                crate::engine::bench_navigation("webview2", &bench_url);
                 place_pages(&load_app, &owner, false);
                 apply_device_chrome(&load_app, &owner);
                 crate::system::attach_open_file(&load_app, id, payload.url().as_str());
@@ -5611,9 +5629,6 @@ fn place_pages(app: &AppHandle, window: &str, resize: bool) {
     let page_height = (page_size.height as i32 - bar_px).max(1) as u32;
     let fitted = viewport_frame(viewport, content_width, page_size.height, scale, bar_css);
     for (label, slot) in &shown {
-        let Some(webview) = app.get_webview(label) else {
-            continue;
-        };
         let (x, y, width, height) =
             if let Some((dx, dy, width, height)) = fitted.filter(|_| matches!(slot, Slot::Full)) {
                 (dx as i32, dy as i32, width, height)
@@ -5625,8 +5640,35 @@ fn place_pages(app: &AppHandle, window: &str, resize: bool) {
                 };
                 (x, bar_px, width as u32, page_height)
             };
-        let _ = webview.set_size(PhysicalSize::new(width, height));
-        let _ = webview.set_position(PhysicalPosition::new(position.x + x, position.y + y));
+        let hosted = crate::engine::is_hosted_label(label);
+        let remote = hosted
+            || crate::engine::id_from_label(label)
+                .is_some_and(|id| crate::engine::tab_is_remote(app, id));
+        if remote
+            && let Some(id) = crate::engine::id_from_label(label)
+        {
+            crate::engine::place(
+                app,
+                id,
+                crate::engine::PageBounds {
+                    x: position.x + x,
+                    y: position.y + y,
+                    width,
+                    height,
+                    parked: false,
+                },
+            );
+        }
+        if hosted {
+            continue;
+        }
+        let Some(webview) = app.get_webview(label) else {
+            continue;
+        };
+        if !remote {
+            let _ = webview.set_size(PhysicalSize::new(width, height));
+            let _ = webview.set_position(PhysicalPosition::new(position.x + x, position.y + y));
+        }
         clip_page_corners(
             app,
             window,
@@ -5639,6 +5681,26 @@ fn place_pages(app: &AppHandle, window: &str, resize: bool) {
         );
     }
     for label in parked {
+        let hosted = crate::engine::is_hosted_label(&label);
+        let remote = hosted
+            || crate::engine::id_from_label(&label)
+                .is_some_and(|id| crate::engine::tab_is_remote(app, id));
+        if remote
+            && let Some(id) = crate::engine::id_from_label(&label)
+        {
+            crate::engine::place(
+                app,
+                id,
+                crate::engine::PageBounds {
+                    x: -10000,
+                    y: -10000,
+                    width: page_size.width,
+                    height: page_size.height,
+                    parked: true,
+                },
+            );
+            continue;
+        }
         if let Some(webview) = app.get_webview(&label) {
             let _ = webview.set_size(page_size);
             let _ = webview.set_position(parked_position());
@@ -5662,6 +5724,9 @@ fn place_pages(app: &AppHandle, window: &str, resize: bool) {
 }
 
 fn retire_webview(app: &AppHandle, label: Option<String>) {
+    if let Some(id) = label.as_deref().and_then(crate::engine::id_from_label) {
+        crate::engine::close(app, id);
+    }
     if let Some(id) = label
         .as_deref()
         .and_then(|label| label.strip_prefix("tab-"))
@@ -5724,6 +5789,18 @@ fn focus_active(app: &AppHandle, window: &str) {
         return;
     }
     if !on_screen {
+        return;
+    }
+    let hosted = label.as_deref().is_some_and(crate::engine::is_hosted_label);
+    let remote = hosted
+        || label
+            .as_deref()
+            .and_then(crate::engine::id_from_label)
+            .is_some_and(|id| crate::engine::tab_is_remote(app, id));
+    if remote
+        && let Some(id) = label.as_deref().and_then(crate::engine::id_from_label)
+    {
+        crate::engine::focus(app, id);
         return;
     }
     if let Some(webview) = label.and_then(|label| app.get_webview(&label)) {
@@ -6245,10 +6322,93 @@ pub fn eval_on_origin(app: &AppHandle, origin: &str, script: &str) {
 }
 
 pub fn page_view(app: &AppHandle, id: u32) -> Option<Webview> {
-    let label = with_state(app, |state| {
-        state.tab_mut(id).and_then(|tab| tab.webview.clone())
-    })?;
+    let label = page_label(app, id)?;
     app.get_webview(&label)
+}
+
+pub fn page_label(app: &AppHandle, id: u32) -> Option<String> {
+    with_state(app, |state| state.tab_mut(id).and_then(|tab| tab.webview.clone()))
+}
+
+#[cfg_attr(not(feature = "page-engine-cef"), allow(dead_code))]
+pub(crate) fn note_engine_load(app: &AppHandle, id: u32, url: &str, loading: bool, finished: bool) {
+    if url.is_empty() {
+        return;
+    }
+    let display = paths::display_url(app, url);
+    update(app, id, |tab| {
+        if !display.is_empty() {
+            tab.info.url = display;
+        }
+        tab.info.loading = loading && !finished;
+        if finished {
+            tab.painted = true;
+            tab.blank = false;
+            tab.blank_next = false;
+            tab.info.loading = false;
+            tab.info.progress = 100;
+            tab.info.failure = None;
+        }
+    });
+    if finished {
+        remember_visit(app, id);
+        if let Some(window) = tab_window_label(app, id) {
+            place_pages(app, &window, false);
+        }
+    }
+}
+
+#[cfg_attr(not(feature = "page-engine-cef"), allow(dead_code))]
+pub(crate) fn note_engine_loading(app: &AppHandle, id: u32, loading: bool) {
+    update(app, id, |tab| tab.info.loading = loading);
+}
+
+#[cfg_attr(not(feature = "page-engine-cef"), allow(dead_code))]
+pub(crate) fn note_engine_title(app: &AppHandle, id: u32, title: &str) {
+    let stored = if title.trim().is_empty() {
+        tab_page_url(app, id).unwrap_or_default()
+    } else {
+        title.to_string()
+    };
+    update(app, id, |tab| {
+        tab.title_ready = true;
+        tab.info.title = stored.clone();
+    });
+    if let Some(url) = tab_page_url(app, id) {
+        history::set_title(app, &url, &stored);
+    }
+}
+
+#[cfg_attr(not(feature = "page-engine-cef"), allow(dead_code))]
+pub(crate) fn note_engine_progress(app: &AppHandle, id: u32, progress: u8) {
+    update(app, id, |tab| tab.info.progress = progress);
+}
+
+#[cfg_attr(not(feature = "page-engine-cef"), allow(dead_code))]
+pub(crate) fn note_engine_history(app: &AppHandle, id: u32, back: bool, forward: bool) {
+    update_history(app, id, back, forward);
+}
+
+#[cfg_attr(not(feature = "page-engine-cef"), allow(dead_code))]
+pub(crate) fn note_engine_failure(app: &AppHandle, id: u32, url: &str, code: &str, detail: &str) {
+    let url = if url.is_empty() {
+        tab_page_url(app, id).unwrap_or_default()
+    } else {
+        url.to_string()
+    };
+    update(app, id, |tab| {
+        tab.info.loading = false;
+        tab.painted = false;
+        tab.info.failure = Some(TabFailure {
+            kind: "other".into(),
+            url: url.clone(),
+            code: code.into(),
+            detail: detail.into(),
+        });
+    });
+    if let Some(window) = tab_window_label(app, id) {
+        place_pages(app, &window, false);
+    }
 }
 
 /// The page view exists, has drawn, and is not asleep or showing a failure, so it can be captured.
@@ -6601,6 +6761,64 @@ fn navigate_resolved(app: &AppHandle, id: u32, url: Url, allow_http: bool) -> Re
     if allow_http && url.scheme() == "http" {
         crate::privacy::allow_http_navigation(&url);
     }
+    if crate::engine::hosts_remote() {
+        let hosted = label.as_deref().is_some_and(crate::engine::is_hosted_label);
+        let remote = crate::engine::is_remote_url(&url);
+        if remote && !hosted {
+            if let Some(existing) = label.clone() {
+                retire_webview(app, Some(existing));
+            }
+            with_state(app, |state| {
+                if let Some(tab) = state.tab_mut(id) {
+                    tab.webview = Some(crate::engine::hosted_label(id));
+                    tab.painted = false;
+                }
+            });
+            if let Err(error) = crate::engine::open(app, id, &crate::engine::hosted_label(id), url.clone())
+            {
+                with_state(app, |state| {
+                    if let Some(tab) = state.tab_mut(id) {
+                        tab.webview = None;
+                        tab.pending_url = Some(url);
+                        tab.info.loaded = false;
+                        tab.info.loading = false;
+                    }
+                });
+                return Err(error);
+            }
+            emit_tabs(app);
+            return Ok(());
+        }
+        if hosted && !remote {
+            crate::engine::close(app, id);
+            with_state(app, |state| {
+                if let Some(tab) = state.tab_mut(id) {
+                    tab.webview = None;
+                    tab.pending_url = Some(url.clone());
+                    tab.painted = false;
+                    tab.info.loaded = false;
+                }
+            });
+            ensure_webview(app, id)?;
+            emit_tabs(app);
+            return Ok(());
+        }
+    }
+    if crate::engine::is_remote_url(&url)
+        || label.as_deref().is_some_and(crate::engine::is_hosted_label)
+    {
+        crate::engine::navigate(app, id, &url)?;
+        emit_tabs(app);
+        return Ok(());
+    }
+    navigate_webview(app, id, url)?;
+    emit_tabs(app);
+    Ok(())
+}
+
+pub(crate) fn navigate_webview(app: &AppHandle, id: u32, url: Url) -> Result<(), String> {
+    let display = paths::display_url(app, url.as_str());
+    let label = page_label(app, id);
     match label.and_then(|label| app.get_webview(&label)) {
         Some(webview) => {
             if let Err(error) = webview.navigate(url) {
@@ -6618,25 +6836,32 @@ fn navigate_resolved(app: &AppHandle, id: u32, url: Url, allow_http: bool) -> Re
             if display != paths::NEW_TAB {
                 let _ = webview.set_focus();
             }
+            Ok(())
         }
-        None => ensure_webview(app, id)?,
+        None => ensure_webview(app, id),
     }
-    emit_tabs(app);
-    Ok(())
 }
 
 pub fn go_back(app: &AppHandle, id: u32) {
+    if crate::engine::tab_is_remote(app, id) || crate::engine::owns(app, id) {
+        crate::engine::back(app, id);
+        return;
+    }
     history_move(app, id, true);
 }
 
 pub fn go_forward(app: &AppHandle, id: u32) {
+    if crate::engine::tab_is_remote(app, id) || crate::engine::owns(app, id) {
+        crate::engine::forward(app, id);
+        return;
+    }
     history_move(app, id, false);
 }
 
 /// Back and Forward while a link has not committed cancel that load and stay on the page
 /// that is still showing. WebView2's own GoBack would leave that page and report the
 /// cancelled load as a dropped connection.
-fn history_move(app: &AppHandle, id: u32, back: bool) {
+pub(crate) fn history_move(app: &AppHandle, id: u32, back: bool) {
     let Some(webview) = page_view(app, id) else {
         return;
     };
@@ -6661,6 +6886,14 @@ fn history_move(app: &AppHandle, id: u32, back: bool) {
 }
 
 pub fn stop(app: &AppHandle, id: u32) {
+    if crate::engine::tab_is_remote(app, id) || crate::engine::owns(app, id) {
+        crate::engine::stop(app, id);
+        return;
+    }
+    stop_page(app, id);
+}
+
+pub(crate) fn stop_page(app: &AppHandle, id: u32) {
     let Some(webview) = page_view(app, id) else {
         return;
     };
@@ -6691,6 +6924,13 @@ fn quiet_pinned_history(app: &AppHandle, id: u32) {
 
 pub fn reload(app: &AppHandle, id: u32) -> Result<(), String> {
     quiet_pinned_history(app, id);
+    if crate::engine::tab_is_remote(app, id) || crate::engine::owns(app, id) {
+        return crate::engine::reload(app, id);
+    }
+    reload_webview(app, id)
+}
+
+pub(crate) fn reload_webview(app: &AppHandle, id: u32) -> Result<(), String> {
     match page_view(app, id) {
         Some(webview) => webview.reload().map_err(|error| error.to_string()),
         None => activate(app, id),
@@ -6698,6 +6938,7 @@ pub fn reload(app: &AppHandle, id: u32) -> Result<(), String> {
 }
 
 pub fn clear_site_cache(app: &AppHandle, id: u32) -> Result<(), String> {
+    crate::engine::reject_hosted(app, id, "Clearing a site cache")?;
     let url = with_state(app, |state| {
         state
             .tabs
@@ -7197,7 +7438,9 @@ pub fn zoom(app: &AppHandle, id: u32, change: &str) -> Result<f64, String> {
     let (next, url) = next;
     // Saved before the webview is told, so a failed zoom call still keeps the site value.
     commit_page_zoom(app, id, next, &url, change == "reset");
-    if let Some(webview) = page_view(app, id) {
+    if crate::engine::tab_is_remote(app, id) || crate::engine::owns(app, id) {
+        crate::engine::zoom(app, id, next)?;
+    } else if let Some(webview) = page_view(app, id) {
         webview.set_zoom(next).map_err(|error| error.to_string())?;
     }
     emit_tabs(app);
@@ -7437,6 +7680,10 @@ fn apply_extension_popout_zoom(app: &AppHandle, zoom: f64, ratio: f64) {
 }
 
 pub fn open_devtools(app: &AppHandle, id: u32) {
+    if crate::engine::owns(app, id) {
+        eprintln!("devtools: {}", crate::engine::unsupported("DevTools"));
+        return;
+    }
     let Some(window) = with_state(app, |state| state.tab_window(id)) else {
         return;
     };
@@ -9566,6 +9813,7 @@ pub fn sleep_candidates(app: &AppHandle) -> Vec<u32> {
 }
 
 pub fn sleep_tab(app: &AppHandle, id: u32) -> Result<(), String> {
+    crate::engine::reject_hosted(app, id, "Sleeping a tab")?;
     let eligible = with_state(app, |state| {
         if state.is_foreground(id) {
             return Err("The tab on screen can't sleep.".to_string());

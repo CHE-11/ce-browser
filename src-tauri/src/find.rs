@@ -994,6 +994,7 @@ const FINDER_JS: &str = r#"(function (query, options) {
 })"#;
 
 fn run(app: &AppHandle, id: u32, query: &str, options: &Options) -> Result<FindResult, String> {
+    crate::engine::reject_hosted(app, id, "Find")?;
     let webview = tabs::page_view(app, id).ok_or("That tab has no page loaded.")?;
     let query = serde_json::to_string(query).map_err(|error| error.to_string())?;
     let options = serde_json::to_string(options).map_err(|error| error.to_string())?;

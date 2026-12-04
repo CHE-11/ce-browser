@@ -661,7 +661,11 @@ fn http_page(url: &str) -> Result<Page, String> {
 
 /// The plain engines first. When all of them are blocked or empty, the same query runs in the
 /// browser, where the engines see the profile's cookies and usually answer.
-fn search_everywhere(readers: &[Reader], query: &str, region: &str) -> shopping::Searched {
+pub(crate) fn search_everywhere(
+    readers: &[Reader],
+    query: &str,
+    region: &str,
+) -> shopping::Searched {
     let plain = shopping::search_query(query, region);
     let Some(reader) = readers.first() else {
         return plain;

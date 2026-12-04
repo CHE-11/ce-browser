@@ -90,6 +90,7 @@ pub fn delete_local(app: &AppHandle, id: u32, key: &str) -> Result<(), String> {
 }
 
 fn page(app: &AppHandle, id: u32) -> Result<(tauri::Webview, String), String> {
+    crate::engine::reject_hosted(app, id, "Cookies and site storage")?;
     let url = tabs::tab_page_url(app, id).ok_or("That tab is gone.")?;
     if !url.starts_with("http://") && !url.starts_with("https://") {
         return Err("Open the site in this tab to read its storage.".into());

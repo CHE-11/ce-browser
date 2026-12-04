@@ -55,6 +55,8 @@ import type {
   TrackedPricePatch,
   ReadingStats,
   ShoppingDeals,
+  ShoppingDupes,
+  DealSearchProgress,
   CouponField,
   CouponSearch,
   CouponSearchProgress,
@@ -823,6 +825,14 @@ export function findDeals(id: number, force = false) {
 
 export function findDealsForProduct(url: string, title: string, force = false) {
   return invoke<ShoppingDeals>("find_deals_for_product", { url, title, force });
+}
+
+export function findDupes(id: number, force = false) {
+  return invoke<ShoppingDupes>("find_dupes", { id, force });
+}
+
+export function onDealSearchProgress(handler: (progress: DealSearchProgress) => void): Promise<UnlistenFn> {
+  return listen<DealSearchProgress>("deal-search-progress", (event) => handler(event.payload));
 }
 
 export function setCouponFeedback(key: string, code: string, action: "tried" | "worked" | "failed") {

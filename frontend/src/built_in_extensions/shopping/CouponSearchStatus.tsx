@@ -2,7 +2,10 @@ import { Check, Loader2, Minus, TriangleAlert } from "lucide-react";
 import { cn } from "@/lib/cn";
 import type { CouponSearchProgress } from "@type/browser";
 
-function StepIcon({ id, outcome }: { id: string; outcome: CouponSearchProgress["outcome"] }) {
+/** A finished step of a coupon or price search. */
+export type SearchStep = Pick<CouponSearchProgress, "step" | "message" | "outcome">;
+
+function StepIcon({ id, outcome }: { id: string; outcome: SearchStep["outcome"] }) {
   if (outcome === "ok") {
     return <Check id={id} aria-hidden className="size-3 shrink-0 text-emerald-400" />;
   }
@@ -12,7 +15,7 @@ function StepIcon({ id, outcome }: { id: string; outcome: CouponSearchProgress["
   return <Minus id={id} aria-hidden className="size-3 shrink-0 text-zinc-600" />;
 }
 
-function StepList({ id, log }: { id: string; log: CouponSearchProgress[] }) {
+export function StepList({ id, log }: { id: string; log: SearchStep[] }) {
   return (
     <ol id={id} className="flex max-h-44 flex-col-reverse gap-0.5 overflow-auto">
       {[...log].reverse().map((entry, index) => (

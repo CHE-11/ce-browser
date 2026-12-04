@@ -27,6 +27,7 @@ import { ProductDetail } from "./ProductDetail";
 import { TargetDialog } from "./TargetDialog";
 import { TrackedGrid } from "./TrackedGrid";
 import { TrackedTable } from "./TrackedTable";
+import { resetDealProgress } from "./use-deal-progress";
 
 function isTyping(target: EventTarget | null) {
   return target instanceof HTMLElement && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable);
@@ -117,6 +118,7 @@ export function ShoppingPage({ params }: { params: URLSearchParams }) {
       setCompareDeals(null);
     }
     setCompareBusy(true);
+    resetDealProgress(item.url);
     void findDealsForProduct(item.url, item.title, force)
       .then((next) => {
         if (compareRequest.current !== item.id) {
@@ -141,6 +143,7 @@ export function ShoppingPage({ params }: { params: URLSearchParams }) {
       return;
     }
     setDealsBusy(true);
+    resetDealProgress(selected.url);
     void findDealsForProduct(selected.url, selected.title, force)
       .then(setDeals)
       .catch((reason: unknown) => setError(errorText(reason)))
@@ -345,6 +348,7 @@ export function ShoppingPage({ params }: { params: URLSearchParams }) {
               deals={compareDeals}
               busy={compareBusy}
               pricesOnly
+              progressUrl={compareItem.url}
               onSearch={(force) => findCheaper(compareItem, force)}
               onFeedback={setCompareDeals}
               onTrack={(offerUrl) => run(addPriceUrl(offerUrl))}
