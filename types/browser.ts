@@ -2459,6 +2459,8 @@ export type AgentStep = {
   py: number | null;
   px2: number | null;
   py2: number | null;
+  /** Model messages that existed before this user message. Omitted on older runs. */
+  transcriptAt?: number | null;
 };
 
 /** A dialog, download, or new tab the panel shows during a run. */
@@ -2538,6 +2540,11 @@ export type AgentAccess = {
   sites: "site" | "browser";
   /** The site a `site` run is held to. Blank fills in from the first web page. */
   site: string;
+  /**
+   * Load another website or a search in this tab.
+   * Off, the run stays on the current domain and can only change pages by clicking.
+   */
+  pageNavigation: boolean;
   /** Open, switch, read and close other tabs. */
   tabs: boolean;
   /** History, bookmarks, downloads, boards and saved flows. */

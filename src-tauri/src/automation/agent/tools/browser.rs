@@ -17,7 +17,7 @@ use super::super::{observe, runs};
 use super::runs::AgentNotice;
 use super::{
     Ctx, Done, Kind, Marker, Tool, arg_bool, arg_f64, arg_list, arg_str, arg_u32, element_label,
-    flow_target, gate, halt, object, reference, site_gate, step, tool,
+    flow_target, gate, halt, object, page_gate, reference, site_gate, step, tool,
 };
 
 pub fn tools(auto: &AutomationSettings) -> Vec<Tool> {
@@ -230,6 +230,9 @@ fn click(ctx: &mut Ctx, args: &Value) -> Result<Done, String> {
     let element = arg_u32(args, "ref")?;
     let info = driver::element_info(ctx.app, ctx.tab, element)?;
     let shown = element_label(&info, element);
+    if !info.href.is_empty() {
+        page_gate(ctx, &info.href)?;
+    }
     gate(ctx, policy::click(ctx.auto, &info))?;
     let button = arg_str(args, "button");
     let double = arg_bool(args, "double", false);
@@ -431,7 +434,19 @@ fn settle(ctx: &mut Ctx, armed: &effects::Armed, mut detail: String) -> String {
     if dialog::current().is_some_and(|pending| pending.tab == ctx.tab) {
         detail.push_str(" A JavaScript dialog is open. Call answer_dialog.");
     }
+    note_drift(ctx, &mut detail);
     detail
+}
+
+/// Says when this action left the domain page navigation is holding the tab to.
+fn note_drift(ctx: &Ctx, detail: &mut String) {
+    let Some(info) = tabs::tab_info(ctx.app, ctx.tab) else {
+        return;
+    };
+    if let Err(error) = runs::hold_page(ctx.id, &info.url, false) {
+        detail.push(' ');
+        detail.push_str(&error);
+    }
 }
 
 fn type_text(ctx: &mut Ctx, args: &Value) -> Result<Done, String> {
@@ -485,14 +500,15 @@ fn type_text(ctx: &mut Ctx, args: &Value) -> Result<Done, String> {
             },
         );
     }
-    step(
-        format!("Type \"{}\"{into}", clip(&shown, 80)),
-        if submit {
-            "Typed and pressed Enter."
-        } else {
-            "Typed."
-        },
-    )
+    let mut detail = if submit {
+        "Typed and pressed Enter.".to_string()
+    } else {
+        "Typed.".to_string()
+    };
+    if submit {
+        note_drift(ctx, &mut detail);
+    }
+    step(format!("Type \"{}\"{into}", clip(&shown, 80)), detail)
 }
 
 fn press(ctx: &mut Ctx, args: &Value) -> Result<Done, String> {
@@ -511,7 +527,11 @@ fn press(ctx: &mut Ctx, args: &Value) -> Result<Done, String> {
             ..flows::new_step()
         },
     );
-    step(format!("Press {keys}"), "Pressed.")
+    let mut detail = "Pressed.".to_string();
+    if keys.to_ascii_lowercase().ends_with("enter") {
+        note_drift(ctx, &mut detail);
+    }
+    step(format!("Press {keys}"), detail)
 }
 
 fn scroll(ctx: &mut Ctx, args: &Value) -> Result<Done, String> {
@@ -585,6 +605,7 @@ fn navigate(ctx: &mut Ctx, args: &Value) -> Result<Done, String> {
     let input = arg_str(args, "url");
     let url = tabs::resolve(ctx.app, &input);
     site_gate(ctx, url.as_str())?;
+    page_gate(ctx, url.as_str())?;
     gate(ctx, policy::open(ctx.auto, url.as_str()))?;
     halt(ctx)?;
     driver::navigate(ctx.app, ctx.tab, url.as_str())?;

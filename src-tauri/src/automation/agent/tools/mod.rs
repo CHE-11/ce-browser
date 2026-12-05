@@ -140,7 +140,8 @@ fn permitted(name: &str, access: &AgentAccess) -> bool {
         "delegate" | "wait_agents" => access.helpers && access.tabs,
         "run_script" => access.scripts,
         "notify" => access.notifications,
-        "crawl" => access.sites != "site",
+        "navigate" => access.page_navigation,
+        "crawl" => access.page_navigation && access.sites != "site",
         "look_screen" | "click_screen" | "drag_screen" | "type_screen" | "list_windows" => {
             access.desktop
         }
@@ -226,6 +227,15 @@ mod tests {
                 .iter()
                 .any(|tool| tool.spec.name == "click_screen")
         );
+        let stuck = AgentAccess {
+            page_navigation: false,
+            ..AgentAccess::default()
+        };
+        let stuck_tools = all(&desktop, false, &stuck);
+        assert!(stuck_tools.iter().any(|tool| tool.spec.name == "click"));
+        assert!(stuck_tools.iter().any(|tool| tool.spec.name == "back"));
+        assert!(!stuck_tools.iter().any(|tool| tool.spec.name == "navigate"));
+        assert!(!stuck_tools.iter().any(|tool| tool.spec.name == "crawl"));
         let helper = all(&desktop, true, &with_screen);
         assert!(!helper.iter().any(|tool| tool.spec.name == "look_screen"));
     }
@@ -332,7 +342,9 @@ pub fn execute(
     {
         Some(reason)
     } else if tool.on_page || PAGE_READERS.contains(&name) {
-        runs::site_allowed(id, &url).err()
+        runs::site_allowed(id, &url)
+            .err()
+            .or_else(|| runs::hold_page(id, &url, false).err())
     } else {
         None
     };
@@ -417,6 +429,11 @@ pub fn gate(ctx: &Ctx, verdict: Verdict) -> Result<(), String> {
 /// Refuses an address outside the site a `site` run is held to.
 pub fn site_gate(ctx: &Ctx, url: &str) -> Result<(), String> {
     runs::site_allowed(ctx.id, url)
+}
+
+/// Refuses a different website while page navigation is off. Clicks on the current domain stay allowed.
+pub fn page_gate(ctx: &Ctx, url: &str) -> Result<(), String> {
+    runs::destination_allowed(ctx.id, url)
 }
 
 pub fn halt(ctx: &Ctx) -> Result<(), String> {

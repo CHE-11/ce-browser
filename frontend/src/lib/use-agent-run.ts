@@ -9,6 +9,7 @@ import {
   agentCockpit,
   agentContinue,
   agentDeleteRun,
+  agentEditMessage,
   agentReply,
   agentResume,
   agentRun,
@@ -312,6 +313,7 @@ export function useAgentRun() {
     reply: (id: number, text: string, attachments?: AgentAttachment[]) => guard(agentReply(id, text, attachments)),
     followUp: (id: number, text: string, attachments?: AgentAttachment[]) =>
       guard(agentContinue(id, text, activeTab?.id, attachments)),
+    editMessage: (id: number, stepIndex: number | null, text: string) => guard(agentEditMessage(id, stepIndex, text)),
     setAutonomy: (id: number, autonomy: AgentAutonomy) => guard(agentSetAutonomy(id, autonomy)),
     setAccess: (id: number, access: AgentAccess) => guard(agentSetAccess(id, access)),
     updatePlan: (id: number, plan: AgentPlanItem[]) => guard(agentUpdatePlan(id, plan)),

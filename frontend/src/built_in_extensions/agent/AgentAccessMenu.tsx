@@ -1,10 +1,11 @@
-import { AppWindow, Bell, Brain, ClipboardCopy, Code, Globe, HardDrive, History, Layers, Lock, Monitor, Users } from "lucide-react";
+import { AppWindow, Bell, Brain, ClipboardCopy, Code, Compass, Globe, HardDrive, History, Layers, Lock, Monitor, Users } from "lucide-react";
 import type { AgentAccess } from "@type/browser";
 import { Toggle } from "@/components/Toggle";
 import { ACCESS_TOGGLES, type AccessToggle } from "@/lib/agent-access";
 import { cn } from "@/lib/cn";
 
 const ICONS: Record<AccessToggle, typeof Lock> = {
+  pageNavigation: Compass,
   tabs: Layers,
   browserData: History,
   files: HardDrive,
@@ -78,15 +79,24 @@ export function AgentAccessOptions({ id, access, onChange, scope, currentSite, b
               const Icon = ICONS[item.key];
               const blocked = blockedBySettings[item.key];
               const needsTabs = item.key === "helpers" && !access.tabs;
+              const staying = item.key === "pageNavigation" && !access.pageNavigation;
+              const hint = blocked
+                ?? (needsTabs
+                  ? "Turn on other tabs to use helpers."
+                  : staying
+                    ? site
+                      ? `Stay on ${site}. Clicks to its other pages still work. Searching or opening another website in this tab does not.`
+                      : "Stay on this site. Clicks to its other pages still work. Searching or opening another website in this tab does not."
+                    : item.hint);
               return (
-                <li id={`${id}-${item.key}`} key={item.key} className="flex items-center gap-2 rounded-md px-1 py-1" title={blocked ?? item.hint}>
+                <li id={`${id}-${item.key}`} key={item.key} className="flex items-center gap-2 rounded-md px-1 py-1" title={hint}>
                   <Icon id={`${id}-${item.key}-icon`} className="size-3.5 shrink-0 text-zinc-500" aria-hidden />
                   <span id={`${id}-${item.key}-body`} className="min-w-0 flex-1">
                     <span id={`${id}-${item.key}-label`} className={cn("block text-xs", blocked ? "text-zinc-500" : "text-zinc-100")}>
                       {item.label}
                     </span>
                     <span id={`${id}-${item.key}-hint`} className="block truncate text-[10px] text-zinc-500">
-                      {blocked ?? (needsTabs ? "Turn on other tabs to use helpers." : item.hint)}
+                      {hint}
                     </span>
                   </span>
                   <Toggle

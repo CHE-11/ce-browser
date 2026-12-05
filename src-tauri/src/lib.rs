@@ -2688,6 +2688,16 @@ fn agent_reply(
 }
 
 #[tauri::command]
+fn agent_edit_message(
+    app: AppHandle,
+    run_id: u32,
+    step_index: Option<u32>,
+    text: String,
+) -> Result<(), String> {
+    automation::agent::edit_message(&app, run_id, step_index, &text)
+}
+
+#[tauri::command]
 fn read_attachment_file(path: String) -> Result<automation::agent::AgentAttachment, String> {
     automation::agent::read_attachment_file(&path)
 }
@@ -3697,6 +3707,7 @@ pub fn run() {
             agent_answer,
             agent_answer_dialog,
             agent_reply,
+            agent_edit_message,
             agent_take_over,
             agent_resume,
             agent_runs,

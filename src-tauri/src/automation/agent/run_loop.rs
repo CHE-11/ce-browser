@@ -11,7 +11,10 @@ use crate::automation::clip;
 use crate::settings::{self, BrowserSettings};
 use crate::tabs;
 
-use super::runs::{self, checkpoint, emit, finish, pause, push_step, set_last_thumb, with_run};
+use super::runs::{
+    self, TurnEnd, checkpoint, emit, finish, finish_if_current, pause, push_step, set_last_thumb,
+    with_run,
+};
 use super::tools::{self, Outcome};
 use super::{observe, prompt, store};
 
@@ -42,30 +45,33 @@ pub(super) fn spawn(app: &AppHandle, id: u32) {
 }
 
 fn run(app: AppHandle, id: u32) {
-    let mut messages =
-        with_run(id, |state| std::mem::take(&mut state.transcript)).unwrap_or_default();
-    let mut pending = Vec::new();
-    let outcome = drive(&app, id, &mut messages, &mut pending);
-    flush(&mut messages, &mut pending, Vec::new());
-    observe::prune(&mut messages);
-    store::strip_images(&mut messages);
-    let already_finished = with_run(id, |state| {
-        state.transcript = messages;
-        state.follow_up = None;
-        state.working = false;
-        state.run.finished != 0
-    })
-    .unwrap_or(true);
-    match outcome {
-        Ok((status, result)) => finish(&app, id, status, &result),
-        Err(error) => {
-            let (text, detail) = error.split_once('\n').unwrap_or((error.as_str(), ""));
-            push_step(&app, id, "error", text, detail);
-            finish(&app, id, "failed", &error);
+    loop {
+        let epoch = with_run(id, |state| state.epoch).unwrap_or(0);
+        let mut messages =
+            with_run(id, |state| std::mem::take(&mut state.transcript)).unwrap_or_default();
+        let mut pending = Vec::new();
+        let outcome = drive(&app, id, &mut messages, &mut pending);
+        flush(&mut messages, &mut pending, Vec::new());
+        observe::prune(&mut messages);
+        store::strip_images(&mut messages);
+        let ended = runs::end_turn(id, messages);
+        if matches!(ended, TurnEnd::Resume) {
+            emit(&app);
+            continue;
         }
-    }
-    if already_finished {
-        runs::save(&app);
+        match outcome {
+            Ok((status, result)) => finish_if_current(&app, id, epoch, status, &result),
+            Err(error) => {
+                let (text, detail) = error.split_once('\n').unwrap_or((error.as_str(), ""));
+                push_step(&app, id, "error", text, detail);
+                finish_if_current(&app, id, epoch, "failed", &error);
+            }
+        }
+        if matches!(ended, TurnEnd::Done { already_finished: true }) {
+            // A stop already saved the run before this thread stored the transcript.
+            runs::save(&app);
+        }
+        break;
     }
 }
 
@@ -237,6 +243,9 @@ fn drive(
             });
         }
         flush(messages, pending, parts);
+        if let Err(error) = runs::hold_page(id, &observation.url, true) {
+            with_run(id, |state| state.notes.push(error));
+        }
         let (notes, pending_parts) = with_run(id, |state| {
             (
                 std::mem::take(&mut state.notes),
@@ -245,6 +254,11 @@ fn drive(
         })
         .unwrap_or_default();
         if !notes.is_empty() || !pending_parts.is_empty() {
+            let user_notes = notes
+                .iter()
+                .filter(|note| note.trim_start().starts_with("Message from the user:"))
+                .count();
+            runs::stamp_recent_user_steps(id, user_notes, messages.len() as u32);
             let mut content: Vec<ChatPart> = notes.into_iter().map(ChatPart::Text).collect();
             content.extend(pending_parts);
             messages.push(ChatMessage::User(content));
@@ -255,12 +269,14 @@ fn drive(
         let access = runs::access(id);
         let tools = tools::all(&auto, setup.helper, &access);
         let specs: Vec<ToolSpec> = tools.iter().map(|tool| tool.spec.clone()).collect();
+        let nav_domain = runs::nav_domain(id);
         let system = prompt::system_prompt(
             app,
             &auto,
             &autonomy,
             &access,
             &observation.url,
+            &nav_domain,
             setup.helper,
         );
         let reply = match ask_twice(app, id, &current, &model, &system, messages, &specs) {

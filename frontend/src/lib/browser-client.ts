@@ -2177,6 +2177,11 @@ export function agentStart(tabId: number, goal: string, options?: AgentStartOpti
   return invoke<number>("agent_start", { tabId, goal, options: options ?? null });
 }
 
+/** Replaces a user message and drops the chat after it, then runs again from there. */
+export function agentEditMessage(runId: number, stepIndex: number | null, text: string) {
+  return invoke<void>("agent_edit_message", { runId, stepIndex, text });
+}
+
 /** Sends a follow-up. A finished run continues with its history, in `tabId` when its own tab closed. */
 export function agentContinue(runId: number, text: string, tabId?: number, attachments?: AgentAttachment[]) {
   return invoke<void>("agent_continue", {

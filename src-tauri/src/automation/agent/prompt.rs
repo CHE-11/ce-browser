@@ -21,7 +21,7 @@ fn autonomy_text(level: &str) -> &'static str {
     }
 }
 
-fn access_text(auto: &AutomationSettings, access: &AgentAccess) -> String {
+fn access_text(auto: &AutomationSettings, access: &AgentAccess, nav_domain: &str) -> String {
     let mut out = if access.sites == "site" && !access.site.is_empty() {
         format!(
             "\n\nAccess: work only on {}. Pages on other sites are refused.",
@@ -56,6 +56,16 @@ fn access_text(auto: &AutomationSettings, access: &AgentAccess) -> String {
             off.join(", ")
         ));
     }
+    if !access.page_navigation {
+        let place = if nav_domain.is_empty() {
+            "the site this tab is on".to_string()
+        } else {
+            nav_domain.to_string()
+        };
+        out.push_str(&format!(
+            " Page navigation is off. Stay on {place} in this tab. Click links to move between its pages. Do not search or load a different website here; that is refused. If the tab leaves the site, call back."
+        ));
+    }
     out
 }
 
@@ -65,6 +75,7 @@ pub fn system_prompt(
     autonomy: &str,
     access: &AgentAccess,
     url: &str,
+    nav_domain: &str,
     helper: bool,
 ) -> String {
     let names = secrets::vault_names(app);
@@ -99,7 +110,7 @@ Autonomy for this run: {level}",
         date = today(),
         level = autonomy_text(autonomy),
     );
-    out.push_str(&access_text(auto, access));
+    out.push_str(&access_text(auto, access, nav_domain));
     if !helper && auto.max_parallel_agents > 0 && access.helpers && access.tabs {
         out.push_str(&format!(
             "\n\nHelpers: for independent parts of a big task, such as comparing several sites, call delegate to start up to {} helper agents in background tabs. Each reports back as a message when it finishes; call wait_agents to wait for them.",

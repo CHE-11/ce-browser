@@ -11,7 +11,8 @@ use crate::tabs;
 
 use super::super::runs::{self, with_run};
 use super::{
-    Ctx, Done, Kind, Tool, arg_bool, arg_str, arg_u32, gate, halt, object, site_gate, step, tool,
+    Ctx, Done, Kind, Tool, arg_bool, arg_str, arg_u32, gate, halt, object, page_gate, site_gate,
+    step, tool,
 };
 
 pub fn tools() -> Vec<Tool> {
@@ -78,6 +79,7 @@ fn open_tab(ctx: &mut Ctx, args: &Value) -> Result<Done, String> {
     let url = tabs::resolve(ctx.app, &input);
     let background = arg_bool(args, "background", false);
     site_gate(ctx, url.as_str())?;
+    page_gate(ctx, url.as_str())?;
     gate(ctx, policy::open(ctx.auto, url.as_str()))?;
     halt(ctx)?;
     let opened = tabs::open(
@@ -125,6 +127,7 @@ fn switch_tab(ctx: &mut Ctx, args: &Value) -> Result<Done, String> {
     if let policy::Verdict::Block(reason) = policy::page(ctx.auto, &info.url) {
         return Err(reason);
     }
+    page_gate(ctx, &info.url)?;
     halt(ctx)?;
     tabs::activate(ctx.app, target)?;
     runs::switch_to(ctx.app, ctx.id, ctx.tab, target);

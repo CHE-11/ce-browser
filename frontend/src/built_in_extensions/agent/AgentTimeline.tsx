@@ -10,6 +10,7 @@ import {
   EyeOff,
   MessagesSquare,
   MousePointerClick,
+  Pencil,
   Pin,
   RefreshCw,
   ShieldAlert,
@@ -27,7 +28,7 @@ import { chooseSavePath, copyText, pinPage, writeTextFile } from "@/lib/browser-
 import { cn } from "@/lib/cn";
 import { chatFileName, formatWholeChat } from "./agent-chat-export";
 import { type AgentTimelineFilter } from "./agent-timeline-filter";
-import { formatClock } from "./agent-styles";
+import { formatClock, inputClassName } from "./agent-styles";
 import { LongMessage } from "./AgentError";
 
 const ICONS: Record<AgentStepKind, typeof Brain> = {
@@ -111,15 +112,23 @@ type Props = {
   onCockpit?: (action: "retry" | "skip") => void;
   onSaveFlow?: () => void;
   onNotice?: (text: string) => void;
+  /** Replaces this user message and drops the chat after it. Index is into `steps`. */
+  onEdit?: (index: number, text: string) => void;
 };
 
 /** The run's chat: user and agent messages stay visible, and each one can be hidden or shown. Actions under an agent message fold separately. */
-export function AgentTimeline({ id, run, steps, filter = "all", foldAll = null, streaming, onCockpit, onSaveFlow, onNotice }: Props) {
+export function AgentTimeline({ id, run, steps, filter = "all", foldAll = null, streaming, onCockpit, onSaveFlow, onNotice, onEdit }: Props) {
   const end = useRef<HTMLDivElement | null>(null);
   const [toggled, setToggled] = useState<Record<number, boolean>>({});
   const [messagesOpen, setMessagesOpen] = useState<Record<number, boolean>>({});
   const [zoomed, setZoomed] = useState<number | null>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
+  const [editing, setEditing] = useState<{ index: number; text: string } | null>(null);
+  const stepCount = steps.length;
+
+  useEffect(() => {
+    setEditing(null);
+  }, [stepCount]);
   const groups = groupSteps(steps);
   const live = streaming && (streaming.text || streaming.thinking) ? streaming : null;
 
@@ -164,6 +173,18 @@ export function AgentTimeline({ id, run, steps, filter = "all", foldAll = null, 
   };
 
   const closeMenu = () => setMenu(null);
+
+  const submitEdit = () => {
+    if (!editing || !onEdit) {
+      return;
+    }
+    const text = editing.text.trim();
+    if (!text) {
+      return;
+    }
+    onEdit(editing.index, text);
+    setEditing(null);
+  };
 
   const runAction = (label: string, action: () => Promise<unknown>) => {
     closeMenu();
@@ -265,9 +286,68 @@ export function AgentTimeline({ id, run, steps, filter = "all", foldAll = null, 
     const prior = steps[index - 1];
     const repeatsPrior =
       !!step.text.trim() && !!prior && (prior.kind === "think" || prior.kind === "answer") && prior.text.trim() === step.text.trim();
+    if (step.kind === "user" && editing?.index === index) {
+      return (
+        <form
+          id={`${id}-${index}-edit`}
+          className="flex flex-col gap-1.5"
+          data-agent-edit=""
+          onSubmit={(event) => {
+            event.preventDefault();
+            submitEdit();
+          }}
+        >
+          <textarea
+            id={`${id}-${index}-edit-input`}
+            className={cn(inputClassName, "min-h-16 resize-none text-xs")}
+            value={editing.text}
+            autoFocus
+            rows={Math.min(8, Math.max(2, editing.text.split("\n").length))}
+            aria-label="Edit message"
+            onFocus={(event) => event.currentTarget.select()}
+            onChange={(event) => setEditing({ index, text: event.target.value })}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                setEditing(null);
+                return;
+              }
+              if (event.key === "Enter" && !event.shiftKey) {
+                event.preventDefault();
+                submitEdit();
+              }
+            }}
+          />
+          <p id={`${id}-${index}-edit-hint`} className="text-[11px] text-zinc-500">
+            Sending replaces this message and removes everything after it.
+          </p>
+          <div id={`${id}-${index}-edit-actions`} className="flex justify-end gap-1">
+            <Button id={`${id}-${index}-edit-cancel`} size="xs" variant="ghost" type="button" onClick={() => setEditing(null)}>
+              Cancel
+            </Button>
+            <Button id={`${id}-${index}-edit-send`} size="xs" variant="primary" type="submit" disabled={!editing.text.trim()}>
+              Send
+            </Button>
+          </div>
+        </form>
+      );
+    }
     if (step.kind === "user") {
       return (
-        <div id={`${id}-${index}`} className="flex items-start justify-end gap-1">
+        <div id={`${id}-${index}`} className="group flex items-start justify-end gap-1">
+          {onEdit ? (
+            <button
+              id={`${id}-${index}-edit-button`}
+              type="button"
+              className="mt-1 rounded p-1 text-violet-300/80 hover:bg-violet-950/60 hover:text-violet-100"
+              aria-label="Edit message"
+              title="Edit message"
+              onClick={() => setEditing({ index, text: step.text })}
+            >
+              <Pencil id={`${id}-${index}-edit-icon`} className="size-3" aria-hidden />
+            </button>
+          ) : null}
           {long ? messageToggle(index, open) : null}
           <div
             id={`${id}-${index}-bubble`}
@@ -418,6 +498,17 @@ export function AgentTimeline({ id, run, steps, filter = "all", foldAll = null, 
 
       {menu ? (
         <ContextMenu id={`${id}-menu`} label="Message" x={menu.x} y={menu.y} onClose={closeMenu} scrollParentId={scrollParentId}>
+          {onEdit && steps[menu.index]?.kind === "user" ? (
+            <ContextMenuItem
+              id={`${id}-menu-edit`}
+              icon={<Pencil />}
+              label="Edit"
+              onClick={() => {
+                setEditing({ index: menu.index, text: menu.text });
+                closeMenu();
+              }}
+            />
+          ) : null}
           <ContextMenuItem
             id={`${id}-menu-copy`}
             icon={<Copy />}

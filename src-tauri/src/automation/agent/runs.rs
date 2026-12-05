@@ -38,6 +38,9 @@ pub struct AgentStep {
     pub py: Option<f64>,
     pub px2: Option<f64>,
     pub py2: Option<f64>,
+    /// Model messages that existed before this user message, so an edit can rewind to it.
+    /// Missing on older runs; those are found in the transcript instead.
+    pub transcript_at: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -70,6 +73,10 @@ pub struct PlanItem {
     pub status: String,
 }
 
+fn default_page_navigation() -> bool {
+    true
+}
+
 /// What a run may reach. Tools outside it are not offered to the model.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
@@ -78,6 +85,10 @@ pub struct AgentAccess {
     pub sites: String,
     /// The site a `site` run is held to. Filled in from the first web page it works on.
     pub site: String,
+    /// Load another website or a search in the current tab. Off, the run stays on the
+    /// current domain and can only change pages by clicking.
+    #[serde(default = "default_page_navigation")]
+    pub page_navigation: bool,
     /// Open, switch, read and close other tabs.
     pub tabs: bool,
     /// History, bookmarks, downloads, boards and saved flows.
@@ -101,6 +112,7 @@ impl Default for AgentAccess {
         Self {
             sites: "browser".into(),
             site: String::new(),
+            page_navigation: true,
             tabs: true,
             browser_data: true,
             files: true,
@@ -130,6 +142,7 @@ impl AgentAccess {
             self.sites = "site".into();
             self.site = parent.site.clone();
         }
+        self.page_navigation &= parent.page_navigation;
         self.tabs &= parent.tabs;
         self.browser_data &= parent.browser_data;
         self.files &= parent.files;
@@ -257,6 +270,22 @@ pub(super) struct RunState {
     pub desktop_ok: bool,
     /// Screen pixels per pixel of the last desktop screenshot.
     pub screen_scale: f64,
+    /// Registrable domain this tab must stay on while page navigation is off.
+    pub nav_domain: String,
+    /// The tab was taken to another website while page navigation is off.
+    pub page_left: bool,
+    /// An edit waiting for the run thread to rewind the live transcript and start again.
+    rewind: Option<Edit>,
+    /// Bumps when an edit restarts the run, so the old thread cannot finish over it.
+    pub(super) epoch: u64,
+}
+
+/// A submitted edit: replace this user message and drop everything after it.
+#[derive(Debug, Clone)]
+struct Edit {
+    /// `None` edits the opening task when it is not stored as its own step.
+    index: Option<usize>,
+    text: String,
 }
 
 impl RunState {
@@ -281,6 +310,10 @@ impl RunState {
             working: false,
             desktop_ok: false,
             screen_scale: 1.0,
+            nav_domain: String::new(),
+            page_left: false,
+            rewind: None,
+            epoch: 0,
         }
     }
 }
@@ -469,6 +502,11 @@ pub fn start_with(
         }
         access = access.within(&parent_access);
     }
+    let nav_domain = if access.page_navigation {
+        String::new()
+    } else {
+        crate::paths::site_of(&info.url)
+    };
     let context_tabs: Vec<u32> = options
         .context_tabs
         .iter()
@@ -506,6 +544,7 @@ pub fn start_with(
             ..AgentRun::default()
         });
         state.context_tabs = context_tabs;
+        state.nav_domain = nav_domain;
         state.instructions = clip(options.instructions.trim(), input_chars(&current));
         state.opening_parts = prepared.parts.clone();
         state.working = true;
@@ -522,6 +561,7 @@ pub fn start_with(
             input_chars(&current),
         );
         user.thumb = prepared.thumb;
+        user.transcript_at = Some(0);
         add_step(&mut state.run, user);
         agents.runs.push(state);
         trim_runs(&mut agents);
@@ -629,6 +669,7 @@ pub fn continue_run(
             input_chars(&current),
         );
         user.thumb = prepared.thumb.clone();
+        user.transcript_at = Some(state.transcript.len() as u32);
         add_step(&mut state.run, user);
         true
     })
@@ -794,6 +835,8 @@ pub fn stop(app: &AppHandle, id: u32) {
         if !state.run.active() {
             return false;
         }
+        // A stop cancels an edit that has not restarted yet, so the chat is left as it is.
+        state.rewind = None;
         state.stop = true;
         state.paused = false;
         if state.run.source == "mcp" {
@@ -903,6 +946,276 @@ pub fn reply(
     Ok(())
 }
 
+/// Replaces a user message and drops the chat after it, then runs again from that point.
+/// `step_index` is none when the opening task is shown without its own step.
+pub fn edit_message(
+    app: &AppHandle,
+    id: u32,
+    step_index: Option<u32>,
+    text: &str,
+) -> Result<(), String> {
+    let current = settings::get(app);
+    check_ready(app, &current)?;
+    let text = clip(text.trim(), input_chars(&current));
+    if text.is_empty() {
+        return Err("Write a message.".into());
+    }
+    let edit = Edit {
+        index: step_index.map(|index| index as usize),
+        text,
+    };
+    for child in children(id) {
+        stop(app, child);
+    }
+    let (deferred, tab) = with_run(id, |state| {
+        if state.run.source != "agent" {
+            return Err("MCP sessions can't be edited.".to_string());
+        }
+        let tab = state.run.tab_id;
+        if tabs::tab_info(app, tab).is_none() {
+            return Err("The run's tab is closed. Open a tab for it to work in.".into());
+        }
+        if tabs::tab_info(app, tab).is_some_and(|info| current.ai_blocked(&info.url)) {
+            return Err(settings::AI_SITE_BLOCKED.into());
+        }
+        if state.working {
+            state.rewind = Some(edit);
+            state.stop = true;
+            return Ok((true, tab));
+        }
+        let mut messages = std::mem::take(&mut state.transcript);
+        restart_from_edit(state, &mut messages, edit)?;
+        state.transcript = messages;
+        state.working = true;
+        Ok((false, tab))
+    })
+    .ok_or("That run was removed.")??;
+    if deferred {
+        wake();
+        emit_delta(app, id, "", "");
+        emit(app);
+        return Ok(());
+    }
+    tabs::set_automated(app, tab, true);
+    emit_delta(app, id, "", "");
+    emit(app);
+    save(app);
+    run_loop::spawn(app, id);
+    Ok(())
+}
+
+pub(super) enum TurnEnd {
+    /// An edit rewound the transcript. Run another turn.
+    Resume,
+    /// The turn is over. `already_finished` means a stop already closed the run.
+    Done { already_finished: bool },
+}
+
+/// Stores the transcript and ends the turn, unless an edit is waiting. One lock, so an edit
+/// cannot land between "keep going" and "this run is idle".
+pub(super) fn end_turn(id: u32, messages: Vec<ChatMessage>) -> TurnEnd {
+    with_run(id, |state| {
+        let mut messages = messages;
+        if let Some(edit) = state.rewind.take()
+            && restart_from_edit(state, &mut messages, edit).is_ok()
+        {
+            state.transcript = messages;
+            state.working = true;
+            return TurnEnd::Resume;
+        }
+        state.transcript = messages;
+        state.follow_up = None;
+        state.working = false;
+        TurnEnd::Done {
+            already_finished: state.run.finished != 0,
+        }
+    })
+    .unwrap_or(TurnEnd::Done {
+        already_finished: true,
+    })
+}
+
+fn restart_from_edit(state: &mut RunState, messages: &mut Vec<ChatMessage>, edit: Edit) -> Result<(), String> {
+    let first = match edit.index {
+        None => true,
+        Some(index) => {
+            let step = state
+                .run
+                .steps
+                .get(index)
+                .ok_or("That message is gone.")?;
+            if step.kind != "user" {
+                return Err("Only your messages can be edited.".into());
+            }
+            state
+                .run
+                .steps
+                .iter()
+                .take(index + 1)
+                .filter(|step| step.kind == "user")
+                .count()
+                == 1
+        }
+    };
+    let ordinal = match edit.index {
+        Some(index) => state.run.steps.iter().take(index).filter(|step| step.kind == "user").count(),
+        None => 0,
+    };
+    let removed_actions = match edit.index {
+        Some(index) => state.run.steps[index + 1..]
+            .iter()
+            .filter(|step| step.kind == "action")
+            .count(),
+        None => state.run.steps.iter().filter(|step| step.kind == "action").count(),
+    };
+    if let Some(index) = edit.index {
+        state.run.steps.truncate(index + 1);
+        state.run.steps[index].text = edit.text.clone();
+    } else {
+        state.run.steps.clear();
+        let mut user = step("user", &edit.text, "");
+        user.transcript_at = Some(0);
+        add_step(&mut state.run, user);
+    }
+    if edit.index.is_none() {
+        state.flow_steps.clear();
+    } else if removed_actions > 0 {
+        let keep = state.flow_steps.len().saturating_sub(removed_actions);
+        state.flow_steps.truncate(keep);
+    }
+    if first {
+        state.run.goal = edit.text.clone();
+        state.follow_up = None;
+        messages.clear();
+    } else {
+        cut_transcript(messages, &state.run.steps, ordinal);
+        state.follow_up = Some(edit.text);
+    }
+    state.run.actions = state.run.actions.saturating_sub(removed_actions as u32);
+    state.run.result.clear();
+    state.run.approval = None;
+    state.run.plan.clear();
+    state.run.dialog = None;
+    state.run.download = None;
+    state.run.opened_tab = None;
+    state.run.screen = None;
+    state.run.finished = 0;
+    state.run.status = "running".into();
+    state.stop = false;
+    state.paused = false;
+    state.answer = None;
+    state.pending_risk = None;
+    state.notes.clear();
+    state.pending_user_parts.clear();
+    state.opening_parts.clear();
+    state.epoch = state.epoch.wrapping_add(1);
+    Ok(())
+}
+
+/// Drops model messages from this user turn onward. Earlier notes that shared its
+/// transcript message are put back, because the edited text is sent on its own.
+fn cut_transcript(messages: &mut Vec<ChatMessage>, steps: &[AgentStep], ordinal: usize) {
+    let keep = message_keep(steps, messages, ordinal).min(messages.len());
+    let stamp = user_stamp(steps, ordinal);
+    let prior = stamp
+        .map(|stamp| {
+            steps
+                .iter()
+                .filter(|step| step.kind == "user")
+                .take(ordinal)
+                .filter(|step| step.transcript_at == Some(stamp))
+                .map(|step| step.text.clone())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    messages.truncate(keep);
+    if prior.is_empty() {
+        return;
+    }
+    messages.push(ChatMessage::User(
+        prior
+            .into_iter()
+            .map(|text| ChatPart::Text(format!("Message from the user: {text}")))
+            .collect(),
+    ));
+}
+
+fn user_stamp(steps: &[AgentStep], ordinal: usize) -> Option<u32> {
+    steps
+        .iter()
+        .filter(|step| step.kind == "user")
+        .nth(ordinal)
+        .and_then(|step| step.transcript_at)
+}
+
+/// How many transcript messages to keep so the `ordinal`th user turn is dropped.
+fn message_keep(steps: &[AgentStep], messages: &[ChatMessage], ordinal: usize) -> usize {
+    if ordinal == 0 {
+        return 0;
+    }
+    if let Some(at) = user_stamp(steps, ordinal) {
+        return at as usize;
+    }
+    let marks = user_markers(messages);
+    marks.get(ordinal).copied().unwrap_or(messages.len())
+}
+
+/// Transcript index where each user turn begins, in chat order.
+fn user_markers(messages: &[ChatMessage]) -> Vec<usize> {
+    let mut marks = Vec::new();
+    for (index, message) in messages.iter().enumerate() {
+        let ChatMessage::User(parts) = message else {
+            continue;
+        };
+        let mut saw_opening = false;
+        for part in parts {
+            let ChatPart::Text(text) = part else {
+                continue;
+            };
+            let text = text.trim_start();
+            if !saw_opening
+                && (text.starts_with("Task:") || text.starts_with("Follow-up from the user:"))
+            {
+                let summary = text.starts_with("Task:")
+                    && text.contains("PROGRESS SO FAR")
+                    && !text.contains("Follow-up from the user:");
+                if !summary {
+                    marks.push(index);
+                }
+                saw_opening = true;
+                continue;
+            }
+            if text.starts_with("Message from the user:") {
+                marks.push(index);
+            }
+        }
+    }
+    marks
+}
+
+/// Records where a mid-run user note sits in the live transcript, before that note is added.
+pub(super) fn stamp_recent_user_steps(id: u32, count: usize, at: u32) {
+    if count == 0 {
+        return;
+    }
+    with_run(id, |state| {
+        let mut left = count;
+        for step in state.run.steps.iter_mut().rev() {
+            if step.kind != "user" {
+                continue;
+            }
+            if step.transcript_at.is_some() {
+                break;
+            }
+            step.transcript_at = Some(at);
+            left -= 1;
+            if left == 0 {
+                break;
+            }
+        }
+    });
+}
+
 /// Changes how much a run may do without asking. A waiting approval the new level covers is
 /// allowed at once.
 pub fn set_autonomy(app: &AppHandle, id: u32, level: &str) -> Result<(), String> {
@@ -935,11 +1248,22 @@ pub fn set_access(app: &AppHandle, id: u32, access: AgentAccess) -> Result<(), S
             .map(|info| sleep_site_key(&info.url))
             .unwrap_or_default();
     }
+    let site = tabs::tab_info(app, tab)
+        .map(|info| crate::paths::site_of(&info.url))
+        .unwrap_or_default();
     with_run(id, |state| {
         if state.run.source != "agent" {
             return Err("MCP sessions use the MCP server's settings.".to_string());
         }
+        let turning_off = state.run.access.page_navigation && !access.page_navigation;
         state.run.access = access;
+        if state.run.access.page_navigation {
+            state.nav_domain.clear();
+            state.page_left = false;
+        } else if turning_off || state.nav_domain.is_empty() {
+            state.nav_domain = site;
+            state.page_left = false;
+        }
         Ok(())
     })
     .ok_or("That run was removed.")??;
@@ -1066,6 +1390,81 @@ pub(super) fn access(id: u32) -> AgentAccess {
     with_run(id, |state| state.run.access.clone()).unwrap_or_default()
 }
 
+/// Why opening `site` (a registrable domain, or empty) is refused while page navigation
+/// is off and the tab is held to `domain`.
+pub(super) fn page_destination(domain: &str, site: &str) -> Result<(), String> {
+    if site.is_empty() || site == domain {
+        return Ok(());
+    }
+    if domain.is_empty() {
+        return Err(
+            "Page navigation is off, and this tab is not on a website, so opening one is refused. Click links on this page, or turn Page navigation on."
+                .into(),
+        );
+    }
+    Err(format!(
+        "Page navigation is off, so this tab stays on {domain}. {site} is a different website. Click a link on {domain}, or go back."
+    ))
+}
+
+struct PageLock {
+    domain: String,
+    left: bool,
+}
+
+/// `adopt` records the current page as the domain the tab must stay on.
+fn decide_hold(navigation: bool, lock: &mut PageLock, site: &str, adopt: bool) -> Result<(), String> {
+    if navigation {
+        lock.left = false;
+        return Ok(());
+    }
+    if adopt && lock.domain.is_empty() && !lock.left && !site.is_empty() {
+        lock.domain = site.to_string();
+        return Ok(());
+    }
+    if !site.is_empty() && (lock.domain.is_empty() || site != lock.domain) {
+        lock.left = true;
+        return page_destination(&lock.domain, site);
+    }
+    lock.left = false;
+    Ok(())
+}
+
+/// The domain a run must stay on while page navigation is off.
+pub(super) fn nav_domain(id: u32) -> String {
+    with_run(id, |state| state.nav_domain.clone()).unwrap_or_default()
+}
+
+/// The tab is showing `url`. When page navigation is off, leaving its domain is refused.
+/// `adopt` locks an empty domain to this page, which is for the page already open, not a destination.
+pub(super) fn hold_page(id: u32, url: &str, adopt: bool) -> Result<(), String> {
+    let site = crate::paths::site_of(url);
+    with_run(id, |state| {
+        let mut lock = PageLock {
+            domain: state.nav_domain.clone(),
+            left: state.page_left,
+        };
+        let result = decide_hold(state.run.access.page_navigation, &mut lock, &site, adopt);
+        state.nav_domain = lock.domain;
+        state.page_left = lock.left;
+        result
+    })
+    .unwrap_or(Ok(()))
+}
+
+/// Whether the run may open `url` in this tab. Clicks on the current site are allowed.
+pub(super) fn destination_allowed(id: u32, url: &str) -> Result<(), String> {
+    let site = crate::paths::site_of(url);
+    with_run(id, |state| {
+        if state.run.access.page_navigation {
+            Ok(())
+        } else {
+            page_destination(&state.nav_domain, &site)
+        }
+    })
+    .unwrap_or(Ok(()))
+}
+
 /// Holds a `site` run to its site. The first web page fills the site in when it is blank.
 pub(super) fn site_allowed(id: u32, url: &str) -> Result<(), String> {
     let host = sleep_site_key(url);
@@ -1105,10 +1504,21 @@ pub fn take_over(app: &AppHandle, id: u32) {
 }
 
 pub fn resume(app: &AppHandle, id: u32) {
+    let site = with_run(id, |state| {
+        (!state.run.access.page_navigation).then_some(state.run.tab_id)
+    })
+    .flatten()
+    .and_then(|tab| tabs::tab_info(app, tab))
+    .map(|info| crate::paths::site_of(&info.url))
+    .unwrap_or_default();
     with_run(id, |state| {
         if state.paused {
             state.paused = false;
             state.run.status = "running".into();
+            if !state.run.access.page_navigation {
+                state.nav_domain = site;
+                state.page_left = false;
+            }
             state.notes.push(
                 "The user took over the page for a while and may have changed it. Look at the new page state before acting.".into(),
             );
@@ -1553,9 +1963,19 @@ pub(super) fn current_tab(id: u32) -> Option<u32> {
 }
 
 pub(super) fn finish(app: &AppHandle, id: u32, status: &str, result: &str) {
+    finish_at(app, id, None, status, result);
+}
+
+/// Finishes only when this thread still owns the run. An edit bumps the epoch and the old
+/// thread must not write "stopped" over the restarted chat.
+pub(super) fn finish_if_current(app: &AppHandle, id: u32, epoch: u64, status: &str, result: &str) {
+    finish_at(app, id, Some(epoch), status, result);
+}
+
+fn finish_at(app: &AppHandle, id: u32, epoch: Option<u64>, status: &str, result: &str) {
     let result_limit = output_chars(&settings::get(app));
     let closed = with_run(id, |state| {
-        if state.run.finished != 0 {
+        if state.run.finished != 0 || epoch.is_some_and(|epoch| state.epoch != epoch) {
             return None;
         }
         // A stop already requested wins over a model reply that finishes in the same moment.
@@ -1675,6 +2095,168 @@ mod tests {
         keep_result_visible(&mut run, "The page never loaded.", true, 8_000);
         assert_eq!(run.steps[0].kind, "think");
         assert_eq!(run.steps[0].text, "The page never loaded.");
+    }
+
+    #[test]
+    fn missing_page_navigation_stays_allowed() {
+        let access: AgentAccess = serde_json::from_str("{}").expect("parse");
+        assert!(access.page_navigation);
+        let denied: AgentAccess =
+            serde_json::from_str(r#"{"pageNavigation":false}"#).expect("parse");
+        assert!(!denied.page_navigation);
+    }
+
+    #[test]
+    fn page_navigation_stays_on_the_registrable_domain() {
+        let domain = crate::paths::site_of("https://www.example.co.uk/start");
+        let same = crate::paths::site_of("https://blog.example.co.uk/next");
+        let other = crate::paths::site_of("https://example.com/search");
+        assert_eq!(domain, "example.co.uk");
+        assert!(page_destination(&domain, &same).is_ok());
+        assert!(page_destination(&domain, &other).is_err());
+        assert!(page_destination(&domain, "").is_ok());
+        assert!(page_destination("", &other).is_err());
+
+        let mut lock = PageLock {
+            domain: domain.clone(),
+            left: false,
+        };
+        assert!(decide_hold(false, &mut lock, &same, false).is_ok());
+        assert!(!lock.left);
+        assert!(decide_hold(false, &mut lock, &other, false).is_err());
+        assert!(lock.left);
+        assert_eq!(lock.domain, domain);
+
+        lock.left = true;
+        lock.domain.clear();
+        assert!(decide_hold(false, &mut lock, &other, true).is_err());
+        assert!(lock.domain.is_empty());
+
+        lock.left = false;
+        assert!(decide_hold(false, &mut lock, &domain, true).is_ok());
+        assert_eq!(lock.domain, domain);
+        assert!(decide_hold(true, &mut lock, &other, false).is_ok());
+    }
+
+    fn user_msg(text: &str) -> ChatMessage {
+        ChatMessage::User(vec![ChatPart::Text(text.into())])
+    }
+
+    fn assistant(text: &str) -> ChatMessage {
+        ChatMessage::Assistant {
+            text: text.into(),
+            calls: Vec::new(),
+        }
+    }
+
+    fn stamped(text: &str, at: u32) -> AgentStep {
+        let mut step = step("user", text, "");
+        step.transcript_at = Some(at);
+        step
+    }
+
+    #[test]
+    fn editing_the_opening_message_drops_the_transcript() {
+        let mut run = AgentRun::default();
+        run.goal = "old".into();
+        add_step(&mut run, stamped("old", 0));
+        add_step(&mut run, step("think", "did it", ""));
+        add_step(&mut run, stamped("next", 2));
+        let mut state = RunState::new(run);
+        let mut messages = vec![
+            user_msg("Task: old"),
+            assistant("did it"),
+            user_msg("Follow-up from the user: next"),
+        ];
+        restart_from_edit(
+            &mut state,
+            &mut messages,
+            Edit {
+                index: Some(0),
+                text: "new".into(),
+            },
+        )
+        .expect("edit");
+        assert_eq!(state.run.goal, "new");
+        assert_eq!(state.run.steps.len(), 1);
+        assert_eq!(state.run.steps[0].text, "new");
+        assert!(messages.is_empty());
+        assert!(state.follow_up.is_none());
+        assert_eq!(state.run.status, "running");
+        assert_eq!(state.epoch, 1);
+    }
+
+    #[test]
+    fn editing_a_later_message_keeps_the_prefix() {
+        let mut run = AgentRun::default();
+        run.goal = "old".into();
+        add_step(&mut run, stamped("old", 0));
+        add_step(&mut run, step("think", "did it", ""));
+        add_step(&mut run, stamped("next", 2));
+        add_step(&mut run, step("think", "after", ""));
+        let mut state = RunState::new(run);
+        let mut messages = vec![
+            user_msg("Task: old"),
+            assistant("did it"),
+            user_msg("Follow-up from the user: next"),
+            assistant("after"),
+        ];
+        restart_from_edit(
+            &mut state,
+            &mut messages,
+            Edit {
+                index: Some(2),
+                text: "changed".into(),
+            },
+        )
+        .expect("edit");
+        assert_eq!(state.run.steps.len(), 3);
+        assert_eq!(state.run.steps[2].text, "changed");
+        assert_eq!(state.run.goal, "old");
+        assert_eq!(messages.len(), 2);
+        assert_eq!(state.follow_up.as_deref(), Some("changed"));
+    }
+
+    #[test]
+    fn notes_that_share_a_stamp_are_put_back() {
+        let steps = vec![stamped("open", 0), stamped("first note", 4), stamped("second note", 4)];
+        let mut messages = vec![
+            user_msg("Task: open"),
+            assistant("a"),
+            assistant("b"),
+            assistant("c"),
+            user_msg("Message from the user: first note"),
+        ];
+        messages[4] = ChatMessage::User(vec![
+            ChatPart::Text("Message from the user: first note".into()),
+            ChatPart::Text("Message from the user: second note".into()),
+        ]);
+        cut_transcript(&mut messages, &steps, 2);
+        assert_eq!(messages.len(), 5);
+        let ChatMessage::User(parts) = &messages[4] else {
+            panic!("prior note");
+        };
+        assert_eq!(parts.len(), 1);
+        let ChatPart::Text(text) = &parts[0] else {
+            panic!("text");
+        };
+        assert_eq!(text, "Message from the user: first note");
+    }
+
+    #[test]
+    fn markers_skip_a_progress_summary() {
+        let messages = vec![
+            user_msg("Task: open\n\nPROGRESS SO FAR\nlooked around"),
+            assistant("still going"),
+            user_msg("Follow-up from the user: now do this"),
+            user_msg("Message from the user: and this"),
+        ];
+        let marks = user_markers(&messages);
+        assert_eq!(marks, vec![2, 3]);
+        let steps = vec![step("user", "open", ""), step("user", "now do this", ""), step("user", "and this", "")];
+        assert_eq!(message_keep(&steps, &messages, 0), 0);
+        assert_eq!(message_keep(&steps, &messages, 1), 2);
+        assert_eq!(message_keep(&steps, &messages, 2), 3);
     }
 }
 

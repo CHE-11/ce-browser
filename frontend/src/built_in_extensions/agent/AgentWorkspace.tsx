@@ -222,6 +222,9 @@ export function AgentWorkspace({ layout = "panel", params }: Props) {
       if (event.key !== "Escape" || event.ctrlKey || event.altKey || event.metaKey || event.defaultPrevented) {
         return;
       }
+      if (event.target instanceof Element && event.target.closest("[data-agent-edit]")) {
+        return;
+      }
       if (document.querySelector("[data-agent-popover]")) {
         return;
       }
@@ -356,6 +359,15 @@ export function AgentWorkspace({ layout = "panel", params }: Props) {
           onCockpit={(action) => agent.cockpit(run.id, action)}
           onSaveFlow={() => agent.saveFlow(run.id)}
           onNotice={setNotice}
+          onEdit={
+            run.source === "agent"
+              ? (index, text) => {
+                  const prepended = chatSteps(run).length !== run.steps.length;
+                  const stepIndex = prepended ? (index === 0 ? null : index - 1) : index;
+                  agent.editMessage(run.id, stepIndex, text);
+                }
+              : undefined
+          }
         />
         {!active ? <AgentResult run={run} /> : null}
       </div>

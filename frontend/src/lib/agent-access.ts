@@ -3,6 +3,7 @@ import type { AgentAccess } from "@type/browser";
 export const DEFAULT_ACCESS: AgentAccess = {
   sites: "browser",
   site: "",
+  pageNavigation: true,
   tabs: true,
   browserData: true,
   files: true,
@@ -17,6 +18,11 @@ export const DEFAULT_ACCESS: AgentAccess = {
 export type AccessToggle = Exclude<keyof AgentAccess, "sites" | "site">;
 
 export const ACCESS_TOGGLES: { key: AccessToggle; label: string; hint: string }[] = [
+  {
+    key: "pageNavigation",
+    label: "Page navigation",
+    hint: "Load another website or a search in this tab. Off, the agent stays on this site and can still click through its pages.",
+  },
   { key: "tabs", label: "Other tabs", hint: "Open, read, switch to, and close tabs in this window." },
   { key: "browserData", label: "Browser data", hint: "History, bookmarks, downloads, boards, and your saved flows." },
   { key: "files", label: "Filesystem", hint: "Save files to Downloads\\ce-agent and upload files to pages." },
