@@ -354,7 +354,7 @@ pub(crate) fn download_owns_abort(
     }
 }
 
-fn same_resource(left: &str, right: &str) -> bool {
+pub(crate) fn same_resource(left: &str, right: &str) -> bool {
     fn identity(value: &str) -> Option<String> {
         let mut url = url::Url::parse(value).ok()?;
         url.set_fragment(None);
@@ -364,6 +364,52 @@ fn same_resource(left: &str, right: &str) -> bool {
         (Some(left), Some(right)) => left == right,
         _ => left == right,
     }
+}
+
+/// A restored tab whose address is already a download is not fetched again on its own.
+pub(crate) fn restore_loads(url: &str, recorded: &[&str]) -> bool {
+    let url = url.trim();
+    !url.is_empty() && !recorded.iter().any(|item| same_resource(url, item))
+}
+
+/// The file a restored tab is loading. A different file on that tab is left alone.
+pub(crate) fn cancels_restore_download(restore_address: &str, download_url: &str) -> bool {
+    let restore_address = restore_address.trim();
+    !restore_address.is_empty() && same_resource(restore_address, download_url)
+}
+
+/// While a download still owns the navigation, the session keeps the page that was showing.
+/// A tab opened straight onto the file has no previous page, so the file address stays.
+pub(crate) fn session_address(current: &str, previous: &str, download_url: &str) -> String {
+    let previous = previous.trim();
+    if previous.is_empty()
+        || download_url.is_empty()
+        || same_resource(previous, current)
+        || !same_resource(current, download_url)
+    {
+        return current.to_string();
+    }
+    previous.to_string()
+}
+
+/// The download list already has this address. Fragments are ignored.
+pub fn is_recorded(app: &AppHandle, url: &str) -> bool {
+    if url.trim().is_empty() {
+        return false;
+    }
+    with_state(app, |state| {
+        state.items.iter().any(|item| same_resource(&item.url, url))
+    })
+}
+
+/// Address of the download that took over `tab`, including after the abort window has passed.
+pub fn noted_download_url(tab: u32) -> String {
+    PAGE_DOWNLOADS
+        .lock()
+        .expect("page downloads")
+        .get(&tab)
+        .map(|download| download.url.clone())
+        .unwrap_or_default()
 }
 
 /// The document was replaced by the download, so Back returns to the page that started it.
@@ -403,6 +449,19 @@ pub fn on_download_starting(
         let operation = args.DownloadOperation()?;
         let url = read_pwstr(|value| operation.Uri(value));
         note_page_download(tab, &url);
+        // A restored tab is loading the file the other computer already downloaded. Cancel it
+        // before a row is added. The note above makes the aborted navigation settle quietly.
+        if tabs::blocks_restore_download(app, tab, &url) {
+            args.SetCancel(true)?;
+            let restore_app = app.clone();
+            std::thread::spawn(move || {
+                let app = restore_app.clone();
+                let _ = restore_app.run_on_main_thread(move || {
+                    crate::webview2::settle_download_abort(&app, tab, None);
+                });
+            });
+            return Ok(());
+        }
         if tabs::failure_of(app, tab).is_some_and(|failure| failure.code == "CONNECTION_ABORTED") {
             let restore_app = app.clone();
             std::thread::spawn(move || {
@@ -1547,8 +1606,8 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{
-        DownloadItem, adopt_local, computer_name, download_owns_abort, on_this_computer,
-        should_leave_download_navigation,
+        DownloadItem, adopt_local, cancels_restore_download, computer_name, download_owns_abort,
+        on_this_computer, restore_loads, session_address, should_leave_download_navigation,
     };
 
     #[test]
@@ -1676,5 +1735,63 @@ mod tests {
             page
         ));
         assert!(!should_leave_download_navigation(page, "", page));
+    }
+
+    #[test]
+    fn a_restored_download_url_is_not_loaded() {
+        let recorded = ["https://example.com/file.zip"];
+        assert!(!restore_loads("https://example.com/file.zip", &recorded));
+        assert!(!restore_loads(
+            "https://example.com/file.zip#part",
+            &recorded
+        ));
+        assert!(restore_loads("https://example.com/page", &recorded));
+        assert!(!restore_loads("  ", &recorded));
+    }
+
+    #[test]
+    fn a_restore_download_of_the_same_file_is_cancelled() {
+        let address = "https://example.com/file.zip";
+        assert!(cancels_restore_download(
+            address,
+            "https://example.com/file.zip"
+        ));
+        assert!(cancels_restore_download(
+            address,
+            "https://example.com/file.zip#1"
+        ));
+        assert!(!cancels_restore_download(
+            address,
+            "https://example.com/other.zip"
+        ));
+        assert!(!cancels_restore_download("", "https://example.com/file.zip"));
+    }
+
+    #[test]
+    fn a_download_navigation_saves_the_previous_page() {
+        assert_eq!(
+            session_address(
+                "https://example.com/file.zip",
+                "https://example.com/page",
+                "https://example.com/file.zip"
+            ),
+            "https://example.com/page"
+        );
+        assert_eq!(
+            session_address(
+                "https://example.com/file.zip",
+                "",
+                "https://example.com/file.zip"
+            ),
+            "https://example.com/file.zip"
+        );
+        assert_eq!(
+            session_address(
+                "https://example.com/page",
+                "https://example.com/other",
+                "https://example.com/file.zip"
+            ),
+            "https://example.com/page"
+        );
     }
 }

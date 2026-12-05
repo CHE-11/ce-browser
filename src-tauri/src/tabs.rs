@@ -364,6 +364,11 @@ struct Tab {
     /// A restored, refreshed, or auto-reloaded pinned tab. That load is not a history visit.
     /// A click or an address the user typed clears it.
     history_quiet: bool,
+    /// Address this tab was restored with. A download of that file is cancelled until the user
+    /// opens the tab, reloads, or navigates.
+    restore_address: Option<String>,
+    /// The restored address is already in the download list. No page view until the user opens it.
+    hold_download: bool,
     /// Last time the page was on screen. The sleep timer counts from here.
     last_shown: Instant,
     /// Last time the page started or stopped playing sound. The sleep timer also counts from
@@ -1667,6 +1672,8 @@ pub fn open(app: &AppHandle, tab: OpenTab) -> Result<u32, String> {
                 blank: false,
                 title_ready: false,
                 history_quiet: tab.history_quiet,
+                restore_address: None,
+                hold_download: false,
                 last_shown: Instant::now(),
                 last_heard: Instant::now(),
                 hidden: false,
@@ -1726,10 +1733,18 @@ fn open_page_view(app: &AppHandle, id: u32, dismiss: bool) -> Result<(), String>
     let fallback = paths::internal_url(app, "newtab");
     let pending = with_state(app, |state| {
         let tab = state.tab_mut(id)?;
-        if tab.webview.is_some() {
+        if tab.webview.is_some() || tab.hold_download {
             return None;
         }
-        let url = tab.pending_url.take().unwrap_or(fallback);
+        // A restored tab already has its address. Replacing a missing pending URL with the
+        // new-tab page would drop the file the other computer had open.
+        let pending_url = tab.pending_url.take();
+        let url = pending_url.unwrap_or_else(|| {
+            tab.restore_address
+                .as_deref()
+                .and_then(|address| Url::parse(address).ok())
+                .unwrap_or(fallback)
+        });
         let label = if crate::engine::hosts_remote() && crate::engine::is_remote_url(&url) {
             crate::engine::hosted_label(id)
         } else {
@@ -4945,6 +4960,12 @@ pub fn navigation_started(app: &AppHandle, id: u32, uri: &str, user_initiated: b
         if user_initiated && !reload {
             tab.history_quiet = false;
         }
+        // A click is the user asking for this load, so a download of the restored file is
+        // allowed. The automatic restore navigation is not user-initiated. Reload clears this
+        // before it starts.
+        if user_initiated {
+            tab.restore_address = None;
+        }
         tab.info.unresponsive = false;
         tab.info.progress = 10;
         let recovered = tab.info.failure.take().map(|_| tab.info.window.clone());
@@ -5383,12 +5404,46 @@ pub fn is_ephemeral(app: &AppHandle, id: u32) -> bool {
     .unwrap_or(false)
 }
 
+/// The user opened or navigated this tab, so a download of its restored address may proceed.
+fn allow_restore_download(app: &AppHandle, id: u32) {
+    with_state(app, |state| {
+        if let Some(tab) = state.tab_mut(id) {
+            tab.restore_address = None;
+            tab.hold_download = false;
+        }
+    });
+}
+
+/// A restored tab is still loading the file it was saved with. That download is not recorded.
+pub(crate) fn blocks_restore_download(app: &AppHandle, id: u32, download_url: &str) -> bool {
+    let address = with_state(app, |state| {
+        state
+            .tabs
+            .iter()
+            .find(|tab| tab.info.id == id)
+            .and_then(|tab| tab.restore_address.clone())
+    });
+    address.is_some_and(|address| crate::downloads::cancels_restore_download(&address, download_url))
+}
+
 pub fn activate(app: &AppHandle, id: u32) -> Result<(), String> {
-    set_active(app, id, true)
+    set_active(app, id, true, true)
+}
+
+/// Selects a restored tab. One held for a download stays without a page view.
+fn select_restored(app: &AppHandle, id: u32) -> Result<(), String> {
+    let held = with_state(app, |state| {
+        state
+            .tabs
+            .iter()
+            .any(|tab| tab.info.id == id && tab.hold_download)
+    });
+    set_active(app, id, true, !held)
 }
 
 /// `collapse` replaces the selection with this tab. Shift- and ctrl-clicks keep the group.
-fn set_active(app: &AppHandle, id: u32, collapse: bool) -> Result<(), String> {
+/// `load` builds a missing page view. Session restore leaves a held download unloaded.
+fn set_active(app: &AppHandle, id: u32, collapse: bool, load: bool) -> Result<(), String> {
     if let Some(window) = with_state(app, |state| state.tab_window(id)) {
         crate::peek::close(app, &window);
         let previous = with_state(app, |state| state.active_of(&window));
@@ -5427,7 +5482,6 @@ fn set_active(app: &AppHandle, id: u32, collapse: bool) -> Result<(), String> {
     let Some(window) = window else {
         return Err("That tab is no longer open.".into());
     };
-    ensure_webview(app, id)?;
     let partner = with_state(app, |state| {
         let split = state.chrome(&window)?.split?;
         if split.left == id {
@@ -5438,8 +5492,29 @@ fn set_active(app: &AppHandle, id: u32, collapse: bool) -> Result<(), String> {
             None
         }
     });
-    if let Some(partner) = partner {
-        ensure_webview(app, partner)?;
+    if load {
+        // Opening a held tab is the user asking for that file. The automatic restore is not.
+        let releasing = with_state(app, |state| {
+            state
+                .tabs
+                .iter()
+                .any(|tab| tab.info.id == id && tab.hold_download)
+        });
+        if releasing {
+            allow_restore_download(app, id);
+        }
+        ensure_webview(app, id)?;
+        if let Some(partner) = partner {
+            let held = with_state(app, |state| {
+                state
+                    .tabs
+                    .iter()
+                    .any(|tab| tab.info.id == partner && tab.hold_download)
+            });
+            if !held {
+                ensure_webview(app, partner)?;
+            }
+        }
     }
     place_pages(app, &window, true);
     emit_tabs(app);
@@ -5502,7 +5577,7 @@ pub fn toggle_selected(app: &AppHandle, id: u32) -> Result<(), String> {
             emit_tabs(app);
             Ok(())
         }
-        Edit::Show(next) => set_active(app, next, false),
+        Edit::Show(next) => set_active(app, next, false, true),
     }
 }
 
@@ -6796,6 +6871,7 @@ fn navigate_with(app: &AppHandle, id: u32, input: &str, allow_http: bool) -> Res
 }
 
 fn navigate_resolved(app: &AppHandle, id: u32, url: Url, allow_http: bool) -> Result<(), String> {
+    allow_restore_download(app, id);
     let display = paths::display_url(app, url.as_str());
     if let Some(target) = bookmarks_target(&display) {
         let window =
@@ -7008,6 +7084,7 @@ fn quiet_pinned_history(app: &AppHandle, id: u32) {
 }
 
 pub fn reload(app: &AppHandle, id: u32) -> Result<(), String> {
+    allow_restore_download(app, id);
     quiet_pinned_history(app, id);
     if crate::engine::tab_is_remote(app, id) || crate::engine::owns(app, id) {
         return crate::engine::reload(app, id);
@@ -7270,7 +7347,7 @@ fn load_restored_later(app: &AppHandle, ids: Vec<u32>) {
                     continue;
                 };
                 let tab = &state.tabs[index];
-                if tab.webview.is_some() || tab.shelf {
+                if tab.webview.is_some() || tab.shelf || tab.hold_download {
                     continue;
                 }
                 if tab.info.workspace == workspace {
@@ -7285,9 +7362,10 @@ fn load_restored_later(app: &AppHandle, ids: Vec<u32>) {
         for id in pending {
             wait_for_quiet(&app);
             let still = with_state(&app, |state| {
-                state
-                    .index_of(id)
-                    .is_some_and(|index| state.tabs[index].webview.is_none())
+                state.index_of(id).is_some_and(|index| {
+                    let tab = &state.tabs[index];
+                    tab.webview.is_none() && !tab.hold_download
+                })
             });
             if !still {
                 continue;
@@ -9563,6 +9641,16 @@ fn place_toast(app: &AppHandle, window_label: &str) {
     let _ = webview.set_position(position);
 }
 
+/// The page that was showing when a download took the navigation. The file address is kept
+/// only when this tab was opened directly onto it.
+fn session_url(tab: &Tab) -> String {
+    crate::downloads::session_address(
+        &tab.info.url,
+        &crate::page_errors::previous_page(tab.info.id),
+        &crate::downloads::noted_download_url(tab.info.id),
+    )
+}
+
 /// One tab as it was when the session was saved.
 pub struct SessionTab {
     pub url: String,
@@ -9606,7 +9694,7 @@ pub fn session_tabs(app: &AppHandle) -> SessionState {
             .iter()
             .filter(|tab| !tab.info.ephemeral && !tab.shelf)
             .map(|tab| SessionTab {
-                url: tab.info.url.clone(),
+                url: session_url(tab),
                 title: tab.info.title.clone(),
                 pinned: tab.info.pinned,
                 favicon: tab.info.favicon.clone(),
@@ -9664,6 +9752,7 @@ pub fn restore(app: &AppHandle, restored: RestoreState) -> Result<(), String> {
     let mut memberships = Vec::new();
     for tab in restored.tabs {
         let url = resolve(app, &tab.url);
+        let recorded = crate::downloads::is_recorded(app, url.as_str());
         let id = open(
             app,
             OpenTab {
@@ -9685,6 +9774,8 @@ pub fn restore(app: &AppHandle, restored: RestoreState) -> Result<(), String> {
             entry.info.favicon = tab.favicon;
             entry.info.refresh_secs = refresh_secs;
             entry.info.watch_changes = watch_changes;
+            entry.restore_address = Some(entry.info.url.clone());
+            entry.hold_download = recorded;
         });
         if !tab.side_panels.is_empty() {
             crate::automation::panel::install_tab_dock(app, id, &tab.side_panels);
@@ -9751,7 +9842,7 @@ pub fn restore(app: &AppHandle, restored: RestoreState) -> Result<(), String> {
             .copied()
     });
     let shown = match target {
-        Some(id) => activate(app, id),
+        Some(id) => select_restored(app, id),
         None => create_tab(app, None, false, None).map(|_| ()),
     };
     load_restored_later(app, ids);
@@ -11205,6 +11296,8 @@ mod tests {
             blank: false,
             title_ready: false,
             history_quiet: false,
+            restore_address: None,
+            hold_download: false,
             last_shown: Instant::now(),
             last_heard: Instant::now(),
             hidden: false,
