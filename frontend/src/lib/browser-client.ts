@@ -1961,6 +1961,11 @@ export function defaultDownloadDir() {
   return invoke<string>("default_download_dir");
 }
 
+/** A free path for `name` in the download folder. Adds ` (1)`, ` (2)` and so on when the name is taken. */
+export function uniqueDownloadPath(name: string) {
+  return invoke<string>("unique_download_path", { name });
+}
+
 /** Settings as a new profile gets them. */
 export function defaultSettings() {
   return invoke<BrowserSettings>("default_settings");

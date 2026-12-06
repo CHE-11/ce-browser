@@ -1,13 +1,12 @@
 import { Button } from "@/components/Button";
 import { IconButton } from "@/components/IconButton";
-import { extractPage, embedPrintImages, savePrintSettings, defaultDownloadDir, chooseSavePath, printHtmlToPdf, openSavedFile, printHtmlDialog, showSavedFile } from "@/lib/browser-client";
+import { extractPage, embedPrintImages, savePrintSettings, uniqueDownloadPath, printHtmlToPdf, openSavedFile, printHtmlDialog, showSavedFile } from "@/lib/browser-client";
 import { cn } from "@/lib/cn";
 import { useSettings } from "@/lib/use-browser";
 import { ExtractedPage, PrintEditorSettings, PaperSize, PrintFont, PrintPageNumberLocation, PrintPaper } from "@type/browser";
 import { CircleAlert, RotateCcw, LoaderCircle, Printer, Undo2, Redo2, ArrowUpToLine, Trash2, Copy, X, PencilLine, MousePointerClick, FileDown, FileCheck, FolderOpen } from "lucide-react";
 import { useState, useRef, useEffect, useMemo, useCallback, ReactNode } from "react";
 import { Segmented, OptionRow } from "../PopoverParts";
-import { joinPath } from "../shared";
 import { fileNameFromTemplate, type FileNameSource } from "./file-name";
 import { errorText } from "../use-page-tool";
 import { CleanupKind } from "./cleanup";
@@ -327,7 +326,6 @@ export function PrintToPDFEditor({ tabId }: PrintEditorProps) {
     if (!html) {
       return;
     }
-    const folder = settingsRef.current?.downloadDir || (await defaultDownloadDir());
     const source: FileNameSource = {
       title: page.title,
       url: page.url,
@@ -337,14 +335,11 @@ export function PrintToPDFEditor({ tabId }: PrintEditorProps) {
       lang: page.lang,
       preset: "",
     };
-    const path = await chooseSavePath(joinPath(folder, fileNameFromTemplate("", source)), "PDF document", ["pdf"]);
-    if (!path) {
-      return;
-    }
     rememberPrintSettings();
     setBusy("pdf");
     setNotice(null);
     try {
+      const path = await uniqueDownloadPath(fileNameFromTemplate("", source));
       await printHtmlToPdf(html, pdfOptions(format, page.title, page.url), path, tabId);
       setNotice({ kind: "saved", path });
       if (format.openAfterSave) {

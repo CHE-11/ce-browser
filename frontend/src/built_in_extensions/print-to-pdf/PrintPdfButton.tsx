@@ -1,11 +1,11 @@
 import { useRef } from "react";
 import { errorText, usePageToolRequests, useToolStatus } from "../use-page-tool";
 import { IconButton } from "@/components/IconButton";
-import { openPopup, defaultDownloadDir, chooseSavePath, printTabToPdf, extractPage, printHtmlToPdf, openSavedFile } from "@/lib/browser-client";
+import { openPopup, uniqueDownloadPath, printTabToPdf, extractPage, printHtmlToPdf, openSavedFile } from "@/lib/browser-client";
 import { cn } from "@/lib/cn";
 import { TabInfo, BrowserSettings, ExtractedPage, PageToolRequest } from "@type/browser";
 import { LoaderCircle, Check, Printer } from "lucide-react";
-import { tabParams, joinPath, capturable } from "../shared";
+import { tabParams, capturable } from "../shared";
 import { fileNameFromTemplate, storedFileNameTemplate, type FileNameSource } from "./file-name";
 import { contentStateFrom, buildDocument, parsePage, renderOffscreen } from "./print-document";
 import { DEFAULT_PRINT_SETTINGS, applyPrintPreset, pdfOptions, contentBox } from "./print-options";
@@ -48,7 +48,6 @@ export function PrintPdfButton({ activeTab, settings }: PrintPdfButtonProps) {
     const format = preset ? applyPrintPreset(stored, preset.id) : stored;
     const result = new URLSearchParams({ tab: String(request.tabId), title: request.title, url: request.url });
     try {
-      const folder = settingsRef.current?.downloadDir || (await defaultDownloadDir());
       let page: ExtractedPage | null = null;
       if (preset) {
         setStatus("busy");
@@ -65,12 +64,8 @@ export function PrintPdfButton({ activeTab, settings }: PrintPdfButtonProps) {
       };
       const template = preset ? storedFileNameTemplate(preset) : "";
       const name = fileNameFromTemplate(template, source);
-      const path = await chooseSavePath(joinPath(folder, name), "PDF document", ["pdf"]);
-      if (!path) {
-        setStatus("idle");
-        return;
-      }
       setStatus("busy");
+      const path = await uniqueDownloadPath(name);
       if (request.action === "as-is") {
         await printTabToPdf(
           request.tabId,

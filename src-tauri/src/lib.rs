@@ -2327,6 +2327,15 @@ fn default_download_dir(app: AppHandle) -> String {
         .into_owned()
 }
 
+/// A path for `name` in the download folder that no file uses yet.
+#[tauri::command]
+fn unique_download_path(app: AppHandle, name: String) -> String {
+    let dir = settings::get(&app).download_dir(&app);
+    files::unique_path(&dir, &name)
+        .to_string_lossy()
+        .into_owned()
+}
+
 #[tauri::command]
 fn windows_color_scheme(app: AppHandle) -> String {
     if settings::windows_uses_light(&app) {
@@ -4048,6 +4057,7 @@ pub fn run() {
             install_update,
             release_notes,
             default_download_dir,
+            unique_download_path,
             windows_color_scheme,
             set_windows_color_scheme,
             get_user_styles,
