@@ -39,33 +39,52 @@ type Props = {
 export function AgentAccessOptions({ id, access, onChange, scope, currentSite, blockedBySettings }: Props) {
   const site = access.site || currentSite;
   const tabsState = useTabs();
+  const desktopBlocked = !!blockedBySettings.desktop;
+  const desktopSelected = access.desktop;
+  const siteSelected = !desktopSelected && access.sites === "site";
+  const browserSelected = !desktopSelected && access.sites === "browser";
 
-  const siteOption = (value: AgentAccess["sites"], Icon: typeof Lock, label: string, hint: string) => {
-    const selected = access.sites === value;
-    return (
-      <button
-        id={`${id}-sites-${value}`}
-        type="button"
-        role="radio"
-        aria-checked={selected}
-        className={cn(
-          "flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left ring-1 ring-transparent hover:bg-zinc-800/70",
-          selected && "bg-zinc-800 ring-sky-800",
-        )}
-        onClick={() => onChange({ ...access, sites: value, site: value === "site" ? access.site : "" })}
-      >
-        <Icon id={`${id}-sites-${value}-icon`} className={cn("mt-0.5 size-3.5 shrink-0", selected ? "text-sky-400" : "text-zinc-500")} aria-hidden />
-        <span id={`${id}-sites-${value}-body`} className="min-w-0">
-          <span id={`${id}-sites-${value}-label`} className="block text-xs text-zinc-100">
-            {label}
-          </span>
-          <span id={`${id}-sites-${value}-hint`} className="block text-[11px] text-zinc-500">
-            {hint}
-          </span>
-        </span>
-      </button>
-    );
+  const pickScope = (sites: AgentAccess["sites"], desktop: boolean) => {
+    onChange({ ...access, sites, site: sites === "site" ? access.site : "", desktop });
   };
+
+  const scopeOption = (
+    key: string,
+    Icon: typeof Lock,
+    label: string,
+    hint: string,
+    selected: boolean,
+    onPick: () => void,
+    disabled = false,
+  ) => (
+    <button
+      id={`${id}-sites-${key}`}
+      type="button"
+      role="radio"
+      aria-checked={selected}
+      disabled={disabled}
+      title={hint}
+      className={cn(
+        "flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left ring-1 ring-transparent hover:bg-zinc-800/70 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent",
+        selected && "bg-zinc-800 ring-sky-800",
+      )}
+      onClick={() => {
+        if (!disabled) {
+          onPick();
+        }
+      }}
+    >
+      <Icon id={`${id}-sites-${key}-icon`} className={cn("mt-0.5 size-3.5 shrink-0", selected ? "text-sky-400" : "text-zinc-500")} aria-hidden />
+      <span id={`${id}-sites-${key}-body`} className="min-w-0">
+        <span id={`${id}-sites-${key}-label`} className="block text-xs text-zinc-100">
+          {label}
+        </span>
+        <span id={`${id}-sites-${key}-hint`} className="block text-[11px] text-zinc-500">
+          {hint}
+        </span>
+      </span>
+    </button>
+  );
 
   return (
     <div id={id}>
@@ -78,11 +97,25 @@ export function AgentAccessOptions({ id, access, onChange, scope, currentSite, b
             </span>
           </div>
           <div id={`${id}-sites`} role="radiogroup" aria-label="Websites" className="mb-2 flex flex-col gap-1">
-            {siteOption("site", AppWindow, site ? `This site: ${site}` : "This site", "Only pages on this site. Leaving it is refused.")}
-            {siteOption("browser", Globe, "Whole browser", "Any site automation may use. Blocked sites stay off.")}
+            {scopeOption("site", AppWindow, site ? `This site: ${site}` : "This site", "Only pages on this site. Leaving it is refused.", siteSelected, () => pickScope("site", false))}
+            {scopeOption("browser", Globe, "Whole browser", "Any site automation may use. Blocked sites stay off.", browserSelected, () => pickScope("browser", false))}
+            {scopeOption(
+              "browser-desktop",
+              Monitor,
+              "Browser + Desktop",
+              desktopBlocked ? blockedBySettings.desktop ?? "Off in Settings, under Automation." : "Any site, plus the desktop and the programs you allow.",
+              desktopSelected,
+              () => pickScope("browser", true),
+              desktopBlocked,
+            )}
           </div>
+          {access.desktop && !desktopBlocked ? (
+            <ul id={`${id}-desktop`} className="mb-2">
+              <DesktopPicker id={`${id}-desktop-picker`} access={access} onChange={onChange} />
+            </ul>
+          ) : null}
           <ul id={`${id}-toggles`} className="flex flex-col border-t border-zinc-800 pt-1.5">
-            {ACCESS_TOGGLES.filter((item) => item.key !== "desktop" || !blockedBySettings.desktop).map((item) => {
+            {ACCESS_TOGGLES.filter((item) => item.key !== "desktop" && item.key !== "passwordAutofill").map((item) => {
               const Icon = ICONS[item.key];
               const blocked = blockedBySettings[item.key];
               const needsTabs = item.key === "helpers" && !access.tabs;
@@ -124,9 +157,6 @@ export function AgentAccessOptions({ id, access, onChange, scope, currentSite, b
                     activeId={tabsState.activeId}
                     onChange={onChange}
                   />
-                ) : null}
-                {item.key === "desktop" && access.desktop && !blocked ? (
-                  <DesktopPicker id={`${id}-desktop-picker`} access={access} onChange={onChange} />
                 ) : null}
                 </Fragment>
               );
@@ -452,6 +482,9 @@ function ProgramPicker({ id, access, onChange }: DesktopPickerProps) {
     ...chosen.filter((item) => !programs.some((program) => sameProgram(item, program))),
     ...programs,
   ].filter((program) => {
+    if (program.hidden) {
+      return false;
+    }
     const needle = query.trim().toLowerCase();
     if (!needle) {
       return true;

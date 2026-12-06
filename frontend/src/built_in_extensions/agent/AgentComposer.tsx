@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent, type KeyboardEvent, type ClipboardEvent } from "react";
 import {
+  AppWindow,
   AtSign,
   BookOpen,
   Bug,
@@ -8,23 +9,19 @@ import {
   Database,
   FileText,
   Folder,
-  Hand,
-  KeyRound,
   Paperclip,
-  Rocket,
+  Plus,
   SendHorizontal,
-  Shield,
   Slash,
   Table2,
   Terminal,
   Workflow,
   X,
-  Zap,
 } from "lucide-react";
 import type {
   AgentAccess,
   AgentAttachment,
-  AgentAutonomy,
+  DesktopProgramRef,
   AgentPickedTarget,
   BoardFolder,
   BoardsSnapshot,
@@ -35,19 +32,19 @@ import type {
 } from "@type/browser";
 import { FavIcon } from "@/components/FavIcon";
 import { IconButton } from "@/components/IconButton";
-import { accessSummary } from "@/lib/agent-access";
-import { autonomyLabel } from "@/lib/agent-autonomy";
 import { commandMatches, type AgentCommand, type ComposerMode } from "@/lib/agent-commands";
 import {
   agentCaptureDiagnostics,
   automationsSnapshot,
   getDataset,
   listBoards,
+  listDesktopPrograms,
   onAutomationsChanged,
   onBoardsChanged,
   pickAgentFiles,
 } from "@/lib/browser-client";
 import { cn } from "@/lib/cn";
+import { focusRing } from "@/lib/focus-ring";
 import { useDismiss } from "@/lib/use-dismiss";
 import { inputClassName } from "./agent-styles";
 
@@ -89,25 +86,37 @@ type Props = {
   tabs?: TabInfo[];
   /** Earlier tasks, newest first, for the up arrow. */
   history?: string[];
-  onSubmit: (text: string, contextTabs: number[], attachments: AgentAttachment[], pinnedTargets?: AgentPickedTarget[]) => void;
+  onSubmit: (
+    text: string,
+    contextTabs: number[],
+    attachments: AgentAttachment[],
+    pinnedTargets?: AgentPickedTarget[],
+    programs?: DesktopProgramRef[],
+  ) => void;
   /** Populates and focuses the textarea when `key` changes. */
   prefill?: { text: string; key: number } | null;
   access?: AgentAccess;
-  autonomy?: AgentAutonomy;
+  /** Desktop use is allowed in Settings and turned on for this task. */
+  canMentionPrograms?: boolean;
   onOpenPrompt?: (prompt: string) => void;
   /** Opens the multi-model arena, seeded with the current draft text. */
   onOpenArena?: (draftText: string) => void;
   activeTabId?: number | null;
   onPickTarget?: (mode: "element" | "list") => Promise<AgentPickedTarget | null>;
   onFlashTarget?: (target: AgentPickedTarget) => void;
+  /** Clears the shown chat and focuses this input. */
+  onNewTask?: () => void;
 };
 
-type Mention = { id: number; token: string };
+type Mention =
+  | { kind: "tab"; id: number; token: string }
+  | { kind: "program"; id: string; token: string; program: DesktopProgramRef };
 
 type MentionItem =
   | { kind: "console"; id: "console" }
-  | { kind: "category"; id: "board" | "dataset" | "tab"; prefix: string; label: string; hint: string }
+  | { kind: "category"; id: "board" | "dataset" | "tab" | "program"; prefix: string; label: string; hint: string }
   | { kind: "tab"; id: string; tab: TabInfo }
+  | { kind: "program"; id: string; program: DesktopProgramRef }
   | { kind: "board"; id: string; folder: BoardFolder | null; label: string; pins: Pin[] }
   | { kind: "dataset"; id: string; dataset: DatasetInfo };
 
@@ -190,6 +199,33 @@ function mentionToken(tab: TabInfo) {
   return `@${title}`;
 }
 
+function programLabel(program: DesktopProgramRef) {
+  const name = program.name.trim() || program.exe.replace(/\.exe$/i, "");
+  return name.replace(/\s+/g, " ").trim();
+}
+
+function programToken(program: DesktopProgramRef) {
+  return `@${programLabel(program).slice(0, 40)}`;
+}
+
+function programDomId(exe: string) {
+  return exe.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "program";
+}
+
+function programMatches(program: DesktopProgramRef, needle: string) {
+  if (!needle) {
+    return true;
+  }
+  const name = programLabel(program).toLowerCase();
+  const exe = program.exe.toLowerCase();
+  return name.includes(needle) || exe.includes(needle) || exe.replace(/\.exe$/, "").includes(needle);
+}
+
+function isTerminalProgram(exe: string) {
+  const lower = exe.toLowerCase();
+  return lower === "cmd.exe" || lower === "powershell.exe" || lower === "pwsh.exe";
+}
+
 function safeSlug(name: string, fallback: string) {
   const slug = name
     .toLowerCase()
@@ -263,6 +299,7 @@ function findMenu(
   boards: BoardsSnapshot | null,
   datasets: DatasetInfo[] | null,
   mentions: Mention[],
+  programs: DesktopProgramRef[],
 ): Menu | null {
   if (mode !== "reply") {
     const flowMatch = /^\/flow(?:\s+([^\n]*))?$/i.exec(text);
@@ -342,6 +379,16 @@ function findMenu(
     return items.length > 0 ? { kind: "mention", items: items.slice(0, 8), at, caret } : null;
   }
 
+  if (programs.length > 0 && (needle === "program" || needle.startsWith("program:") || needle.startsWith("program "))) {
+    const sub = needle.replace(/^program[:\s]*/, "").trim();
+    for (const program of programs) {
+      if (programMatches(program, sub)) {
+        items.push({ kind: "program", id: program.exe.toLowerCase(), program });
+      }
+    }
+    return items.length > 0 ? { kind: "mention", items: items.slice(0, 8), at, caret } : null;
+  }
+
   if (hasActiveTab && (!needle || "console".includes(needle) || "diagnostics".includes(needle) || "errors".includes(needle))) {
     items.push({ kind: "console", id: "console" });
   }
@@ -362,6 +409,22 @@ function findMenu(
       label: "dataset",
       hint: datasetList.length > 0 ? `Attach one of ${datasetList.length} extracted datasets` : "Browse datasets",
     });
+  }
+  if (programs.length > 0 && (!needle || "program".startsWith(needle))) {
+    items.push({
+      kind: "category",
+      id: "program",
+      prefix: "@program:",
+      label: "program",
+      hint: "Any program. A mention allows one that Permissions has off or hidden",
+    });
+  }
+  if (needle) {
+    for (const program of programs) {
+      if (programMatches(program, needle)) {
+        items.push({ kind: "program", id: program.exe.toLowerCase(), program });
+      }
+    }
   }
   for (const tab of tabs) {
     if (!needle || tab.title.toLowerCase().includes(needle) || tab.url.toLowerCase().includes(needle)) {
@@ -452,12 +515,13 @@ export function AgentComposer({
   onSubmit,
   prefill = null,
   access,
-  autonomy,
+  canMentionPrograms = false,
   onOpenPrompt,
   onOpenArena,
   activeTabId = null,
   onPickTarget,
   onFlashTarget,
+  onNewTask,
 }: Props) {
   const input = useRef<HTMLTextAreaElement | null>(null);
   const fileInput = useRef<HTMLInputElement | null>(null);
@@ -491,10 +555,50 @@ export function AgentComposer({
 
   const resolvedTabId = activeTabId ?? tabs[0]?.id ?? null;
   const canPickTarget = !!onPickTarget && !disabled;
+  const [programCatalog, setProgramCatalog] = useState<DesktopProgramRef[] | null>(null);
+  useEffect(() => {
+    if (!canMentionPrograms) {
+      setProgramCatalog(null);
+      return;
+    }
+    let live = true;
+    void listDesktopPrograms()
+      .then((programs) => {
+        if (live) {
+          setProgramCatalog(programs);
+        }
+      })
+      .catch(() => {
+        if (live) {
+          setProgramCatalog([]);
+        }
+      });
+    return () => {
+      live = false;
+    };
+  }, [canMentionPrograms]);
+  const programMentions = canMentionPrograms
+    ? [...(programCatalog ?? access?.allowedPrograms ?? [])]
+        .filter((program) => program.exe && program.path)
+        .sort((left, right) => Number(!!right.hidden) - Number(!!left.hidden) || programLabel(left).localeCompare(programLabel(right)))
+    : [];
+  const permittedPrograms = new Set((access?.allowedPrograms ?? []).map((program) => program.exe.toLowerCase()));
   const menu =
     menuClosed || disabled
       ? null
-      : findMenu(text, caret, mode, tabs, flows, canPickTarget, resolvedTabId !== null, boards, datasets, mentions);
+      : findMenu(
+          text,
+          caret,
+          mode,
+          tabs,
+          flows,
+          canPickTarget,
+          resolvedTabId !== null,
+          boards,
+          datasets,
+          mentions,
+          programMentions,
+        );
   const menuSize = menu?.items.length ?? 0;
   const active = menuSize > 0 ? Math.min(highlight, menuSize - 1) : 0;
   const hasImages = attachments.some((item) => item.kind === "image");
@@ -770,8 +874,13 @@ export function AgentComposer({
       setAttachNote("Remove images or pick a vision model before sending.");
       return;
     }
-    const contextTabs = mentions.filter((mention) => value.includes(mention.token)).map((mention) => mention.id);
-    onSubmit(value, [...new Set(contextTabs)], attachments, pinnedTargets);
+    const contextTabs = mentions.flatMap((mention) =>
+      mention.kind === "tab" && value.includes(mention.token) ? [mention.id] : [],
+    );
+    const mentionedPrograms = mentions.flatMap((mention) =>
+      mention.kind === "program" && value.includes(mention.token) ? [mention.program] : [],
+    );
+    onSubmit(value, [...new Set(contextTabs)], attachments, pinnedTargets, mentionedPrograms);
     setText("");
     setAttachments([]);
     setPinnedTargets([]);
@@ -843,16 +952,30 @@ export function AgentComposer({
       void attachDataset(item.dataset);
       return;
     }
+    if (item.kind === "program") {
+      const token = programToken(item.program);
+      const next = `${text.slice(0, menu.at)}${token} ${text.slice(menu.caret)}`;
+      setText(next);
+      setMentions((previous) => [
+        ...previous.filter((mention) => !(mention.kind === "program" && mention.id === item.id)),
+        { kind: "program", id: item.id, token, program: item.program },
+      ]);
+      focusAt(menu.at + token.length + 1);
+      return;
+    }
     const tab = item.tab;
     const token = mentionToken(tab);
     const next = `${text.slice(0, menu.at)}${token} ${text.slice(menu.caret)}`;
     setText(next);
-    setMentions((previous) => [...previous.filter((mention) => mention.id !== tab.id), { id: tab.id, token }]);
+    setMentions((previous) => [
+      ...previous.filter((mention) => !(mention.kind === "tab" && mention.id === tab.id)),
+      { kind: "tab", id: tab.id, token },
+    ]);
     focusAt(menu.at + token.length + 1);
   };
 
   const removeMention = (mention: Mention) => {
-    setMentions((previous) => previous.filter((entry) => entry.id !== mention.id));
+    setMentions((previous) => previous.filter((entry) => entry.kind !== mention.kind || entry.id !== mention.id));
     const next = removeMentionToken(text, mention.token);
     setText(next);
     focusAt(next.length);
@@ -936,8 +1059,6 @@ export function AgentComposer({
     void addAttachments(event.dataTransfer.files);
   };
 
-  const AutonomyIcon = autonomy === "full" ? Rocket : autonomy === "auto" ? Zap : Hand;
-
   return (
     <div id="agent-composer" className="flex flex-col gap-1.5">
       {attachments.length > 0 ? (
@@ -976,28 +1097,42 @@ export function AgentComposer({
         <div id="agent-composer-mentions" className="flex flex-wrap items-center gap-1 text-[10px] text-zinc-400">
           <span className="flex items-center gap-1 text-zinc-500">
             <AtSign id="agent-composer-mentions-icon" className="size-3" aria-hidden />
-            Context tabs:
+            {activeMentions.every((mention) => mention.kind === "program")
+              ? "Programs:"
+              : activeMentions.every((mention) => mention.kind === "tab")
+                ? "Context tabs:"
+                : "Context:"}
           </span>
           {activeMentions.map((mention) => {
-            const tab = tabs.find((item) => item.id === mention.id);
+            const tab = mention.kind === "tab" ? tabs.find((item) => item.id === mention.id) : undefined;
+            const chipId =
+              mention.kind === "program"
+                ? `agent-composer-mention-program-${programDomId(mention.id)}`
+                : `agent-composer-mention-tab-${mention.id}`;
             return (
               <span
-                id={`agent-composer-mention-${mention.id}`}
-                key={mention.id}
+                id={chipId}
+                key={`${mention.kind}-${mention.id}`}
                 className="inline-flex max-w-44 items-center gap-1 rounded-md bg-zinc-900 px-1.5 py-0.5 text-[11px] text-zinc-200 ring-1 ring-zinc-700"
               >
-                {tab ? (
-                  <FavIcon id={`agent-composer-mention-${mention.id}-icon`} url={tab.url} src={tab.favicon} className="size-3 shrink-0" />
+                {mention.kind === "program" ? (
+                  isTerminalProgram(mention.id) ? (
+                    <Terminal id={`${chipId}-icon`} className="size-3 shrink-0 text-amber-300" aria-hidden />
+                  ) : (
+                    <AppWindow id={`${chipId}-icon`} className="size-3 shrink-0 text-sky-400" aria-hidden />
+                  )
+                ) : tab ? (
+                  <FavIcon id={`${chipId}-icon`} url={tab.url} src={tab.favicon} className="size-3 shrink-0" />
                 ) : (
-                  <AtSign id={`agent-composer-mention-${mention.id}-icon`} className="size-3 shrink-0 text-sky-400" aria-hidden />
+                  <AtSign id={`${chipId}-icon`} className="size-3 shrink-0 text-sky-400" aria-hidden />
                 )}
-                <span id={`agent-composer-mention-${mention.id}-label`} className="truncate">
+                <span id={`${chipId}-label`} className="truncate">
                   {mention.token.slice(1)}
                 </span>
                 <button
-                  id={`agent-composer-mention-${mention.id}-remove`}
+                  id={`${chipId}-remove`}
                   type="button"
-                  aria-label={`Remove ${mention.token.slice(1)} context tab`}
+                  aria-label={`Remove ${mention.token.slice(1)}`}
                   className="flex size-3.5 shrink-0 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
                   onClick={() => removeMention(mention)}
                 >
@@ -1228,9 +1363,11 @@ export function AgentComposer({
                             onClick={() => pick(index)}
                           >
                             {item.id === "board" ? (
-                              <Folder className="mt-0.5 size-3.5 shrink-0 text-sky-400" aria-hidden />
+                              <Folder id={`agent-composer-menu-cat-${item.id}-icon`} className="mt-0.5 size-3.5 shrink-0 text-sky-400" aria-hidden />
+                            ) : item.id === "program" ? (
+                              <AppWindow id={`agent-composer-menu-cat-${item.id}-icon`} className="mt-0.5 size-3.5 shrink-0 text-sky-400" aria-hidden />
                             ) : (
-                              <Database className="mt-0.5 size-3.5 shrink-0 text-teal-400" aria-hidden />
+                              <Database id={`agent-composer-menu-cat-${item.id}-icon`} className="mt-0.5 size-3.5 shrink-0 text-teal-400" aria-hidden />
                             )}
                             <span className="min-w-0 flex-1">
                               <span className="flex items-center justify-between gap-2 text-xs font-medium text-zinc-100">
@@ -1277,6 +1414,37 @@ export function AgentComposer({
                             <Database className="size-3.5 shrink-0 text-teal-400" aria-hidden />
                             <span className="min-w-0 flex-1 truncate text-xs text-zinc-100">{item.dataset.name}</span>
                             <span className="shrink-0 text-[10px] text-zinc-500">{item.dataset.rows} rows</span>
+                          </button>
+                        </li>
+                      );
+                    }
+                    if (item.kind === "program") {
+                      const programId = programDomId(item.program.exe);
+                      const label = programLabel(item.program);
+                      return (
+                        <li id={`agent-composer-menu-program-${programId}`} key={`program-${item.id}`} role="option" aria-selected={index === active}>
+                          <button
+                            id={`agent-composer-menu-program-${programId}-button`}
+                            type="button"
+                            className={cn("flex w-full items-center gap-2 rounded px-2 py-1 text-left", index === active ? "bg-zinc-800" : "hover:bg-zinc-800/60")}
+                            onMouseDown={(event) => event.preventDefault()}
+                            onMouseEnter={() => setHighlight(index)}
+                            onClick={() => pick(index)}
+                          >
+                            {isTerminalProgram(item.program.exe) ? (
+                              <Terminal id={`agent-composer-menu-program-${programId}-icon`} className="size-3.5 shrink-0 text-amber-300" aria-hidden />
+                            ) : (
+                              <AppWindow id={`agent-composer-menu-program-${programId}-icon`} className="size-3.5 shrink-0 text-sky-400" aria-hidden />
+                            )}
+                            <span id={`agent-composer-menu-program-${programId}-title`} className="min-w-0 flex-1 truncate text-xs text-zinc-100">
+                              {label}
+                            </span>
+                            {item.program.hidden || !permittedPrograms.has(item.program.exe.toLowerCase()) ? (
+                              <span id={`agent-composer-menu-program-${programId}-allow`} className="shrink-0 text-[10px] text-amber-300">
+                                Allow
+                              </span>
+                            ) : null}
+                            <span className="shrink-0 text-[10px] text-zinc-500">{item.program.exe}</span>
                           </button>
                         </li>
                       );
@@ -1392,7 +1560,11 @@ export function AgentComposer({
           rows={3}
           value={text}
           disabled={disabled}
-          placeholder={PLACEHOLDERS[mode]}
+          placeholder={
+            mode === "start" && canMentionPrograms
+              ? "What should the agent do? @ adds a tab or program, / shows commands"
+              : PLACEHOLDERS[mode]
+          }
           onChange={(event) => {
             setText(event.target.value);
             setCaret(event.target.selectionStart);
@@ -1417,112 +1589,98 @@ export function AgentComposer({
             event.target.value = "";
           }}
         />
-        <IconButton
-          id="agent-composer-prompts"
-          label="Prompt library"
-          className={cn("absolute bottom-1.5 size-7", onPickTarget ? "right-[126px]" : "right-[96px]")}
-          active={promptMenuOpen}
-          disabled={disabled}
-          onClick={() => {
-            if (!promptMenuOpen) {
-              setSavedPrompts(loadPromptLibrary());
-            }
-            setPromptMenuOpen((open) => !open);
-          }}
-        >
-          <BookOpen id="agent-composer-prompts-icon" aria-hidden />
-        </IconButton>
-        {onOpenArena ? (
-          <IconButton
-            id="agent-composer-arena"
-            label="Arena: compare models or tabs"
-            className={cn("absolute bottom-1.5 size-7", onPickTarget ? "right-[156px]" : "right-[126px]")}
-            disabled={disabled}
-            onClick={() => onOpenArena(text.trim())}
-          >
-            <Columns2 id="agent-composer-arena-icon" aria-hidden />
-          </IconButton>
-        ) : null}
-        {onPickTarget ? (
-          <IconButton
-            id="agent-composer-target-picker"
-            label="Pick element or list on page (#)"
-            className="absolute bottom-1.5 right-[96px] size-7"
-            active={targetMenuOpen || !!pickingMode}
-            disabled={disabled || !!pickingMode}
-            onClick={() => setTargetMenuOpen((open) => !open)}
-          >
-            <Crosshair id="agent-composer-target-picker-icon" aria-hidden />
-          </IconButton>
-        ) : null}
-        <IconButton
-          id="agent-composer-diagnostics"
-          label="Attach page diagnostics (@console)"
-          className="absolute bottom-1.5 right-[66px] size-7"
-          active={capturingDiagnostics}
-          disabled={disabled || resolvedTabId === null || capturingDiagnostics}
-          onClick={() => void attachDiagnostics()}
-        >
-          <Bug id="agent-composer-diagnostics-icon" aria-hidden />
-        </IconButton>
-        <IconButton
-          id="agent-composer-attach"
-          label="Attach files"
-          className="absolute bottom-1.5 right-9 size-7"
-          disabled={disabled || attachments.length >= MAX_ATTACHMENTS}
-          onClick={() => void pickFiles()}
-        >
-          <Paperclip id="agent-composer-attach-icon" aria-hidden />
-        </IconButton>
-        <IconButton
-          id="agent-composer-send"
-          label={mode === "start" ? "Start (Enter)" : "Send (Enter)"}
-          className="absolute bottom-1.5 right-1.5 size-7"
-          disabled={disabled || (!text.trim() && attachments.length === 0 && pinnedTargets.length === 0) || (hasImages && !allowImages)}
-          onClick={send}
-        >
-          <SendHorizontal id="agent-composer-send-icon" aria-hidden />
-        </IconButton>
-      </div>
-      {autonomy || access ? (
-        <div id="agent-composer-status" className="flex flex-wrap items-center gap-1.5 text-[10px] text-zinc-400">
-          {autonomy ? (
-            <span
-              id="agent-composer-status-autonomy"
-              className={cn(
-                "inline-flex items-center gap-1 rounded px-1.5 py-0.5 ring-1",
-                autonomy === "full"
-                  ? "bg-fuchsia-950/50 text-fuchsia-200 ring-fuchsia-900/60"
-                  : autonomy === "auto"
-                    ? "bg-sky-950/50 text-sky-300 ring-sky-900/60"
-                    : "bg-zinc-900 text-zinc-300 ring-zinc-800",
-              )}
+        <div id="agent-composer-tools" className="absolute inset-x-1 bottom-1 grid grid-cols-[1fr_auto_1fr] items-center pb-[3px]">
+          <div id="agent-composer-tools-start" className="flex items-center">
+            {onOpenArena ? (
+              <IconButton
+                id="agent-composer-arena"
+                label="Arena: compare models or tabs"
+                className="size-7"
+                disabled={disabled}
+                onClick={() => onOpenArena(text.trim())}
+              >
+                <Columns2 id="agent-composer-arena-icon" aria-hidden />
+              </IconButton>
+            ) : null}
+            <IconButton
+              id="agent-composer-prompts"
+              label="Prompt library"
+              className="size-7"
+              active={promptMenuOpen}
+              disabled={disabled}
+              onClick={() => {
+                if (!promptMenuOpen) {
+                  setSavedPrompts(loadPromptLibrary());
+                }
+                setPromptMenuOpen((open) => !open);
+              }}
             >
-              <AutonomyIcon id="agent-composer-status-autonomy-icon" className="size-2.5 shrink-0" aria-hidden />
-              {autonomyLabel(autonomy)}
-            </span>
-          ) : null}
-          {access ? (
-            <span
-              id="agent-composer-status-access"
-              className="inline-flex items-center gap-1 rounded bg-zinc-900 px-1.5 py-0.5 text-zinc-400 ring-1 ring-zinc-800"
+              <BookOpen id="agent-composer-prompts-icon" aria-hidden />
+            </IconButton>
+            {onPickTarget ? (
+              <IconButton
+                id="agent-composer-target-picker"
+                label="Pick element or list on page (#)"
+                className="size-7"
+                active={targetMenuOpen || !!pickingMode}
+                disabled={disabled || !!pickingMode}
+                onClick={() => setTargetMenuOpen((open) => !open)}
+              >
+                <Crosshair id="agent-composer-target-picker-icon" aria-hidden />
+              </IconButton>
+            ) : null}
+            <IconButton
+              id="agent-composer-diagnostics"
+              label="Attach page diagnostics (@console)"
+              className="size-7"
+              active={capturingDiagnostics}
+              disabled={disabled || resolvedTabId === null || capturingDiagnostics}
+              onClick={() => void attachDiagnostics()}
             >
-              <Shield id="agent-composer-status-access-icon" className="size-2.5 shrink-0 text-zinc-500" aria-hidden />
-              {accessSummary(access)}
-            </span>
-          ) : null}
-          {access?.passwordAutofill ? (
-            <span
-              id="agent-composer-status-autofill"
-              className="inline-flex items-center gap-1 rounded bg-amber-950/40 px-1.5 py-0.5 text-amber-200 ring-1 ring-amber-800/60"
-              title="Password manager autofill enabled"
+              <Bug id="agent-composer-diagnostics-icon" aria-hidden />
+            </IconButton>
+            <IconButton
+              id="agent-composer-attach"
+              label="Attach files"
+              className="size-7"
+              disabled={disabled || attachments.length >= MAX_ATTACHMENTS}
+              onClick={() => void pickFiles()}
             >
-              <KeyRound id="agent-composer-status-autofill-icon" className="size-2.5 shrink-0" aria-hidden />
-              Password autofill
-            </span>
-          ) : null}
+              <Paperclip id="agent-composer-attach-icon" aria-hidden />
+            </IconButton>
+          </div>
+          <div id="agent-composer-tools-center" className="flex justify-center">
+            {onNewTask ? (
+              <button
+                id="agent-composer-new"
+                type="button"
+                title="New chat"
+                aria-label="New chat"
+                disabled={disabled}
+                className={cn(
+                  "inline-flex h-7 items-center gap-1 rounded-full px-2 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100 disabled:pointer-events-none disabled:opacity-35",
+                  focusRing,
+                )}
+                onClick={onNewTask}
+              >
+                <Plus id="agent-composer-new-icon" className="size-3.5" aria-hidden />
+                <span id="agent-composer-new-label">New chat</span>
+              </button>
+            ) : null}
+          </div>
+          <div id="agent-composer-tools-end" className="flex justify-end">
+            <IconButton
+              id="agent-composer-send"
+              label={mode === "start" ? "Start (Enter)" : "Send (Enter)"}
+              className="size-7"
+              disabled={disabled || (!text.trim() && attachments.length === 0 && pinnedTargets.length === 0) || (hasImages && !allowImages)}
+              onClick={send}
+            >
+              <SendHorizontal id="agent-composer-send-icon" aria-hidden />
+            </IconButton>
+          </div>
         </div>
-      ) : null}
+      </div>
     </div>
   );
 }

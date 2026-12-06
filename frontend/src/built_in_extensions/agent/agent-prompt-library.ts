@@ -1,4 +1,5 @@
-import type { AgentAutonomy } from "@type/browser";
+import type { AgentAccess, AgentAutonomy } from "@type/browser";
+import { withDefaults } from "@/lib/agent-access";
 
 export type PromptCategory = "Research" | "Extract" | "Automate" | "Verify" | "Custom";
 
@@ -8,6 +9,8 @@ export type PromptTemplate = {
   category: PromptCategory;
   prompt: string;
   autonomy?: AgentAutonomy;
+  /** Permissions to apply when this prompt is filled or run. Omitted prompts keep the current ones. */
+  access?: AgentAccess;
   description: string;
   builtIn?: boolean;
 };
@@ -113,6 +116,7 @@ function sanitizePrompt(raw: unknown): PromptTemplate | null {
     ? (candidate.autonomy as AgentAutonomy)
     : undefined;
   const description = typeof candidate.description === "string" ? candidate.description.trim() : "";
+  const access = snapshotAccess(candidate.access);
 
   return {
     id,
@@ -120,8 +124,31 @@ function sanitizePrompt(raw: unknown): PromptTemplate | null {
     category,
     prompt,
     ...(autonomy ? { autonomy } : {}),
+    ...(access ? { access } : {}),
     description,
     builtIn: false,
+  };
+}
+
+/** A permissions snapshot for a saved prompt. Tab picks are left out; those ids do not last. */
+export function snapshotAccess(raw: unknown): AgentAccess | undefined {
+  if (!raw || typeof raw !== "object") {
+    return undefined;
+  }
+  const value = raw as Partial<AgentAccess>;
+  if (value.sites !== "site" && value.sites !== "browser") {
+    return undefined;
+  }
+  const access = withDefaults(value);
+  return {
+    ...access,
+    allowedTabs: [],
+    allowedPrograms: (access.allowedPrograms ?? []).map(({ name, exe, path, hidden }) => ({
+      name,
+      exe,
+      path,
+      ...(hidden ? { hidden: true } : {}),
+    })),
   };
 }
 
@@ -161,12 +188,14 @@ export function loadSavedPrompts(): PromptTemplate[] {
 export function savePromptTemplate(item: Omit<PromptTemplate, "id" | "builtIn"> & { id?: string }): PromptTemplate[] {
   const existing = loadSavedPrompts();
   const targetId = item.id?.trim() || createPromptId();
+  const access = snapshotAccess(item.access);
   const normalized: PromptTemplate = {
     id: targetId,
     title: item.title.trim(),
     category: VALID_CATEGORIES.has(item.category) ? item.category : "Custom",
     prompt: item.prompt.trim(),
     ...(item.autonomy && VALID_AUTONOMIES.has(item.autonomy) ? { autonomy: item.autonomy } : {}),
+    ...(access ? { access } : {}),
     description: item.description.trim(),
     builtIn: false,
   };

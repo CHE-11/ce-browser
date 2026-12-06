@@ -9,6 +9,7 @@ import { applyZoom, readZoom } from "./lib/zoom";
 import { PanelSurface } from "./components/PanelDock";
 import { AgentPage } from "./built_in_extensions/agent/Agent.page";
 import { AgentPanelPage } from "./built_in_extensions/agent/AgentPanel.page";
+import { DesktopHudPage } from "./built_in_extensions/agent/DesktopHud.page";
 import { AutomationsPage } from "./built_in_extensions/automation/Automations.page";
 import { AutomationsPanelPage } from "./built_in_extensions/automation/AutomationsPanel.page";
 import { CaptureEditorPage } from "./built_in_extensions/capture-editor/CaptureEditor.page";
@@ -114,7 +115,7 @@ function App() {
       return <AgentPage params={route.params} />;
     case "agent-panel":
       return (
-        <PanelSurface>
+        <PanelSurface bootLabel="Agent">
           <AgentPanelPage />
         </PanelSurface>
       );
@@ -142,6 +143,8 @@ function App() {
       return <DebugHudPage />;
     case "debug-outline":
       return <DebugOutlinePage params={route.params} />;
+    case "desktop-hud":
+      return <DesktopHudPage />;
     default:
       return <BookmarksPage />;
   }

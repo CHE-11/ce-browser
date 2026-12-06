@@ -31,6 +31,12 @@ pub struct DesktopProgramRef {
     pub exe: String,
     /// Absolute path that `open_program` launches. Never taken from the model.
     pub path: String,
+    /// Left out of the permissions list. An @ mention can still allow it for one task.
+    #[serde(default)]
+    pub hidden: bool,
+    /// This task's @ mention allows the program even when Permissions does not.
+    #[serde(default)]
+    pub mentioned: bool,
 }
 
 /// Drops unsafe, duplicate, and extra entries. Older files that omit the list stay empty.
@@ -98,7 +104,7 @@ pub fn match_program<'a>(
 pub fn controls_window(program: &DesktopProgramRef, window_exe: &str) -> bool {
     program.exe.eq_ignore_ascii_case(window_exe)
         && program.exe.to_ascii_lowercase().ends_with(".exe")
-        && !is_shell_host(&program.exe)
+        && (!is_shell_host(&program.exe) || terminal_program(&program.exe) || program.mentioned)
 }
 
 /// Starts the program the user saved. The path is the one from Permissions, not the model.
@@ -122,16 +128,8 @@ pub fn list() -> Vec<DesktopProgramRef> {
     }
     let mut found = Vec::new();
     let mut seen = HashSet::new();
-    for folder in [
-        known_folder(&FOLDERID_Programs),
-        known_folder(&FOLDERID_CommonPrograms),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        let mut visits = 0usize;
-        walk_shortcuts(&folder, &mut found, &mut seen, &mut visits);
-    }
+    // System apps go in first so Command Prompt and PowerShell stay on the list
+    // when the Start menu has more shortcuts than the cap.
     for (name, file) in system_apps() {
         let path = PathBuf::from(file);
         if !path.is_file() {
@@ -147,8 +145,19 @@ pub fn list() -> Vec<DesktopProgramRef> {
                 name: name.to_string(),
                 exe: exe.to_string(),
                 path: path.display().to_string(),
+                ..Default::default()
             },
         );
+    }
+    for folder in [
+        known_folder(&FOLDERID_Programs),
+        known_folder(&FOLDERID_CommonPrograms),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let mut visits = 0usize;
+        walk_shortcuts(&folder, &mut found, &mut seen, &mut visits);
     }
     found.sort_by(|left, right| {
         left.name
@@ -156,6 +165,27 @@ pub fn list() -> Vec<DesktopProgramRef> {
             .cmp(&right.name.to_ascii_lowercase())
     });
     found.truncate(LIST_LIMIT);
+    // Shell hosts stay out of the permissions checkboxes. An @ mention can still grant one.
+    for (name, file) in hidden_programs() {
+        let path = PathBuf::from(&file);
+        if !path.is_file() {
+            continue;
+        }
+        let Some(exe) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let key = exe.to_ascii_lowercase();
+        if !seen.insert(key) {
+            continue;
+        }
+        found.push(DesktopProgramRef {
+            name: name.to_string(),
+            exe: exe.to_string(),
+            path: path.display().to_string(),
+            hidden: true,
+            ..Default::default()
+        });
+    }
     found
 }
 
@@ -214,6 +244,14 @@ fn is_shell_host(exe: &str) -> bool {
     )
 }
 
+/// Command Prompt and PowerShell are programs the user can allow. Other shell hosts stay hidden.
+fn terminal_program(exe: &str) -> bool {
+    matches!(
+        exe.to_ascii_lowercase().as_str(),
+        "cmd.exe" | "powershell.exe" | "pwsh.exe"
+    )
+}
+
 fn display_name(program: &DesktopProgramRef) -> &str {
     if program.name.is_empty() {
         program.exe.as_str()
@@ -224,7 +262,7 @@ fn display_name(program: &DesktopProgramRef) -> &str {
 
 fn system_apps() -> Vec<(String, String)> {
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
-    [
+    let mut apps = [
         ("Notepad", "notepad.exe"),
         ("Paint", "mspaint.exe"),
         ("Calculator", "calc.exe"),
@@ -234,6 +272,40 @@ fn system_apps() -> Vec<(String, String)> {
     ]
     .into_iter()
     .map(|(name, file)| (name.to_string(), format!(r"{root}\System32\{file}")))
+    .collect::<Vec<_>>();
+    apps.push((
+        "Command Prompt".to_string(),
+        format!(r"{root}\System32\cmd.exe"),
+    ));
+    apps.push((
+        "Windows PowerShell".to_string(),
+        format!(r"{root}\System32\WindowsPowerShell\v1.0\powershell.exe"),
+    ));
+    for path in [
+        r"C:\Program Files\PowerShell\7\pwsh.exe",
+        r"C:\Program Files\PowerShell\7-preview\pwsh.exe",
+    ] {
+        if Path::new(path).is_file() {
+            apps.push(("PowerShell".to_string(), path.to_string()));
+            break;
+        }
+    }
+    apps
+}
+
+/// Programs the permissions list does not offer. Mentioning one allows it for that task.
+fn hidden_programs() -> Vec<(String, String)> {
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+    [
+        ("File Explorer", format!(r"{root}\explorer.exe")),
+        ("Windows Script Host", format!(r"{root}\System32\wscript.exe")),
+        ("Console Script Host", format!(r"{root}\System32\cscript.exe")),
+        ("RunDLL", format!(r"{root}\System32\rundll32.exe")),
+        ("Regsvr32", format!(r"{root}\System32\regsvr32.exe")),
+        ("Windows Installer", format!(r"{root}\System32\msiexec.exe")),
+    ]
+    .into_iter()
+    .map(|(name, path)| (name.to_string(), path))
     .collect()
 }
 
@@ -303,11 +375,15 @@ fn shortcut_program(link_path: &Path) -> Option<DesktopProgramRef> {
         .unwrap_or("")
         .to_string();
     let lower = target_exe.to_ascii_lowercase();
-    if lower.ends_with(".exe") && target_path.is_file() && !is_shell_host(&target_exe) {
+    if lower.ends_with(".exe")
+        && target_path.is_file()
+        && (!is_shell_host(&target_exe) || terminal_program(&target_exe))
+    {
         return Some(DesktopProgramRef {
             name: name.to_string(),
             exe: target_exe,
             path: target_path.display().to_string(),
+            ..Default::default()
         });
     }
     let app_folder = arguments.to_ascii_lowercase().contains("appsfolder")
@@ -320,6 +396,7 @@ fn shortcut_program(link_path: &Path) -> Option<DesktopProgramRef> {
         name: name.to_string(),
         exe,
         path: link_path.display().to_string(),
+        ..Default::default()
     })
 }
 
@@ -405,6 +482,7 @@ mod tests {
             name: name.into(),
             exe: exe.into(),
             path: path.into(),
+            ..Default::default()
         }
     }
 
@@ -422,7 +500,7 @@ mod tests {
             program("Climb", "paint.exe", r"C:\Windows\..\paint.exe"),
             program("Mismatch", "paint.exe", r"C:\Windows\System32\notepad.exe"),
         ];
-        // cmd.exe is a shell host, but a user-saved absolute exe is still a chosen program.
+        // Command Prompt is a program the user can allow and then control.
         normalize(&mut programs);
         assert_eq!(programs.len(), 2);
         assert_eq!(programs[0].name, "Notepad");
@@ -432,6 +510,13 @@ mod tests {
         assert_eq!(match_program(&programs, "notepad").unwrap().name, "Notepad");
         assert!(match_program(&programs, "Paint").is_err());
         assert!(controls_window(&programs[0], "notepad.exe"));
-        assert!(!controls_window(&programs[1], "cmd.exe"));
+        assert!(controls_window(&programs[1], "cmd.exe"));
+        let explorer = program("Explorer", "explorer.exe", r"C:\Windows\explorer.exe");
+        assert!(!controls_window(&explorer, "explorer.exe"));
+        let mentioned = DesktopProgramRef {
+            mentioned: true,
+            ..explorer
+        };
+        assert!(controls_window(&mentioned, "explorer.exe"));
     }
 }

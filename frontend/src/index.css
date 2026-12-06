@@ -435,6 +435,34 @@ html[data-toast="true"] #root {
   background: transparent !important;
 }
 
+html[data-desktop-hud="true"],
+html[data-desktop-hud="true"] body,
+html[data-desktop-hud="true"] #root {
+  overflow: hidden;
+  background: #07080c;
+  user-select: none;
+}
+
+@keyframes desktop-hud-scan {
+  0% {
+    transform: translateX(-160%);
+  }
+  100% {
+    transform: translateX(480%);
+  }
+}
+
+#desktop-hud-scan {
+  animation: desktop-hud-scan 2.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #desktop-hud-beacon-ping,
+  #desktop-hud-scan {
+    animation: none;
+  }
+}
+
 #root {
   height: 100%;
 }

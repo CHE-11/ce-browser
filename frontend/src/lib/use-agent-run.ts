@@ -10,7 +10,7 @@ import type {
   AssertionSpec,
   ForkOptions,
 } from "@type/browser";
-import { DEFAULT_ACCESS, withDefaults } from "./agent-access";
+import { DEFAULT_ACCESS, viewOnlyAccess, withDefaults } from "./agent-access";
 import { applyProfile, detectProfile, profileById } from "./agent-profiles";
 import {
   agentAllowRisk,
@@ -45,8 +45,12 @@ import { useAgentRuns, useSettings, useTabs } from "./use-browser";
 const OPTIONS_KEY = "ce-agent-panel-options";
 const TAB_RUNS_KEY = "ce-agent-panel-tab-runs";
 
+export type AgentChatMode = "ask" | "agent";
+
 /** How the next task starts. */
 export type AgentDraftOptions = {
+  /** Ask looks at the current page. Agent acts within the permissions. */
+  mode: AgentChatMode;
   autonomy: AgentAutonomy;
   /** Model override for the next task. Empty means use Settings. */
   model: string;
@@ -121,6 +125,7 @@ function loadOptions(): Partial<AgentDraftOptions> {
     const nonNegativeNum = (value: unknown) =>
       typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
     return {
+      mode: saved.mode === "ask" || saved.mode === "agent" ? saved.mode : undefined,
       autonomy: saved.autonomy === "ask" || saved.autonomy === "auto" || saved.autonomy === "full" ? saved.autonomy : undefined,
       model: typeof saved.model === "string" ? saved.model : undefined,
       access: saved.access && typeof saved.access === "object" ? withDefaults({ ...saved.access, site: "" }) : undefined,
@@ -217,6 +222,7 @@ export function useAgentRun() {
   const cached = listed ? details[listed.id] : undefined;
   const run = listed && missingSteps && cached ? { ...listed, steps: cached.steps } : listed;
   const draft: AgentDraftOptions = {
+    mode: options.mode ?? "agent",
     autonomy: options.autonomy ?? settings?.automation.defaultAutonomy ?? "ask",
     model: options.model ?? "",
     access: options.access ?? DEFAULT_ACCESS,
@@ -359,7 +365,8 @@ export function useAgentRun() {
         setError("Open a tab for the agent to work in.");
         return;
       }
-      const resolvedAccess = { ...(accessOverride ?? draft.access), site: "" };
+      const resolvedAccess =
+        draft.mode === "ask" ? viewOnlyAccess("") : { ...(accessOverride ?? draft.access), site: "" };
       const resolvedAutonomy = autonomy ?? draft.autonomy;
       const detectedProfile = detectProfile(resolvedAccess, resolvedAutonomy);
       const id = await agentStart(tabId, goal, {

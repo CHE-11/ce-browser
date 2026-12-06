@@ -74,7 +74,11 @@ fn access_text(auto: &AutomationSettings, access: &AgentAccess, nav_domain: &str
             ids.join(", ")
         ));
     }
-    if access.read_only {
+    if access.view_only {
+        out.push_str(
+            " Ask mode is on: you may only view the current page. Read it and scroll it, then answer. Clicking, typing, navigating, other tabs, files, and the desktop are refused.",
+        );
+    } else if access.read_only {
         out.push_str(
             " Read-only mode is on: you may read pages, scroll, navigate, and extract data, but clicking, typing, submitting forms, running scripts/flows, saving files, and changing browser data are disabled.",
         );
@@ -189,17 +193,23 @@ Autonomy for this run: {level}",
                 .collect::<Vec<_>>()
                 .join(", ");
             format!(
-                "You may open only these programs, with open_program: {names}. Anything else is refused."
+                "You may open only these programs, with open_program: {names}. Anything else is refused. An @name in the task allows that program even when Permissions has it off. Call open_program with that name when the task needs it open."
             )
         };
         out.push_str(&format!(
-            "\n\nDesktop: {scope} {programs} Call read_screen first. It lists controls as [d1] role \"name\". click_control and type_control use refs from the latest read_screen only. Prefer those refs. Call look_screen only when the target has no ref, such as a canvas, image, or custom-drawn control. click_screen, drag_screen and scroll_screen use pixels of the latest look_screen image. focus_window, key_screen, type_screen and list_windows are available. The first desktop action waits for the user."
+            "\n\nDesktop: {scope} {programs} Call read_screen first. It lists controls as [d1] role \"name\". click_control and type_control use refs from the latest read_screen only. Prefer those refs. Call look_screen only when the target has no ref, such as a canvas, image, or custom-drawn control. click_screen, drag_screen and scroll_screen use pixels of the latest look_screen image. focus_window, key_screen, type_screen and list_windows are available. The first desktop action waits for the user. A bar at the bottom of the screen says IN PROGRESS. That is the user's stop control. Never click it."
         ));
     }
     if access.password_autofill {
         out.push_str("\n\nPassword autofill: call autofill_password on a login field (or click a password manager's inline autofill menu) to let Bitwarden or another password manager fill credentials. Passwords stay hidden and are never readable.");
     }
     let mut selection = memory::PromptMemorySelection::default();
+    let web = url.starts_with("http://") || url.starts_with("https://") || url.starts_with("file:");
+    if !web {
+        out.push_str(
+            "\n\nNo web page is attached. This is a conversation. Answer the user and call done. Do not read, click, or navigate the browser's own pages, and do not open or switch to a tab unless the user asked you to use one.",
+        );
+    }
     if auto.agent_memory && access.memory {
         out.push_str("\n\nMemory: call remember to keep a lasting fact about the user or a site, such as a preference, an account name or how a site works. Call recall to look notes up. Don't store secrets.");
         selection = memory::retrieve_for_prompt(app, url, goal);

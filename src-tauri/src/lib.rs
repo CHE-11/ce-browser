@@ -2775,8 +2775,15 @@ async fn agent_demo_start(
     app: AppHandle,
     tab_id: u32,
     goal: String,
+    scope: Option<String>,
+    tab_ids: Option<Vec<u32>>,
 ) -> Result<automation::recorder::AgentDemoState, String> {
-    blocking(move || automation::recorder::start_demonstration(&app, tab_id, &goal)).await
+    let scope = scope.unwrap_or_default();
+    let tab_ids = tab_ids.unwrap_or_default();
+    blocking(move || {
+        automation::recorder::start_demonstration(&app, tab_id, &goal, &scope, &tab_ids)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -3016,6 +3023,11 @@ async fn playbook_import_commit(
 #[tauri::command]
 fn agent_stop(app: AppHandle, run_id: u32) {
     automation::agent::stop(&app, run_id);
+}
+
+#[tauri::command]
+fn agent_stop_desktop(app: AppHandle) -> bool {
+    automation::agent::stop_desktop(&app)
 }
 
 #[tauri::command]
@@ -3615,6 +3627,7 @@ pub fn run() {
             extension_popouts::start(&handle);
             host_extensions::start(&handle);
             system::start(&handle);
+            automation::desktop_hud::start(&handle);
             update::start(&handle);
             prices::start(&handle);
             extension_store::start(&handle);
@@ -4120,6 +4133,7 @@ pub fn run() {
             playbook_import_preview,
             playbook_import_commit,
             agent_stop,
+            agent_stop_desktop,
             agent_answer,
             agent_answer_dialog,
             agent_reply,

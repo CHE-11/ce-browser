@@ -26,7 +26,8 @@ pub use runs::{
     reply, resume, run_assertions, run_detail, run_for_tab, run_tab, runs, session,
     session_checkpoint, session_gate, session_step, set_access, set_assertions, set_autonomy,
     set_promoted_flow, set_run_gold, slice_flow_steps, start_arena, start_with, steer_helpers,
-    stop, stop_arena, stop_children, stop_focused, tab_closed, take_over, update_plan,
+    desktop_session_active, stop, stop_arena, stop_children, stop_desktop, stop_focused, tab_closed,
+    take_over, update_plan,
 };
 pub use tools::data::{AgentDiagnostics, capture_diagnostics};
 

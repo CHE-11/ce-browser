@@ -9,7 +9,7 @@ use std::time::Duration;
 use image::ImageEncoder;
 use serde::Serialize;
 
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC,
@@ -26,8 +26,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetForegroundWindow, GetSystemMetrics, GetWindowRect,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
+    EnumWindows, GA_ROOT, GetAncestor, GetClassNameW, GetForegroundWindow, GetSystemMetrics,
+    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
+    WindowFromPoint,
     SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE,
     SetForegroundWindow, ShowWindow,
 };
@@ -143,6 +144,7 @@ pub fn click(x: f64, y: f64) -> Result<(), String> {
 }
 
 pub fn click_button(x: f64, y: f64, button: &str) -> Result<(), String> {
+    avoid_stop_bar(x, y)?;
     move_to(x, y)?;
     match button {
         "right" => {
@@ -164,6 +166,10 @@ pub fn click_button(x: f64, y: f64, button: &str) -> Result<(), String> {
 }
 
 pub fn drag(x: f64, y: f64, to_x: f64, to_y: f64) -> Result<(), String> {
+    for step in 0..=8 {
+        let t = f64::from(step) / 8.0;
+        avoid_stop_bar(x + (to_x - x) * t, y + (to_y - y) * t)?;
+    }
     move_to(x, y)?;
     send_mouse(MOUSEEVENTF_LEFTDOWN, x, y, 0)?;
     for step in 1..=8 {
@@ -267,6 +273,17 @@ pub fn list_windows() -> Vec<DesktopWindow> {
     }
     found.truncate(WINDOW_LIMIT);
     found
+}
+
+/// The top-level window under a screen point. Used while teaching on the desktop.
+pub fn window_at(x: i32, y: i32) -> Option<DesktopWindow> {
+    let hwnd = unsafe { WindowFromPoint(POINT { x, y }) };
+    if hwnd.is_invalid() {
+        return None;
+    }
+    let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+    let hwnd = if root.is_invalid() { hwnd } else { root };
+    describe(hwnd)
 }
 
 pub fn foreground_window() -> Option<DesktopWindow> {
@@ -411,8 +428,16 @@ unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> BOOL {
     }
 }
 
+fn avoid_stop_bar(x: f64, y: f64) -> Result<(), String> {
+    if crate::automation::desktop_hud::covers(x.round() as i32, y.round() as i32) {
+        Err("That is the user's stop bar. Don't click it.".into())
+    } else {
+        Ok(())
+    }
+}
+
 fn keep_window(hwnd: HWND, window: &DesktopWindow) -> bool {
-    if window.title.is_empty() {
+    if crate::automation::desktop_hud::is_hud(hwnd) || window.title.is_empty() {
         return false;
     }
     if !window.minimized && (window.width < 40 || window.height < 40) {

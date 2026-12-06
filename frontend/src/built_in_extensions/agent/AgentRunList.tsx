@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { CornerDownRight, Eye, GitCompareArrows, Pause, Play, RotateCcw, Search, Square, Trash2, X } from "lucide-react";
 import type { AgentRun, TabInfo } from "@type/browser";
 import { Button } from "@/components/Button";
@@ -21,6 +21,10 @@ type Props = {
   onStop?: (id: number) => void;
   onDuplicate?: (run: AgentRun) => void;
   onCompare?: (runId: number) => void;
+  /** Sits where the back button is. The page uses it to collapse the task list. */
+  toolbarEnd?: ReactNode;
+  /** Prefix for element ids, so a second list can sit beside this one. */
+  listId?: string;
 };
 
 type RunFilter = "all" | "active" | "needs_you" | "failed" | "helpers";
@@ -56,6 +60,8 @@ export function AgentRunList({
   onStop,
   onDuplicate,
   onCompare,
+  toolbarEnd,
+  listId = "agent-runs",
 }: Props) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<RunFilter>("all");
@@ -133,157 +139,154 @@ export function AgentRunList({
   ].filter((group) => group.runs.length > 0);
   const finished = runs.some((run) => !isActiveRun(run));
 
-  const row = (run: AgentRun, child: boolean) => {
+  const row = (run: AgentRun, child: boolean, stripe: number) => {
     const active = isActiveRun(run);
     const totalTokens = run.tokensIn + run.tokensOut;
     const helperCount = childCountByParent.get(run.id) ?? 0;
+    const selected = selectedId === run.id;
+    const details = [
+      run.approval ? "Needs you" : STATUS_TEXT[run.status],
+      `${run.actions} ${run.actions === 1 ? "action" : "actions"}`,
+      totalTokens > 0 ? `${formatTokens(totalTokens)} tok` : null,
+      !child && helperCount > 0 ? `${helperCount} ${helperCount === 1 ? "helper" : "helpers"}` : null,
+      run.source === "mcp" ? "MCP" : null,
+      run.background ? "background" : null,
+      tabTitle(run.tabId),
+    ].filter(Boolean);
     return (
       <li
-        id={`agent-runs-item-${run.id}`}
+        id={`${listId}-item-${run.id}`}
         key={run.id}
-        className={cn("group flex items-start gap-1", child && "ml-3 border-l border-zinc-800 pl-1.5")}
+        className={cn(
+          "group flex flex-col",
+          child && "ml-3 border-l border-zinc-800",
+          selected ? "bg-sky-950/40 hover:bg-sky-900/55" : stripe % 2 === 0 ? "bg-zinc-900/75 hover:bg-zinc-800" : "bg-zinc-950 hover:bg-zinc-800",
+        )}
       >
         <button
-          id={`agent-runs-item-${run.id}-open`}
+          id={`${listId}-item-${run.id}-open`}
           type="button"
-          className={cn(
-            "flex min-w-0 flex-1 items-start gap-2 rounded-md px-2 py-1.5 text-left hover:bg-zinc-800/80",
-            selectedId === run.id && "bg-zinc-800 ring-1 ring-zinc-700",
-          )}
+          className="flex min-w-0 items-start gap-2.5 px-3 py-2.5 text-left"
           onClick={() => onSelect(run.id)}
         >
           {child ? (
-            <CornerDownRight id={`agent-runs-item-${run.id}-tree`} className="mt-1 size-3 shrink-0 text-zinc-600" aria-hidden />
+            <CornerDownRight id={`${listId}-item-${run.id}-tree`} className="mt-1 size-3.5 shrink-0 text-zinc-500" aria-hidden />
           ) : null}
           <span
-            id={`agent-runs-item-${run.id}-dot`}
+            id={`${listId}-item-${run.id}-dot`}
             className={cn("mt-1.5 size-2 shrink-0 rounded-full", STATUS_TONE[run.status], active && "animate-pulse")}
           />
-          <span id={`agent-runs-item-${run.id}-body`} className="min-w-0 flex-1">
-            <span id={`agent-runs-item-${run.id}-goal`} className="line-clamp-2 text-xs text-zinc-100">
+          <span id={`${listId}-item-${run.id}-body`} className="min-w-0 flex-1">
+            <span id={`${listId}-item-${run.id}-goal`} className="line-clamp-3 text-[13px] leading-5 text-zinc-100">
               {child ? (
-                <span className="mr-1 inline-block rounded bg-zinc-800 px-1 py-0 text-[9px] font-medium uppercase tracking-wide text-zinc-400">
+                <span className="mr-1.5 inline-block rounded bg-zinc-800 px-1 py-0 text-[9px] font-medium uppercase tracking-wide text-zinc-400">
                   Helper
                 </span>
               ) : null}
               {run.goal}
             </span>
-            <span id={`agent-runs-item-${run.id}-badges`} className="mt-1 flex flex-wrap items-center gap-1 text-[10px]">
-              <span
-                className={cn(
-                  "rounded px-1 py-0 ring-1",
-                  run.approval
-                    ? "bg-amber-950/50 text-amber-200 ring-amber-800/60"
-                    : run.status === "failed"
-                      ? "bg-red-950/40 text-red-300 ring-red-900/60"
-                      : active
-                        ? "bg-sky-950/40 text-sky-300 ring-sky-900/60"
-                        : "bg-zinc-900 text-zinc-400 ring-zinc-800",
-                )}
-              >
-                {run.approval ? "Needs you" : STATUS_TEXT[run.status]}
-              </span>
-              <span className="rounded bg-zinc-900 px-1 py-0 text-zinc-400 ring-1 ring-zinc-800">
-                {run.actions} {run.actions === 1 ? "action" : "actions"}
-              </span>
-              {totalTokens > 0 ? (
-                <span className="rounded bg-zinc-900 px-1 py-0 text-zinc-400 ring-1 ring-zinc-800">
-                  {formatTokens(totalTokens)} tok
-                </span>
-              ) : null}
-              {!child && helperCount > 0 ? (
-                <span className="rounded bg-zinc-900 px-1 py-0 text-sky-400 ring-1 ring-zinc-800">
-                  {helperCount} {helperCount === 1 ? "helper" : "helpers"}
-                </span>
-              ) : null}
-              {run.source === "mcp" ? (
-                <span className="rounded bg-zinc-900 px-1 py-0 text-zinc-400 ring-1 ring-zinc-800">MCP</span>
-              ) : null}
-            </span>
-            <span id={`agent-runs-item-${run.id}-meta`} className="mt-0.5 block truncate text-[10px] text-zinc-500">
-              {[run.background ? "background" : null, `Tab · ${tabTitle(run.tabId)}`, when(run.started, today)].filter(Boolean).join(" · ")}
+            <span
+              id={`${listId}-item-${run.id}-meta`}
+              className={cn(
+                "mt-1 block text-[11px] leading-4",
+                run.approval ? "text-amber-300" : run.status === "failed" ? "text-red-300" : "text-zinc-400",
+              )}
+            >
+              {details.join(" · ")}
             </span>
           </span>
         </button>
-        <div id={`agent-runs-item-${run.id}-actions`} className="mt-1 flex shrink-0 items-center gap-0.5">
+        <div
+          id={`${listId}-item-${run.id}-actions`}
+          className="flex cursor-pointer items-center gap-0.5 px-3 pb-2 pl-8"
+          onClick={(event) => {
+            if ((event.target as HTMLElement).closest("button")) {
+              return;
+            }
+            onSelect(run.id);
+          }}
+        >
           {active && run.status === "paused" && onResume ? (
             <IconButton
-              id={`agent-runs-item-${run.id}-resume`}
+              id={`${listId}-item-${run.id}-resume`}
               label="Resume task"
               className="size-6 text-sky-400 hover:text-sky-300"
               onClick={() => onResume(run.id)}
             >
-              <Play id={`agent-runs-item-${run.id}-resume-icon`} aria-hidden />
+              <Play id={`${listId}-item-${run.id}-resume-icon`} aria-hidden />
             </IconButton>
           ) : active && run.source === "agent" && onPause ? (
             <IconButton
-              id={`agent-runs-item-${run.id}-pause`}
+              id={`${listId}-item-${run.id}-pause`}
               label="Pause / Take over"
               className="size-6 text-zinc-400 hover:text-zinc-100"
               onClick={() => onPause(run.id)}
             >
-              <Pause id={`agent-runs-item-${run.id}-pause-icon`} aria-hidden />
+              <Pause id={`${listId}-item-${run.id}-pause-icon`} aria-hidden />
             </IconButton>
           ) : null}
           {active && onStop ? (
             <IconButton
-              id={`agent-runs-item-${run.id}-stop`}
+              id={`${listId}-item-${run.id}-stop`}
               label="Stop task"
               className="size-6 text-red-400 hover:text-red-300"
               onClick={() => onStop(run.id)}
             >
-              <Square id={`agent-runs-item-${run.id}-stop-icon`} aria-hidden />
+              <Square id={`${listId}-item-${run.id}-stop-icon`} aria-hidden />
             </IconButton>
           ) : null}
           {!active && onDuplicate ? (
             <IconButton
-              id={`agent-runs-item-${run.id}-duplicate`}
+              id={`${listId}-item-${run.id}-duplicate`}
               label="Re-run / Duplicate task"
-              className="size-6 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+              className="size-6 text-zinc-400 hover:text-zinc-100"
               onClick={() => onDuplicate(run)}
             >
-              <RotateCcw id={`agent-runs-item-${run.id}-duplicate-icon`} aria-hidden />
+              <RotateCcw id={`${listId}-item-${run.id}-duplicate-icon`} aria-hidden />
             </IconButton>
           ) : null}
           {onCompare && runs.length >= 2 ? (
             <IconButton
-              id={`agent-runs-item-${run.id}-compare`}
+              id={`${listId}-item-${run.id}-compare`}
               label="Compare with another run"
-              className="size-6 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+              className="size-6 text-zinc-400 hover:text-zinc-100"
               onClick={() => onCompare(run.id)}
             >
-              <GitCompareArrows id={`agent-runs-item-${run.id}-compare-icon`} aria-hidden />
+              <GitCompareArrows id={`${listId}-item-${run.id}-compare-icon`} aria-hidden />
             </IconButton>
           ) : null}
           <IconButton
-            id={`agent-runs-item-${run.id}-tab`}
+            id={`${listId}-item-${run.id}-tab`}
             label="Jump to its tab"
-            className="size-6 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+            className="size-6 text-zinc-400 hover:text-zinc-100"
             onClick={() => onShowTab(run.tabId)}
           >
-            <Eye id={`agent-runs-item-${run.id}-tab-icon`} aria-hidden />
+            <Eye id={`${listId}-item-${run.id}-tab-icon`} aria-hidden />
           </IconButton>
           <IconButton
-            id={`agent-runs-item-${run.id}-delete`}
+            id={`${listId}-item-${run.id}-delete`}
             label="Delete this task"
-            className="size-6 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+            className="size-6 text-zinc-400 hover:text-red-300"
             onClick={() => onDelete(run.id)}
           >
-            <Trash2 id={`agent-runs-item-${run.id}-delete-icon`} aria-hidden />
+            <Trash2 id={`${listId}-item-${run.id}-delete-icon`} aria-hidden />
           </IconButton>
+          <span id={`${listId}-item-${run.id}-time`} className="ml-auto shrink-0 pl-2 text-[11px] leading-4 text-zinc-500">
+            {when(run.started, today)}
+          </span>
         </div>
       </li>
     );
   };
 
   return (
-    <section id="agent-runs" aria-label="Tasks" className="flex min-h-0 flex-1 flex-col">
-      <div id="agent-runs-toolbar" className="flex shrink-0 items-center gap-2 px-3 pt-2 pb-1.5">
-        <div id="agent-runs-search" className="relative min-w-0 flex-1">
-          <Search id="agent-runs-search-icon" className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-zinc-500" aria-hidden />
+    <section id={`${listId}`} aria-label="Tasks" className="flex min-h-0 flex-1 flex-col">
+      <div id={`${listId}-toolbar`} className="flex shrink-0 items-center gap-2 px-3 pt-2 pb-1.5">
+        <div id={`${listId}-search`} className="relative min-w-0 flex-1">
+          <Search id={`${listId}-search-icon`} className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-zinc-500" aria-hidden />
           <input
-            id="agent-runs-search-input"
-            className={cn(inputClassName, "h-7 py-1 pl-7 text-xs")}
+            id={`${listId}-search-input`}
+            className={cn(inputClassName, "h-7 py-1 pl-7 pr-7 text-xs")}
             placeholder="Search tasks"
             value={query}
             autoFocus
@@ -291,21 +294,37 @@ export function AgentRunList({
             onKeyDown={(event) => {
               if (event.key === "Escape") {
                 event.stopPropagation();
+                if (query) {
+                  setQuery("");
+                  return;
+                }
                 onClose();
               }
             }}
           />
+          {query ? (
+            <IconButton
+              id={`${listId}-search-clear`}
+              label="Clear search"
+              className="absolute right-0.5 top-1/2 size-6 -translate-y-1/2"
+              onClick={() => setQuery("")}
+            >
+              <X id={`${listId}-search-clear-icon`} aria-hidden />
+            </IconButton>
+          ) : null}
         </div>
-        <IconButton id="agent-runs-close" label="Back to the task" className="size-7" onClick={onClose}>
-          <X id="agent-runs-close-icon" aria-hidden />
-        </IconButton>
+        {toolbarEnd ?? (
+          <IconButton id={`${listId}-close`} label="Back to the task" className="size-7" onClick={onClose}>
+            <X id={`${listId}-close-icon`} aria-hidden />
+          </IconButton>
+        )}
       </div>
-      <div id="agent-runs-filters" role="tablist" aria-label="Filter tasks" className="flex shrink-0 flex-wrap gap-1 border-b border-zinc-800/80 px-3 pb-2">
+      <div id={`${listId}-filters`} role="tablist" aria-label="Filter tasks" className="flex shrink-0 flex-wrap items-center gap-1 border-b border-zinc-800/80 px-3 pb-2">
         {filterChips.map((chip) => {
           const selected = filter === chip.id;
           return (
             <button
-              id={`agent-runs-filter-${chip.id}`}
+              id={`${listId}-filter-${chip.id}`}
               key={chip.id}
               type="button"
               role="tab"
@@ -320,40 +339,42 @@ export function AgentRunList({
             >
               <span>{chip.label}</span>
               <span
-                id={`agent-runs-filter-${chip.id}-count`}
+                id={`${listId}-filter-${chip.id}-count`}
                 className={cn("rounded px-1 text-[10px]", selected ? "bg-sky-900/70 text-sky-200" : "bg-zinc-800 text-zinc-500")}
               >
                 {chip.count}
               </span>
-            </button>
-          );
+          </button>
+        );
         })}
       </div>
-      <div id="agent-runs-scroll" className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+      <div id={`${listId}-scroll`} className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
         {groups.length === 0 ? (
-          <p id="agent-runs-empty" className="px-2 py-6 text-center text-xs text-zinc-500">
+          <p id={`${listId}-empty`} className="px-2 py-6 text-center text-xs text-zinc-500">
             {needle || filter !== "all" ? "No tasks match." : "No tasks yet."}
           </p>
         ) : (
           groups.map((group) => (
-            <div id={`agent-runs-group-${group.id}`} key={group.id} className="mb-2">
-              <h2 id={`agent-runs-group-${group.id}-title`} className="px-2 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-wide text-zinc-500">
+            <div id={`${listId}-group-${group.id}`} key={group.id} className="mb-2">
+              <h2 id={`${listId}-group-${group.id}-title`} className="px-2 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-wide text-zinc-500">
                 {group.label}
               </h2>
-              <ul id={`agent-runs-group-${group.id}-list`} className="flex flex-col gap-0.5">
-                {group.runs.flatMap((run) => [
-                  row(run, filter === "helpers" || (run.parent !== null && !visibleRoots.some((r) => r.id === run.parent))),
-                  ...childrenFor(run).map((child) => row(child, true)),
-                ])}
+              <ul id={`${listId}-group-${group.id}-list`} className="flex flex-col overflow-hidden rounded-md">
+                {group.runs
+                  .flatMap((run) => [
+                    { run, child: filter === "helpers" || (run.parent !== null && !visibleRoots.some((root) => root.id === run.parent)) },
+                    ...childrenFor(run).map((child) => ({ run: child, child: true })),
+                  ])
+                  .map((entry, index) => row(entry.run, entry.child, index))}
               </ul>
             </div>
           ))
         )}
       </div>
       {finished ? (
-        <div id="agent-runs-footer" className="shrink-0 border-t border-zinc-800 px-3 py-2">
-          <Button id="agent-runs-clear" size="xs" variant="ghost" className="w-full" onClick={onClear}>
-            <Trash2 id="agent-runs-clear-icon" className="size-3" aria-hidden />
+        <div id={`${listId}-footer`} className="shrink-0 border-t border-zinc-800 px-3 py-2">
+          <Button id={`${listId}-clear`} size="xs" variant="ghost" className="w-full" onClick={onClear}>
+            <Trash2 id={`${listId}-clear-icon`} className="size-3" aria-hidden />
             Clear finished tasks
           </Button>
         </div>

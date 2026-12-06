@@ -1,23 +1,28 @@
 import { useEffect, useRef, useState } from "react";
-import { Bot, Eye, Hand, KeyRound, PanelRight, Play, Square } from "lucide-react";
+import { Eye, Hand, KeyRound, PanelLeftClose, PanelLeftOpen, PanelRight, PanelRightOpen, Play, Rocket, Square, Zap } from "lucide-react";
 import type {
   AgentAccess,
   AgentAttachment,
   AgentAutonomy,
+  DesktopProgramRef,
   AgentDemoState,
   AgentPickedTarget,
   AgentRun,
   AgentStep,
   BrowserSettings,
+  TabInfo,
 } from "@type/browser";
 import { Button } from "@/components/Button";
-import { withDefaults, type AccessToggle } from "@/lib/agent-access";
+import { IconButton } from "@/components/IconButton";
+import { grantMentionedPrograms, viewOnlyAccess, withDefaults, type AccessToggle } from "@/lib/agent-access";
+import { autonomyLabel } from "@/lib/agent-autonomy";
 import { parseAgentInput, type ComposerMode } from "@/lib/agent-commands";
 import { fontStack, normalizeAgentFont } from "@/lib/appearance";
 import { modelLikelyAcceptsVision } from "@/lib/ai/model-label";
 import { AI_INPUT_TOKENS, AI_OUTPUT_TOKENS } from "@/lib/ai/token-limits";
 import {
   agentCaptureDiagnostics,
+  agentSetAccess,
   agentDemoCurrent,
   agentDemoStart,
   agentDemoStop,
@@ -39,7 +44,10 @@ import { AgentCockpit } from "./AgentCockpit";
 import { AgentComposer } from "./AgentComposer";
 import { AgentError } from "./AgentError";
 import { AgentGoalCard } from "./AgentGoalCard";
-import { AgentHeader, type AgentPanelView } from "./AgentHeader";
+import { AgentHeader, openAiSettings, type AgentPanelView } from "./AgentHeader";
+import { AgentPageTools } from "./AgentPageTools";
+import { AgentPermissionsMenu } from "./AgentPermissionsMenu";
+import { AgentModePicker, type AgentChatMode } from "./AgentModePicker";
 import { AgentInspector } from "./AgentInspector";
 import { AgentLaunchpad } from "./AgentLaunchpad";
 import { AgentLimitsMenu } from "./AgentLimitsMenu";
@@ -60,10 +68,15 @@ import { AgentTimeline } from "./AgentTimeline";
 import { formatTokens, STATUS_TEXT, STATUS_TONE } from "./agent-styles";
 
 const SIDEBAR_WIDTH_KEY = "ce-agent-page-sidebar-width";
+const SIDEBAR_OPEN_KEY = "ce-agent-page-sidebar-open";
 const INSPECTOR_OPEN_KEY = "ce-agent-page-inspector-open";
+const INSPECTOR_WIDTH_KEY = "ce-agent-page-inspector-width";
 const SIDEBAR_DEFAULT = 360;
 const SIDEBAR_MIN = 220;
 const SIDEBAR_MAX = 560;
+const INSPECTOR_DEFAULT = 380;
+const INSPECTOR_MIN = 280;
+const INSPECTOR_MAX = 640;
 
 function readInspectorOpen(page: boolean) {
   if (!page) {
@@ -107,6 +120,15 @@ function clampSidebarWidth(size: number) {
   return Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, Math.round(size)));
 }
 
+function readSidebarOpen() {
+  try {
+    const raw = localStorage.getItem(SIDEBAR_OPEN_KEY);
+    return raw === null ? true : raw === "1";
+  } catch {
+    return true;
+  }
+}
+
 function readSidebarWidth() {
   try {
     const raw = localStorage.getItem(SIDEBAR_WIDTH_KEY);
@@ -120,6 +142,23 @@ function readSidebarWidth() {
   }
 }
 
+function clampInspectorWidth(size: number) {
+  return Math.min(INSPECTOR_MAX, Math.max(INSPECTOR_MIN, Math.round(size)));
+}
+
+function readInspectorWidth() {
+  try {
+    const raw = localStorage.getItem(INSPECTOR_WIDTH_KEY);
+    if (!raw) {
+      return INSPECTOR_DEFAULT;
+    }
+    const value = Number(raw);
+    return Number.isFinite(value) ? clampInspectorWidth(value) : INSPECTOR_DEFAULT;
+  } catch {
+    return INSPECTOR_DEFAULT;
+  }
+}
+
 /** Host of a web page without `www.`, or blank for other pages. */
 function siteOf(url: string) {
   try {
@@ -128,6 +167,29 @@ function siteOf(url: string) {
   } catch {
     return "";
   }
+}
+
+const CONVERSATION_NOTE = "The user did not attach a tab. Answer in conversation. Do not open or use a browser tab unless they asked for one.";
+
+function conversationInstructions(instructions: string | undefined, conversation: boolean) {
+  if (!conversation) {
+    return instructions;
+  }
+  const base = instructions?.trim() ?? "";
+  return base ? `${base}\n\n${CONVERSATION_NOTE}` : CONVERSATION_NOTE;
+}
+
+/** Tabs the user named in the message, then tabs they ticked. An empty allow-list is not a selection. */
+function explicitSiteTab(contextTabs: number[], allowedTabs: number[] | undefined, windowTabs: TabInfo[]) {
+  const open = new Set(windowTabs.filter((tab) => /^(https?:|file:)/i.test(tab.url) && !tab.automated).map((tab) => tab.id));
+  const mentioned = contextTabs.filter((id) => open.has(id));
+  const selected = (allowedTabs ?? []).filter((id) => open.has(id));
+  const ordered = [...new Set([...mentioned, ...selected])];
+  const tabId = ordered[0];
+  if (tabId == null) {
+    return null;
+  }
+  return { tabId, contextTabs: ordered.filter((id) => id !== tabId) };
 }
 
 /** Whether `url` is one of `sites` or a subdomain of one. */
@@ -169,11 +231,14 @@ export function AgentWorkspace({ layout = "panel", params }: Props) {
   const [composerFocus, setComposerFocus] = useState(0);
   const [prefill, setPrefill] = useState<{ text: string; key: number } | null>(null);
   const [inspectorOpen, setInspectorOpen] = useState(() => readInspectorOpen(page));
+  const [sidebarOpen, setSidebarOpen] = useState(readSidebarOpen);
   const [sidebarWidth, setSidebarWidth] = useState(readSidebarWidth);
+  const [inspectorWidth, setInspectorWidth] = useState(readInspectorWidth);
   const [timelineFilter, setTimelineFilter] = useState<AgentTimelineFilter>("all");
   const [foldAll, setFoldAll] = useState<{ open: boolean; key: number } | null>(null);
   const [playbookModal, setPlaybookModal] = useState<{ runId: number; stepIndices?: number[] } | null>(null);
   const [demo, setDemo] = useState<AgentDemoState | null>(null);
+  const [teachRequest, setTeachRequest] = useState(0);
   const [diffPair, setDiffPair] = useState<{ leftId: number | null; rightId: number | null }>({
     leftId: null,
     rightId: null,
@@ -195,17 +260,21 @@ export function AgentWorkspace({ layout = "panel", params }: Props) {
     setView("diff");
   };
 
-  const startTeach = (goal?: string) => {
-    const targetTab = pickTab?.id ?? activeTab?.id ?? null;
-    if (targetTab == null) {
+  const startTeach = (goal?: string, scope: "tabs" | "browser" | "desktop" = "tabs", tabIds: number[] = []) => {
+    const targetTab = tabIds[0] ?? pickTab?.id ?? activeTab?.id ?? 0;
+    if (scope !== "desktop" && targetTab === 0) {
       setNotice("Open a web page to record a demonstration.");
       return;
     }
     const label = goal?.trim() || (pickTab?.title ? `Task on ${pickTab.title}` : "Demonstrate task");
-    void agentDemoStart(targetTab, label)
+    const pages = scope === "tabs" ? (tabIds.length > 0 ? tabIds : targetTab ? [targetTab] : []) : tabIds;
+    void agentDemoStart(targetTab, label, scope, pages)
       .then((started) => {
         setDemo(started);
-        setNotice(`Teaching "${started.goal}" — perform the actions in the browser tab.`);
+        setView("training");
+        setTeachRequest((value) => value + 1);
+        const where = scope === "desktop" ? "on the desktop" : scope === "browser" ? "anywhere in this window" : "in the tabs you picked";
+        setNotice(`Teaching "${started.goal}" — perform the actions ${where}.`);
       })
       .catch((reason: unknown) => setNotice(String(reason)));
   };
@@ -221,8 +290,22 @@ export function AgentWorkspace({ layout = "panel", params }: Props) {
     if (!page) {
       return;
     }
+    localStorage.setItem(SIDEBAR_OPEN_KEY, sidebarOpen ? "1" : "0");
+  }, [page, sidebarOpen]);
+
+  useEffect(() => {
+    if (!page) {
+      return;
+    }
     localStorage.setItem(INSPECTOR_OPEN_KEY, inspectorOpen ? "1" : "0");
   }, [page, inspectorOpen]);
+
+  useEffect(() => {
+    if (!page) {
+      return;
+    }
+    localStorage.setItem(INSPECTOR_WIDTH_KEY, String(inspectorWidth));
+  }, [page, inspectorWidth]);
 
   useEffect(() => {
     document.title = run ? `Agent · ${run.goal.slice(0, 40)}` : "Agent";
@@ -421,14 +504,94 @@ export function AgentWorkspace({ layout = "panel", params }: Props) {
     setComposerFocus((token) => token + 1);
   };
 
+  const startNewTask = () => {
+    setView("run");
+    agent.newTask();
+    setComposerFocus((token) => token + 1);
+  };
+
+  const changeAutonomy = (level: AgentAutonomy) => {
+    if (showRunAutonomy && run) {
+      agent.setAutonomy(run.id, level);
+    } else {
+      agent.setDraft({ autonomy: level });
+    }
+  };
+
+  const agentPermissions = useRef<AgentAccess | null>(null);
+
+  const changeMode = (next: AgentChatMode) => {
+    if (next === "ask") {
+      if (run && !run.access.viewOnly) {
+        agentPermissions.current = withDefaults(run.access);
+      }
+      if (run) {
+        agent.setAccess(run.id, viewOnlyAccess(currentSite));
+      }
+    } else if (run) {
+      agent.setAccess(run.id, agentPermissions.current ?? { ...withDefaults(agent.draft.access), viewOnly: false });
+    }
+    agent.setDraft({ mode: next });
+  };
+
+  const changeAccess = (next: AgentAccess) => {
+    const stored = { ...withDefaults(next), viewOnly: false as const };
+    if (agent.draft.mode === "ask") {
+      agentPermissions.current = stored;
+      agent.setDraft({ access: stored });
+      return;
+    }
+    if (showRunAutonomy && run) {
+      agent.setAccess(run.id, stored);
+    } else {
+      agent.setDraft({ access: stored });
+    }
+  };
+
+  const pageSiteStart = (contextTabs: number[], taskAccess: AgentAccess | undefined) => {
+    const intent = withDefaults(taskAccess ?? agent.draft.access);
+    if (!page) {
+      return { contextTabs, tabId: undefined as number | undefined, conversation: false };
+    }
+    const choice = explicitSiteTab(contextTabs, intent.allowedTabs, tabs.windowTabs);
+    if (choice) {
+      return { ...choice, conversation: false };
+    }
+    // No tab was mentioned or ticked. Stay on this page and talk; do not borrow another tab.
+    return { contextTabs: [] as number[], tabId: activeTab?.id, conversation: true };
+  };
+
   const submit = (
     text: string,
     contextTabs: number[],
     attachments: AgentAttachment[] = [],
     pinnedTargets: AgentPickedTarget[] = [],
     overrides?: { autonomy?: AgentAutonomy; access?: AgentAccess },
+    mentionedPrograms: DesktopProgramRef[] = [],
   ) => {
     setNotice(null);
+    const baseAccess = overrides?.access ?? (run && mode !== "start" ? withDefaults(run.access) : access);
+    const grantedAccess = grantMentionedPrograms(baseAccess, mentionedPrograms);
+    const startAccess = mentionedPrograms.length > 0 ? grantedAccess : overrides?.access;
+    const grantRunning = async () => {
+      if (!run || mode === "start") {
+        return;
+      }
+      if (agent.draft.mode === "ask") {
+        if (!run.access.viewOnly) {
+          await agentSetAccess(run.id, viewOnlyAccess(currentSite));
+        }
+        return;
+      }
+      if (run.access.viewOnly) {
+        await agentSetAccess(run.id, grantMentionedPrograms(agentPermissions.current ?? agent.draft.access, mentionedPrograms));
+        return;
+      }
+      if (mentionedPrograms.length === 0) {
+        return;
+      }
+      await agentSetAccess(run.id, grantedAccess);
+    };
     const parsed = parseAgentInput(text, mode);
     if (parsed.kind === "memory") {
       setView("memory");
@@ -474,7 +637,13 @@ export function AgentWorkspace({ layout = "panel", params }: Props) {
       return;
     }
     if (parsed.kind === "debug") {
-      const targetTab = pickTab?.id ?? run?.tabId ?? activeTab?.id ?? null;
+      const starting = mode === "start" || !run;
+      const targeted = starting ? pageSiteStart(contextTabs, startAccess ?? baseAccess) : null;
+      const targetTab = targeted
+        ? targeted.conversation
+          ? null
+          : targeted.tabId
+        : (run?.tabId ?? pickTab?.id ?? activeTab?.id ?? null);
       const runDebug = async () => {
         let diagAttachment: AgentAttachment[] = [];
         if (targetTab != null) {
@@ -495,23 +664,28 @@ export function AgentWorkspace({ layout = "panel", params }: Props) {
         }
         const combined = [...attachments, ...diagAttachment].slice(0, 6);
         const goal = parsed.text || "Debug console errors and failed network requests on this page";
-        const debugInstructions =
-          "Inspect the attached console errors, failed network requests, sniffed endpoints, and detected technologies. Also call read_console_network if page state updates. Explain root causes clearly.";
+        const debugInstructions = conversationInstructions(
+          "Inspect the attached console errors, failed network requests, sniffed endpoints, and detected technologies. Also call read_console_network if page state updates. Explain root causes clearly.",
+          targeted?.conversation ?? false,
+        );
         if (mode !== "start" && run) {
-          if (active) {
-            agent.reply(run.id, `${goal}\n\n${debugInstructions}`, combined);
-          } else {
-            agent.followUp(run.id, `${goal}\n\n${debugInstructions}`, combined);
-          }
+          void grantRunning().then(() => {
+            if (active) {
+              agent.reply(run.id, `${goal}\n\n${debugInstructions}`, combined);
+            } else {
+              agent.followUp(run.id, `${goal}\n\n${debugInstructions}`, combined);
+            }
+          }).catch((reason: unknown) => setNotice(String(reason)));
           return;
         }
         setView("run");
         void agent.start({
           goal,
           instructions: debugInstructions,
-          contextTabs,
+          contextTabs: targeted?.contextTabs ?? contextTabs,
+          tabId: targeted?.tabId,
           autonomy: overrides?.autonomy,
-          access: overrides?.access,
+          access: startAccess,
           attachments: combined,
           pinnedTargets,
         });
@@ -523,21 +697,27 @@ export function AgentWorkspace({ layout = "panel", params }: Props) {
       if (!run) {
         return;
       }
-      if (active) {
-        agent.reply(run.id, parsed.text, attachments);
-      } else {
-        agent.followUp(run.id, parsed.text, attachments);
-      }
+      void grantRunning()
+        .then(() => {
+          if (active) {
+            agent.reply(run.id, parsed.text, attachments);
+          } else {
+            agent.followUp(run.id, parsed.text, attachments);
+          }
+        })
+        .catch((reason: unknown) => setNotice(String(reason)));
       return;
     }
+    const targeted = pageSiteStart(contextTabs, startAccess ?? baseAccess);
     setView("run");
     void agent.start({
       goal: parsed.goal,
-      instructions: parsed.instructions,
-      contextTabs,
+      instructions: conversationInstructions(parsed.instructions, targeted.conversation),
+      contextTabs: targeted.contextTabs,
+      tabId: targeted.tabId,
       background: parsed.background,
       autonomy: overrides?.autonomy ?? parsed.autonomy,
-      access: overrides?.access,
+      access: startAccess,
       attachments,
       pinnedTargets,
     });
@@ -570,10 +750,13 @@ export function AgentWorkspace({ layout = "panel", params }: Props) {
       return;
     }
     if (parsed.kind === "task") {
+      const targeted = pageSiteStart([], options?.access);
       setView("run");
       void agent.start({
         goal: parsed.goal,
-        instructions: parsed.instructions,
+        instructions: conversationInstructions(parsed.instructions, targeted.conversation),
+        contextTabs: targeted.contextTabs,
+        tabId: targeted.tabId,
         background: parsed.background,
         autonomy: options?.autonomy ?? parsed.autonomy,
         access: options?.access,
@@ -590,6 +773,7 @@ export function AgentWorkspace({ layout = "panel", params }: Props) {
 
   const helpers = run ? agent.childrenOf(run.id) : [];
   const isFullWorkspaceView =
+    view === "runs" ||
     view === "memory" ||
     view === "training" ||
     view === "diff" ||
@@ -776,15 +960,18 @@ export function AgentWorkspace({ layout = "panel", params }: Props) {
       <AgentLaunchpad
         id={`${rootId}-launchpad`}
         page={page}
-        activeTab={activeTab}
-        access={access}
-        autonomy={autonomy}
         aiBlocked={aiBlocked}
-        onAccess={(next) => agent.setDraft({ access: next })}
-        onAutonomy={(level) => agent.setDraft({ autonomy: level })}
-        onPrefill={triggerPrefill}
+        access={access}
+        onPrefill={(text, options) => {
+          if (options?.autonomy) {
+            agent.setDraft({ autonomy: options.autonomy });
+          }
+          if (options?.access) {
+            agent.setDraft({ access: options.access });
+          }
+          triggerPrefill(text);
+        }}
         onLaunch={launchFromPrompt}
-        onStartTeach={(goal) => startTeach(goal)}
       />
     );
 
@@ -859,7 +1046,7 @@ export function AgentWorkspace({ layout = "panel", params }: Props) {
           history={mode === "start" ? history : []}
           prefill={prefill}
           access={access}
-          autonomy={autonomy}
+          canMentionPrograms={!!settings?.automation.desktopControl && access.desktop}
           activeTabId={pickTab?.id ?? null}
           onPickTarget={
             pickTab
@@ -880,8 +1067,61 @@ export function AgentWorkspace({ layout = "panel", params }: Props) {
             setArenaPrompt(draftText);
             setView("arena");
           }}
-          onSubmit={(text, contextTabs, attachments, pinnedTargets) => submit(text, contextTabs, attachments, pinnedTargets)}
+          onNewTask={startNewTask}
+          onSubmit={(text, contextTabs, attachments, pinnedTargets, programs) =>
+            submit(text, contextTabs, attachments, pinnedTargets, undefined, programs)
+          }
         />
+      )}
+      {aiBlocked || (run && active && run.source === "mcp") ? null : (
+        <div id={`${rootId}-composer-controls`} className="grid grid-cols-[auto_1fr_auto] items-center gap-2">
+          <AgentPermissionsMenu
+            id="agent-panel-chat-settings"
+            access={agent.draft.mode === "ask" ? agent.draft.access : access}
+            onAccess={changeAccess}
+            autonomy={autonomy}
+            onAutonomy={changeAutonomy}
+            pinnedProfileId={pinnedProfileId}
+            onPinDomainProfile={pinDomainProfile}
+            scope={showRunAutonomy ? "run" : "next"}
+            currentSite={currentSite}
+            blockedBySettings={accessBlocked}
+            menuPlacement="up"
+          />
+          <div id="agent-composer-status" className="flex flex-wrap items-center justify-center gap-1.5 text-[10px] text-zinc-400">
+            <span
+              id="agent-composer-status-autonomy"
+              className={cn(
+                "inline-flex items-center gap-1 rounded px-1.5 py-0.5 ring-1",
+                autonomy === "full"
+                  ? "bg-fuchsia-950/50 text-fuchsia-200 ring-fuchsia-900/60"
+                  : autonomy === "auto"
+                    ? "bg-sky-950/50 text-sky-300 ring-sky-900/60"
+                    : "bg-zinc-900 text-zinc-300 ring-zinc-800",
+              )}
+            >
+              {autonomy === "full" ? (
+                <Rocket id="agent-composer-status-autonomy-icon" className="size-2.5 shrink-0" aria-hidden />
+              ) : autonomy === "auto" ? (
+                <Zap id="agent-composer-status-autonomy-icon" className="size-2.5 shrink-0" aria-hidden />
+              ) : (
+                <Hand id="agent-composer-status-autonomy-icon" className="size-2.5 shrink-0" aria-hidden />
+              )}
+              {autonomyLabel(autonomy)}
+            </span>
+            {access.passwordAutofill ? (
+              <span
+                id="agent-composer-status-autofill"
+                className="inline-flex items-center gap-1 rounded bg-amber-950/40 px-1.5 py-0.5 text-amber-200 ring-1 ring-amber-800/60"
+                title="Password manager autofill enabled"
+              >
+                <KeyRound id="agent-composer-status-autofill-icon" className="size-2.5 shrink-0" aria-hidden />
+                Password autofill
+              </span>
+            ) : null}
+          </div>
+          <AgentModePicker id={`${rootId}-mode`} className="justify-self-end" value={agent.draft.mode} onChange={changeMode} />
+        </div>
       )}
       <div id={`${rootId}-chat-meta`} className="relative grid grid-cols-3 items-center gap-1">
         <div id={`${rootId}-chat-meta-limits-slot`} className="justify-self-start">
@@ -936,8 +1176,9 @@ export function AgentWorkspace({ layout = "panel", params }: Props) {
         <div id={`${rootId}-chat-meta-used`} className="flex flex-col items-end justify-self-end text-[10px] leading-tight text-zinc-500">
           {run && run.tokensIn + run.tokensOut > 0 ? (
             <>
-              <span id={`${rootId}-chat-meta-used-in`}>Used {formatTokens(run.tokensIn)} in</span>
-              <span id={`${rootId}-chat-meta-used-out`}>{formatTokens(run.tokensOut)} out</span>
+              <span id={`${rootId}-chat-meta-used-in`}>
+                {formatTokens(run.tokensIn)} in / {formatTokens(run.tokensOut)} out
+              </span>
               {spend !== null ? (
                 <span id={`${rootId}-chat-meta-used-cost`} className="text-emerald-400/80" title="Estimated spend at list price">
                   {formatCost(spend)}
@@ -946,10 +1187,7 @@ export function AgentWorkspace({ layout = "panel", params }: Props) {
               ) : null}
             </>
           ) : (
-            <>
-              <span id={`${rootId}-chat-meta-used-in`}>Used…</span>
-              <span id={`${rootId}-chat-meta-used-out`}>—</span>
-            </>
+            <span id={`${rootId}-chat-meta-used-in`}>— in / — out</span>
           )}
         </div>
       </div>
@@ -968,25 +1206,29 @@ export function AgentWorkspace({ layout = "panel", params }: Props) {
     />
   ) : null;
 
-  const demoBanner = demo ? (
+  const stopTeach = async (options: { saveSkill: boolean; saveGoldTrajectory: boolean; saveFlow: boolean }) => {
+    const distilled = await agentDemoStop(options);
+    setDemo(null);
+    if (distilled) {
+      setNotice(`Saved demonstration (${distilled.stepCount} steps): ${distilled.summary.slice(0, 120)}`);
+    } else {
+      setNotice("Demonstration ended with no saved artifacts.");
+    }
+  };
+
+  const cancelTeach = async () => {
+    await agentDemoStop({ saveSkill: false, saveGoldTrajectory: false, saveFlow: false });
+    setDemo(null);
+    setNotice("Demonstration cancelled.");
+  };
+
+  const demoBanner = demo && view !== "training" ? (
     <div className={page ? "mx-auto w-full max-w-[968px] px-4 pt-2" : "px-3 pt-2"}>
       <AgentTeachBanner
         id={`${rootId}-teach-banner`}
         demo={demo}
-        onStop={async (options) => {
-          const distilled = await agentDemoStop(options);
-          setDemo(null);
-          if (distilled) {
-            setNotice(`Saved demonstration (${distilled.stepCount} steps): ${distilled.summary.slice(0, 120)}`);
-          } else {
-            setNotice("Demonstration ended with no saved artifacts.");
-          }
-        }}
-        onCancel={async () => {
-          await agentDemoStop({ saveSkill: false, saveGoldTrajectory: false, saveFlow: false });
-          setDemo(null);
-          setNotice("Demonstration cancelled.");
-        }}
+        onStop={stopTeach}
+        onCancel={cancelTeach}
       />
     </div>
   ) : null;
@@ -999,13 +1241,8 @@ export function AgentWorkspace({ layout = "panel", params }: Props) {
         style={{ fontFamily: agentFontFamily }}
         onContextMenu={(event) => event.preventDefault()}
       >
+        {sidebarOpen ? (
         <aside id={`${rootId}-sidebar`} style={{ width: sidebarWidth }} className="flex max-w-[50%] shrink-0 flex-col border-r border-zinc-800 bg-zinc-950">
-          <div id={`${rootId}-sidebar-header`} className="flex items-center gap-2 border-b border-zinc-800 px-3 py-2">
-            <Bot id={`${rootId}-sidebar-icon`} className="size-4 text-sky-400" aria-hidden />
-            <h1 id={`${rootId}-sidebar-title`} className="text-sm font-semibold">
-              Agent
-            </h1>
-          </div>
           <AgentRunList
             runs={runs}
             tabs={tabs.windowTabs}
@@ -1020,8 +1257,32 @@ export function AgentWorkspace({ layout = "panel", params }: Props) {
             onStop={agent.stop}
             onDuplicate={duplicateRun}
             onCompare={(id) => openDiff(id, run && run.id !== id ? run.id : null)}
+            toolbarEnd={
+              <IconButton id={`${rootId}-sidebar-collapse`} label="Hide tasks" className="size-7" onClick={() => setSidebarOpen(false)}>
+                <PanelLeftClose id={`${rootId}-sidebar-collapse-icon`} aria-hidden />
+              </IconButton>
+            }
           />
         </aside>
+        ) : (
+          <button
+            id={`${rootId}-sidebar-expand`}
+            type="button"
+            aria-label="Show tasks"
+            title="Show tasks"
+            className={cn(
+              "flex w-8 shrink-0 cursor-pointer flex-col items-center border-r border-zinc-800 bg-zinc-950 pt-1.5 text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100",
+              focusRing,
+            )}
+            onClick={() => setSidebarOpen(true)}
+          >
+            <PanelLeftOpen id={`${rootId}-sidebar-expand-icon`} className="size-3.5" aria-hidden />
+            <span id={`${rootId}-sidebar-expand-label`} className="mt-3 text-[11px] font-medium tracking-wide [writing-mode:vertical-rl] rotate-180">
+              Tasks
+            </span>
+          </button>
+        )}
+        {sidebarOpen ? (
         <div
           id={`${rootId}-sidebar-resize`}
           role="separator"
@@ -1065,35 +1326,19 @@ export function AgentWorkspace({ layout = "panel", params }: Props) {
             }
           }}
         />
+        ) : null}
         <div id={`${rootId}-main`} className="flex min-w-0 flex-1 flex-col">
-          <AgentHeader
-            tabs={tabs.windowTabs}
-            view={view}
-            runCount={runs.length}
-            helperCount={helpers.length}
-            onView={setView}
-            hideHistory
-            hideOpenPage
-            page
-            onNewTask={() => {
-              setView("run");
-              agent.newTask();
-              setComposerFocus((token) => token + 1);
-            }}
-            autonomy={autonomy}
-            autonomyFor={showRunAutonomy ? "run" : "next"}
-            onAutonomy={(level) => (showRunAutonomy ? agent.setAutonomy(run.id, level) : agent.setDraft({ autonomy: level }))}
-            access={access}
-            onAccess={(next) => (showRunAutonomy ? agent.setAccess(run.id, next) : agent.setDraft({ access: next }))}
-            currentSite={currentSite}
-            accessBlocked={accessBlocked}
-            pinnedProfileId={pinnedProfileId}
-            onPinDomainProfile={pinDomainProfile}
-            inspectorOpen={inspectorOpen}
-            onToggleInspector={() => setInspectorOpen((open) => !open)}
-          />
           <div id={`${rootId}-workspace`} className="flex min-h-0 flex-1">
             <div id={`${rootId}-chat-col`} className="flex min-w-0 flex-1 flex-col">
+              <AgentPageTools
+                view={view}
+                runCount={runs.length}
+                helperCount={helpers.length}
+                tasksOpen={sidebarOpen}
+                onToggleTasks={() => setSidebarOpen((open) => !open)}
+                onView={setView}
+                onOpenSettings={() => openAiSettings(tabs.windowTabs)}
+              />
               {demoBanner}
               <main id={`${rootId}-body`} className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain px-4 pb-4 pt-0">
                 {view === "memory" ? (
@@ -1116,6 +1361,13 @@ export function AgentWorkspace({ layout = "panel", params }: Props) {
                       onSelectRun={openRun}
                       onNotice={setNotice}
                       onClose={() => setView("run")}
+                      tabs={tabs.windowTabs}
+                      activeTabId={pickTab?.id ?? activeTab?.id ?? null}
+                      demo={demo}
+                      teachRequest={teachRequest}
+                      onStartTeach={startTeach}
+                      onStopTeach={stopTeach}
+                      onCancelTeach={cancelTeach}
                     />
                   </div>
                 ) : view === "diff" ? (
@@ -1154,6 +1406,25 @@ export function AgentWorkspace({ layout = "panel", params }: Props) {
                       </div>
                     )}
                   </div>
+                ) : view === "runs" ? (
+                  <div id={`${rootId}-history-wrap`} className="flex h-full min-h-0 flex-col">
+                  <AgentRunList
+                    listId={`${rootId}-history`}
+                    runs={runs}
+                    tabs={tabs.windowTabs}
+                    selectedId={run?.id ?? null}
+                    onSelect={openRun}
+                    onDelete={agent.deleteRun}
+                    onClear={agent.clear}
+                    onClose={() => setView("run")}
+                    onShowTab={agent.showTab}
+                    onPause={agent.takeOver}
+                    onResume={agent.resume}
+                    onStop={agent.stop}
+                    onDuplicate={duplicateRun}
+                    onCompare={(id) => openDiff(id, run && run.id !== id ? run.id : null)}
+                  />
+                  </div>
                 ) : view === "arena" ? (
                   <div id={`${rootId}-arena-wrap`} className="mx-auto h-full max-w-[1180px]">
                     <AgentArenaView
@@ -1173,8 +1444,53 @@ export function AgentWorkspace({ layout = "panel", params }: Props) {
               </main>
               {isFullWorkspaceView ? null : footer}
             </div>
-            {inspectorOpen && !isFullWorkspaceView ? (
-              <aside id={`${rootId}-inspector-pane`} className="flex w-[340px] shrink-0 flex-col border-l border-zinc-800 bg-zinc-950 xl:w-[380px]">
+            {isFullWorkspaceView ? null : inspectorOpen ? (
+              <div
+                id={`${rootId}-inspector-resize`}
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize the workbench"
+                aria-valuemin={INSPECTOR_MIN}
+                aria-valuemax={INSPECTOR_MAX}
+                aria-valuenow={Math.round(inspectorWidth)}
+                tabIndex={0}
+                title="Drag to resize. Left and right arrows change the width."
+                className={cn("w-1.5 shrink-0 cursor-col-resize touch-none hover:bg-sky-500/40 focus-visible:bg-sky-500/40 focus-visible:outline-none", focusRing)}
+                onPointerDown={(event) => {
+                  if (event.button !== 0) {
+                    return;
+                  }
+                  event.preventDefault();
+                  const origin = inspectorWidth;
+                  const start = event.clientX;
+                  const node = event.currentTarget;
+                  node.setPointerCapture(event.pointerId);
+                  const move = (ev: globalThis.PointerEvent) => {
+                    setInspectorWidth(clampInspectorWidth(origin - (ev.clientX - start)));
+                  };
+                  const end = () => {
+                    node.removeEventListener("pointermove", move);
+                    node.removeEventListener("pointerup", end);
+                    node.removeEventListener("pointercancel", end);
+                  };
+                  node.addEventListener("pointermove", move);
+                  node.addEventListener("pointerup", end);
+                  node.addEventListener("pointercancel", end);
+                }}
+                onKeyDown={(event) => {
+                  const step = event.shiftKey ? 32 : 16;
+                  if (event.key === "ArrowLeft") {
+                    event.preventDefault();
+                    setInspectorWidth((width) => clampInspectorWidth(width + step));
+                  } else if (event.key === "ArrowRight") {
+                    event.preventDefault();
+                    setInspectorWidth((width) => clampInspectorWidth(width - step));
+                  }
+                }}
+              />
+            ) : null}
+            {isFullWorkspaceView ? null : inspectorOpen ? (
+              <aside id={`${rootId}-inspector-pane`} style={{ width: inspectorWidth }} className="flex shrink-0 flex-col border-l border-zinc-800 bg-zinc-950">
                 <AgentInspector
                   id={`${rootId}-inspector`}
                   run={run}
@@ -1193,7 +1509,24 @@ export function AgentWorkspace({ layout = "panel", params }: Props) {
                   onClose={() => setInspectorOpen(false)}
                 />
               </aside>
-            ) : null}
+            ) : (
+              <button
+                id={`${rootId}-inspector-expand`}
+                type="button"
+                aria-label="Show workbench"
+                title="Show workbench"
+                className={cn(
+                  "flex w-8 shrink-0 cursor-pointer flex-col items-center border-l border-zinc-800 bg-zinc-950 pt-2 text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100",
+                  focusRing,
+                )}
+                onClick={() => setInspectorOpen(true)}
+              >
+                <span id={`${rootId}-inspector-expand-label`} className="text-[11px] font-medium tracking-wide [writing-mode:vertical-rl]">
+                  Workbench
+                </span>
+                <PanelRightOpen id={`${rootId}-inspector-expand-icon`} className="mt-2 size-3.5" aria-hidden />
+              </button>
+            )}
           </div>
         </div>
         {playbookDialog}
@@ -1218,20 +1551,6 @@ export function AgentWorkspace({ layout = "panel", params }: Props) {
         helperCount={helpers.length}
         runId={run?.id ?? null}
         onView={setView}
-        onNewTask={() => {
-          setView("run");
-          agent.newTask();
-          setComposerFocus((token) => token + 1);
-        }}
-        autonomy={autonomy}
-        autonomyFor={showRunAutonomy ? "run" : "next"}
-        onAutonomy={(level) => (showRunAutonomy ? agent.setAutonomy(run.id, level) : agent.setDraft({ autonomy: level }))}
-        access={access}
-        onAccess={(next) => (showRunAutonomy ? agent.setAccess(run.id, next) : agent.setDraft({ access: next }))}
-        currentSite={currentSite}
-        accessBlocked={accessBlocked}
-        pinnedProfileId={pinnedProfileId}
-        onPinDomainProfile={pinDomainProfile}
         inspectorOpen={view === "inspector"}
         onToggleInspector={() => setView((current) => (current === "inspector" ? "run" : "inspector"))}
       />
@@ -1271,6 +1590,13 @@ export function AgentWorkspace({ layout = "panel", params }: Props) {
           onSelectRun={openRun}
           onNotice={setNotice}
           onClose={() => setView("run")}
+          tabs={tabs.windowTabs}
+          activeTabId={pickTab?.id ?? activeTab?.id ?? null}
+          demo={demo}
+          teachRequest={teachRequest}
+          onStartTeach={startTeach}
+          onStopTeach={stopTeach}
+          onCancelTeach={cancelTeach}
         />
       ) : view === "diff" ? (
         <AgentRunDiffView

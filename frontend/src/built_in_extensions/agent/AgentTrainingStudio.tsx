@@ -14,10 +14,13 @@ import {
   X,
 } from "lucide-react";
 import type {
+  AgentDemoState,
   BundleExportResult,
   DatasetExportResult,
+  DemoDistillOptions,
   PreferencePair,
   ScrubPreview,
+  TabInfo,
   TrainingSummary,
 } from "@type/browser";
 import { Button } from "@/components/Button";
@@ -36,9 +39,10 @@ import { focusRing } from "@/lib/focus-ring";
 import { AgentError } from "./AgentError";
 import { AgentEvalPanel } from "./AgentEvalPanel";
 import { AgentMemoryView } from "./AgentMemoryView";
+import { AgentTeachPanel, type TeachScope } from "./AgentTeachPanel";
 import { inputClassName } from "./agent-styles";
 
-type StudioTab = "skills" | "dataset" | "eval";
+type StudioTab = "teach" | "skills" | "dataset" | "eval";
 type SftFormat = "openai_chat" | "anthropic_messages" | "unsloth_sharegpt";
 
 const BASE_MODEL_PRESETS = [
@@ -67,6 +71,14 @@ type Props = {
   onSelectRun?: (id: number) => void;
   onNotice?: (text: string) => void;
   onClose: () => void;
+  tabs?: TabInfo[];
+  activeTabId?: number | null;
+  demo?: AgentDemoState | null;
+  /** Bumps when a /teach command should open this tab. */
+  teachRequest?: number;
+  onStartTeach?: (goal: string, scope: TeachScope, tabIds: number[]) => void;
+  onStopTeach?: (options: DemoDistillOptions) => Promise<void>;
+  onCancelTeach?: () => Promise<void>;
 };
 
 function formatDate(timestamp: number) {
@@ -90,8 +102,21 @@ export function AgentTrainingStudio({
   onSelectRun,
   onNotice,
   onClose,
+  tabs = [],
+  activeTabId = null,
+  demo = null,
+  teachRequest = 0,
+  onStartTeach,
+  onStopTeach,
+  onCancelTeach,
 }: Props) {
   const [tab, setTab] = useState<StudioTab>("skills");
+
+  useEffect(() => {
+    if (teachRequest > 0) {
+      setTab("teach");
+    }
+  }, [teachRequest]);
   const [summary, setSummary] = useState<TrainingSummary | null>(null);
   const [preferences, setPreferences] = useState<PreferencePair[]>([]);
   const [selectedRunIds, setSelectedRunIds] = useState<number[]>([]);
@@ -245,8 +270,26 @@ export function AgentTrainingStudio({
             id={`${id}-tabs`}
             role="tablist"
             aria-label="Training studio sections"
-            className="inline-flex rounded-md bg-zinc-900 p-0.5 ring-1 ring-zinc-800"
+            className="inline-flex flex-wrap rounded-md bg-zinc-900 p-0.5 ring-1 ring-zinc-800"
           >
+            <button
+              id={`${id}-tab-teach`}
+              type="button"
+              role="tab"
+              aria-selected={tab === "teach"}
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors",
+                focusRing,
+                tab === "teach" ? "bg-zinc-800 text-sky-300" : "text-zinc-400 hover:text-zinc-200",
+              )}
+              onClick={() => setTab("teach")}
+            >
+              <GraduationCap className="size-3.5" aria-hidden />
+              Teach
+              {demo ? (
+                <span className="size-1.5 rounded-full bg-rose-400" />
+              ) : null}
+            </button>
             <button
               id={`${id}-tab-skills`}
               type="button"
@@ -299,7 +342,31 @@ export function AgentTrainingStudio({
         </IconButton>
       </div>
 
-      {tab === "skills" ? (
+      {demo && tab !== "teach" ? (
+        <button
+          id={`${id}-teaching`}
+          type="button"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-rose-500/30 bg-rose-950/30 px-3 py-2 text-left text-xs text-rose-200"
+          onClick={() => setTab("teach")}
+        >
+          <span>Teaching “{demo.goal}” · {demo.steps.length} {demo.steps.length === 1 ? "step" : "steps"}</span>
+          <span className="font-medium text-rose-100">Open</span>
+        </button>
+      ) : null}
+
+      {tab === "teach" && onStartTeach && onStopTeach && onCancelTeach ? (
+        <div id={`${id}-teach-body`} className="min-h-0 flex-1 overflow-y-auto">
+          <AgentTeachPanel
+            id={`${id}-teach`}
+            tabs={tabs}
+            activeTabId={activeTabId}
+            demo={demo}
+            onStart={onStartTeach}
+            onStop={onStopTeach}
+            onCancel={onCancelTeach}
+          />
+        </div>
+      ) : tab === "skills" ? (
         <AgentMemoryView
           enabled={memoryEnabled}
           activeUrl={activeUrl}

@@ -5,6 +5,8 @@ pub mod agent;
 pub mod assert;
 pub mod desktop;
 pub mod desktop_a11y;
+pub mod desktop_teach;
+pub mod desktop_hud;
 pub mod desktop_programs;
 pub mod dialog;
 pub mod driver;

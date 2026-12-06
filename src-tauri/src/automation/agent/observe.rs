@@ -121,6 +121,18 @@ pub fn observe(app: &AppHandle, tab: u32, window: &str, with_shot: bool) -> Obse
             url,
         };
     }
+    let web = url.starts_with("http://") || url.starts_with("https://") || url.starts_with("file:");
+    if !web {
+        return Observation {
+            text: format!(
+                "{OBSERVATION}\nNo web page is attached. Answer the user in conversation.\n"
+            ),
+            image: None,
+            thumb: None,
+            scale: 1.0,
+            url,
+        };
+    }
     driver::wait_load(app, tab, Duration::from_secs(8));
     let snap = driver::snapshot(app, tab).or_else(|_| {
         thread::sleep(Duration::from_millis(700));

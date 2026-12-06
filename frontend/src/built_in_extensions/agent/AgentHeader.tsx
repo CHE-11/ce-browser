@@ -1,11 +1,8 @@
-import { Brain, Columns2, ExternalLink, GitCompareArrows, GraduationCap, History, PanelRight, Plus, Settings, Users } from "lucide-react";
-import type { AgentAccess, AgentAutonomy, TabInfo } from "@type/browser";
-import { IconButton } from "@/components/IconButton";
-import type { AccessToggle } from "@/lib/agent-access";
+import { Brain, Columns2, ExternalLink, GitCompareArrows, GraduationCap, History, MessageSquare, PanelRight, Settings, Users, type LucideIcon } from "lucide-react";
+import type { TabInfo } from "@type/browser";
 import { activateTab, createTab, navigate } from "@/lib/browser-client";
 import { cn } from "@/lib/cn";
-import { AgentAutonomyPicker } from "./AgentAutonomyPicker";
-import { AgentPermissionsMenu } from "./AgentPermissionsMenu";
+import { focusRing } from "@/lib/focus-ring";
 
 const AI_SETTINGS_URL = "ce://settings?focus=settings-ai";
 const AGENT_PAGE_URL = "ce://agent";
@@ -13,7 +10,7 @@ const AGENT_PAGE_URL = "ce://agent";
 export type AgentPanelView = "run" | "runs" | "memory" | "training" | "diff" | "swarm" | "arena" | "inspector";
 
 /** Opens the AI/Agent settings section, reusing a settings tab in this window. */
-function openAiSettings(tabs: TabInfo[]) {
+export function openAiSettings(tabs: TabInfo[]) {
   const open = tabs.find((tab) => tab.url.startsWith("ce://settings"));
   if (!open) {
     void createTab(AI_SETTINGS_URL);
@@ -38,17 +35,6 @@ type Props = {
   view: AgentPanelView;
   runCount: number;
   onView: (view: AgentPanelView) => void;
-  onNewTask: () => void;
-  autonomy: AgentAutonomy;
-  /** Says whether the autonomy applies to the run on show or to the next task. */
-  autonomyFor: "run" | "next";
-  onAutonomy: (autonomy: AgentAutonomy) => void;
-  access: AgentAccess;
-  onAccess: (access: AgentAccess) => void;
-  currentSite: string;
-  accessBlocked: Partial<Record<AccessToggle, string>>;
-  pinnedProfileId?: string;
-  onPinDomainProfile?: (site: string, profileId: string | null) => void;
   /** Hide the history button when the page already shows a task list. */
   hideHistory?: boolean;
   /** Hide the open-page button when already on `ce://agent`. */
@@ -65,22 +51,12 @@ type Props = {
   helperCount?: number;
 };
 
-/** Options bar: permissions, centered autonomy, and view/settings icons. */
+/** Options bar for the docked panel: view and settings icons. Permissions sit under the composer. */
 export function AgentHeader({
   tabs,
   view,
   runCount,
   onView,
-  onNewTask,
-  autonomy,
-  autonomyFor,
-  onAutonomy,
-  access,
-  onAccess,
-  currentSite,
-  accessBlocked,
-  pinnedProfileId,
-  onPinDomainProfile,
   hideHistory = false,
   hideOpenPage = false,
   page = false,
@@ -89,124 +65,126 @@ export function AgentHeader({
   onToggleInspector,
   helperCount = 0,
 }: Props) {
+  const pick = (next: AgentPanelView) => onView(view === next ? "run" : next);
+
   return (
     <div id="agent-header" className={cn("shrink-0 border-b border-zinc-800", page ? "pt-5" : "pt-0")}>
-      <div
-        id="agent-panel-options"
-        className={cn(
-          "flex flex-wrap items-center justify-between gap-1.5 px-3 py-2",
-          page && "grid grid-cols-[1fr_auto_1fr] gap-2",
-        )}
-      >
-        <div id="agent-panel-options-left" className="min-w-0 justify-self-start">
-          <AgentPermissionsMenu
-            id="agent-panel-chat-settings"
-            access={access}
-            onAccess={onAccess}
-            autonomy={autonomy}
-            onAutonomy={onAutonomy}
-            pinnedProfileId={pinnedProfileId}
-            onPinDomainProfile={onPinDomainProfile}
-            scope={autonomyFor}
-            currentSite={currentSite}
-            blockedBySettings={accessBlocked}
-          />
-        </div>
-        <AgentAutonomyPicker id="agent-panel-autonomy" value={autonomy} onChange={onAutonomy} />
-        <div id="agent-panel-options-right" className="flex min-w-[110px] items-center justify-end gap-0.5">
-          <IconButton id="agent-panel-memory" label="What the agent remembers" className="size-7" active={view === "memory"} onClick={() => onView(view === "memory" ? "run" : "memory")}>
-            <Brain id="agent-panel-memory-icon" aria-hidden />
-          </IconButton>
-          <IconButton
-            id="agent-panel-training"
-            label="Training Studio (Skills, Dataset & DPO)"
-            className="size-7"
-            active={view === "training"}
-            onClick={() => onView(view === "training" ? "run" : "training")}
-          >
-            <GraduationCap id="agent-panel-training-icon" aria-hidden />
-          </IconButton>
-          <IconButton
-            id="agent-panel-diff"
-            label={runCount >= 2 ? "Compare runs" : "Compare runs (need at least 2 runs)"}
-            className="size-7"
-            active={view === "diff"}
-            disabled={runCount < 2}
-            onClick={() => {
-              if (runCount >= 2) {
-                onView(view === "diff" ? "run" : "diff");
-              }
-            }}
-          >
-            <GitCompareArrows id="agent-panel-diff-icon" aria-hidden />
-          </IconButton>
+      <div id="agent-panel-options" className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 px-3 py-1.5">
+        <div id="agent-panel-options-start" className="flex items-center gap-1">
           {hideHistory ? null : (
-            <IconButton
+            <ToolButton
               id="agent-panel-history"
-              label={`Tasks (${runCount})`}
-              className="size-7"
+              label="History"
+              icon={History}
+              iconOnly
               active={view === "runs"}
               disabled={runCount === 0}
+              title={`Tasks (${runCount})`}
               onClick={() => onView(view === "runs" ? "run" : "runs")}
-            >
-              <History id="agent-panel-history-icon" aria-hidden />
-            </IconButton>
+            />
           )}
-          <IconButton
+        </div>
+        <div id="agent-panel-options-center" className="flex items-center justify-center gap-1">
+          <ToolButton id="agent-panel-chat" label="Chat" icon={MessageSquare} active={view === "run"} title="Current chat" onClick={() => onView("run")} />
+          <ToolButton id="agent-panel-memory" label="Memory" icon={Brain} active={view === "memory"} title="What the agent remembers" onClick={() => pick("memory")} />
+          <ToolButton id="agent-panel-training" label="Training" icon={GraduationCap} active={view === "training"} title="Training Studio" onClick={() => pick("training")} />
+          <ToolButton
+            id="agent-panel-diff"
+            label="Compare"
+            icon={GitCompareArrows}
+            active={view === "diff"}
+            disabled={runCount < 2}
+            title={runCount >= 2 ? "Compare runs" : "Compare runs (need at least 2)"}
+            onClick={() => {
+              if (runCount >= 2) {
+                pick("diff");
+              }
+            }}
+          />
+          <ToolButton
             id="agent-panel-swarm"
-            label={helperCount > 0 ? `Swarm command (${helperCount} helper${helperCount === 1 ? "" : "s"})` : "Swarm command"}
-            className="relative size-7"
+            label="Swarm"
+            icon={Users}
             active={view === "swarm"}
-            onClick={() => onView(view === "swarm" ? "run" : "swarm")}
-          >
-            <Users id="agent-panel-swarm-icon" aria-hidden />
-            {helperCount > 0 ? (
-              <span
-                id="agent-panel-swarm-badge"
-                className="pointer-events-none absolute -right-0.5 -top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-sky-600 px-1 text-[9px] font-semibold leading-none tabular-nums text-white"
-              >
-                {helperCount > 99 ? "99+" : helperCount}
-              </span>
-            ) : null}
-          </IconButton>
-          <IconButton
-            id="agent-panel-arena"
-            label="Multi-model arena"
-            className="size-7"
-            active={view === "arena"}
-            onClick={() => onView(view === "arena" ? "run" : "arena")}
-          >
-            <Columns2 id="agent-panel-arena-icon" aria-hidden />
-          </IconButton>
-          <IconButton id="agent-panel-new" label="New task" className="size-7" onClick={onNewTask}>
-            <Plus id="agent-panel-new-icon" aria-hidden />
-          </IconButton>
+            badge={helperCount}
+            title={helperCount > 0 ? `Swarm command (${helperCount} helper${helperCount === 1 ? "" : "s"})` : "Swarm command"}
+            onClick={() => pick("swarm")}
+          />
+          <ToolButton id="agent-panel-arena" label="Arena" icon={Columns2} active={view === "arena"} title="Multi-model arena" onClick={() => pick("arena")} />
+        </div>
+        <div id="agent-panel-options-end" className="flex items-center justify-end gap-1">
           {onToggleInspector ? (
-            <IconButton
+            <ToolButton
               id="agent-panel-inspector"
-              label="Mission inspector (Plan, Sources, Flows, Telemetry)"
-              className="size-7"
+              label="Workbench"
+              icon={PanelRight}
+              iconOnly
               active={inspectorOpen || view === "inspector"}
+              title="Mission inspector"
               onClick={onToggleInspector}
-            >
-              <PanelRight id="agent-panel-inspector-icon" aria-hidden />
-            </IconButton>
+            />
           ) : null}
-          <IconButton id="agent-panel-settings" label="AI/Agent settings" className="size-7" onClick={() => openAiSettings(tabs)}>
-            <Settings id="agent-panel-settings-icon" aria-hidden />
-          </IconButton>
+          <ToolButton id="agent-panel-settings" label="Settings" icon={Settings} iconOnly title="AI/Agent settings" onClick={() => openAiSettings(tabs)} />
           {hideOpenPage ? null : (
-            <IconButton
+            <ToolButton
               id="agent-panel-open-page"
-              label={runId != null ? "Open this chat full page" : "Open agent page"}
-              className="size-7"
+              label="Open page"
+              icon={ExternalLink}
+              iconOnly
+              title={runId != null ? "Open this chat full page" : "Open agent page"}
               onClick={() => openAgentPage(tabs, runId)}
-            >
-              <ExternalLink id="agent-panel-open-page-icon" aria-hidden />
-            </IconButton>
+            />
           )}
         </div>
       </div>
     </div>
+  );
+}
+
+export function ToolButton({
+  id,
+  label,
+  icon: Icon,
+  active = false,
+  disabled = false,
+  badge = 0,
+  iconOnly = false,
+  title,
+  onClick,
+}: {
+  id: string;
+  label: string;
+  icon: LucideIcon;
+  active?: boolean;
+  disabled?: boolean;
+  badge?: number;
+  iconOnly?: boolean;
+  title: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      id={id}
+      type="button"
+      title={title}
+      aria-label={title}
+      disabled={disabled}
+      aria-pressed={active}
+      className={cn(
+        "inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-md text-[11px] font-medium ring-1 transition-colors disabled:cursor-not-allowed disabled:opacity-40",
+        iconOnly ? "w-7 px-0" : "px-2",
+        focusRing,
+        active ? "bg-sky-500/15 text-sky-300 ring-sky-700/70" : "bg-zinc-900 text-zinc-300 ring-zinc-800 hover:bg-zinc-800 hover:text-zinc-100",
+      )}
+      onClick={onClick}
+    >
+      <Icon id={`${id}-icon`} className="size-3.5 shrink-0" aria-hidden />
+      {iconOnly ? null : <span id={`${id}-label`}>{label}</span>}
+      {badge > 0 ? (
+        <span id={`${id}-badge`} className="rounded-full bg-sky-600 px-1.5 text-[10px] font-semibold tabular-nums text-white">
+          {badge > 99 ? "99+" : badge}
+        </span>
+      ) : null}
+    </button>
   );
 }

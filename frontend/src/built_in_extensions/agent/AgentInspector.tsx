@@ -12,8 +12,8 @@ import {
   FileText,
   FileUp,
   FlaskConical,
-  Hand,
   ListChecks,
+  PanelRightClose,
   Pause,
   Pin,
   Play,
@@ -316,8 +316,6 @@ export function AgentInspector({
   onRunPrompt,
   onNotice,
   onVerify,
-  onTakeOver,
-  onResume,
   onSaveFlow,
   onClose,
   onSetAssertions,
@@ -718,43 +716,14 @@ export function AgentInspector({
     <section
       id={id}
       aria-label="Mission inspector"
-      className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950/90 text-zinc-100"
+      className="flex min-h-0 flex-col overflow-hidden border-zinc-800 bg-zinc-950/90 text-zinc-100"
     >
-      <div id={`${id}-header`} className="flex items-center gap-2 border-b border-zinc-800 bg-zinc-900/70 px-3 py-2">
-        <Sparkles id={`${id}-header-icon`} className="size-3.5 shrink-0 text-sky-400" aria-hidden />
-        <span id={`${id}-header-title`} className="text-xs font-semibold text-zinc-100">
-          Workbench
-        </span>
-        {run ? (
-          <span id={`${id}-header-status`} className="inline-flex items-center gap-1 rounded-full bg-zinc-900 px-2 py-0.5 text-[10px] text-zinc-400 ring-1 ring-zinc-800">
-            <span className={cn("size-1.5 rounded-full", STATUS_TONE[run.status], active && run.status === "running" && "animate-pulse")} />
-            {STATUS_TEXT[run.status]}
-          </span>
-        ) : null}
-        <div id={`${id}-header-spacer`} className="flex-1" />
-        {run && active ? (
-          <div id={`${id}-header-live-actions`} className="flex items-center gap-1">
-            {run.status === "paused" && onResume ? (
-              <Button id={`${id}-header-resume`} size="xs" variant="primary" onClick={onResume}>
-                <Play className="size-3" aria-hidden />
-                Resume
-              </Button>
-            ) : run.source === "agent" && onTakeOver ? (
-              <Button id={`${id}-header-take-over`} size="xs" variant="outline" onClick={onTakeOver}>
-                <Hand className="size-3" aria-hidden />
-                Take over
-              </Button>
-            ) : null}
-          </div>
-        ) : null}
+      <div id={`${id}-tabs`} role="tablist" aria-label="Mission inspector sections" className="flex items-center gap-1 border-b border-zinc-800 bg-zinc-900/40 px-2 py-1.5">
         {onClose ? (
-          <IconButton id={`${id}-close`} label="Close inspector" className="size-6" onClick={onClose}>
-            <X id={`${id}-close-icon`} className="size-3.5" aria-hidden />
+          <IconButton id={`${id}-close`} label="Collapse workbench" className="size-7 shrink-0" onClick={onClose}>
+            <PanelRightClose id={`${id}-close-icon`} aria-hidden />
           </IconButton>
         ) : null}
-      </div>
-
-      <div id={`${id}-tabs`} role="tablist" aria-label="Mission inspector sections" className="flex gap-1 border-b border-zinc-800 bg-zinc-900/40 px-2 py-1.5">
         {tabs.map(({ key, label, badge, Icon }) => {
           const selected = tab === key;
           return (

@@ -2872,6 +2872,10 @@ export type AgentDemoState = {
   site: string;
   steps: FlowStep[];
   started: number;
+  /** `tab`, `tabs`, `browser`, or `desktop`. */
+  scope?: "tab" | "tabs" | "browser" | "desktop" | string;
+  /** Pages a tabs or browser demonstration is watching. */
+  tabIds?: number[];
 };
 
 export type DemoDistillOptions = {
@@ -2968,6 +2972,10 @@ export type DesktopProgramRef = {
   name: string;
   exe: string;
   path: string;
+  /** Left out of the permissions list. An @ mention can still allow it for one task. */
+  hidden?: boolean;
+  /** This task's @ mention allows the program even when Permissions does not. */
+  mentioned?: boolean;
 };
 
 /** What a run may reach. Tools outside it are not offered to the model. */
@@ -2978,6 +2986,8 @@ export type AgentAccess = {
   site: string;
   /** Allow reading and navigating without clicking, typing, scripts, or mutating pages. */
   readOnly: boolean;
+  /** Ask mode: look at the current page only. No clicks, typing, navigation, or other tools. */
+  viewOnly?: boolean;
   /**
    * Load another website or a search in this tab.
    * Off, the run stays on the current domain and can only change pages by clicking.

@@ -283,7 +283,24 @@ function PanelLoading({ id, title }: { id: string; title: string }) {
  * Hydrates appearance and tab state before a built-in side panel reveals itself in the dock, so
  * the column never flashes an unstyled surface or a transient empty-tab placeholder.
  */
-export function PanelSurface({ children }: { children: ReactNode }) {
+function BootShell({ label }: { label?: string }) {
+  return (
+    <div
+      id={label === "Agent" ? "agent-boot" : "panel-boot"}
+      role="status"
+      aria-live="polite"
+      aria-label={label ? `Loading ${label}` : "Loading"}
+      className="flex h-full min-h-[100vh] items-center justify-center text-zinc-400"
+    >
+      <div id={label === "Agent" ? "agent-boot-status" : "panel-boot-status"} className="flex items-center gap-2 text-[13px]">
+        <LoaderCircle className="size-3.5 shrink-0 animate-spin text-sky-400/80" aria-hidden />
+        {label ? <span>{label}</span> : null}
+      </div>
+    </div>
+  );
+}
+
+export function PanelSurface({ children, bootLabel }: { children: ReactNode; bootLabel?: string }) {
   const appearance = useAppearanceState();
   const tabs = useTabs();
   const [timedOut, setTimedOut] = useState(false);
@@ -318,7 +335,7 @@ export function PanelSurface({ children }: { children: ReactNode }) {
   }, [ready]);
 
   if (!ready) {
-    return null;
+    return <BootShell label={bootLabel} />;
   }
   return <>{children}</>;
 }

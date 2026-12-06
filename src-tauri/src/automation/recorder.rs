@@ -38,6 +38,10 @@ pub struct AgentDemoState {
     pub site: String,
     pub steps: Vec<FlowStep>,
     pub started: u64,
+    /// `tab`, `tabs`, `browser`, or `desktop`.
+    pub scope: String,
+    /// Pages this demonstration is watching. Empty for a desktop demonstration.
+    pub tab_ids: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -64,6 +68,11 @@ enum RecordMode {
     Demonstration { goal: String, site: String },
 }
 
+struct WatchedTab {
+    tab: u32,
+    script: Option<String>,
+}
+
 struct Recording {
     tab: u32,
     token: String,
@@ -75,6 +84,10 @@ struct Recording {
     mode: RecordMode,
     /// The page script posted that it is listening.
     attached: bool,
+    /// `tab`, `tabs`, `browser`, `desktop`, or empty for a flow recording.
+    scope: String,
+    /// Extra pages besides `tab`. A browser demonstration grows this as tabs open.
+    watch: Vec<WatchedTab>,
 }
 
 fn state() -> &'static Mutex<Option<Recording>> {
@@ -90,6 +103,8 @@ fn demo_state_of(recording: &Recording) -> Option<AgentDemoState> {
             site: site.clone(),
             steps: recording.steps.clone(),
             started: recording.started,
+            scope: recording.scope.clone(),
+            tab_ids: watched_ids(recording),
         }),
         RecordMode::Flow => None,
     }
@@ -189,6 +204,8 @@ pub fn start(app: &AppHandle, tab: u32, flow_id: Option<&str>) -> Result<(), Str
         flow_id,
         mode: RecordMode::Flow,
         attached: false,
+        scope: String::new(),
+        watch: Vec::new(),
     });
     driver::evaluate_main(app, tab, &source).map_err(|error| {
         *state().lock().expect("recorder lock") = None;
@@ -302,20 +319,13 @@ pub fn start_demonstration(
     app: &AppHandle,
     tab: u32,
     goal: &str,
+    scope: &str,
+    tab_ids: &[u32],
 ) -> Result<AgentDemoState, String> {
-    let info = tabs::tab_info(app, tab).ok_or("That tab is closed.")?;
-    if info.ephemeral {
-        return Err("Demonstrations cannot be recorded in InPrivate tabs.".into());
-    }
-    if settings::get(app).ai_blocked(&info.url) {
-        return Err(settings::AI_SITE_BLOCKED.into());
-    }
-    if !info.url.starts_with("http://")
-        && !info.url.starts_with("https://")
-        && !info.url.starts_with("file:")
-    {
-        return Err("Open a web page to record a demonstration.".into());
-    }
+    let scope = match scope {
+        "tabs" | "browser" | "desktop" => scope.to_string(),
+        _ => "tab".into(),
+    };
     let goal = clip(goal.trim(), 400);
     if goal.is_empty() {
         return Err("Enter a goal for this demonstration.".into());
@@ -327,9 +337,152 @@ pub fn start_demonstration(
         stop(app, true)?;
     }
 
-    let site = settings::sleep_site_key(&info.url);
+    let pages = demonstration_tabs(app, &scope, tab, tab_ids)?;
+    let primary = pages.first().copied().unwrap_or(0);
+    let info = if primary == 0 {
+        None
+    } else {
+        Some(tabs::tab_info(app, primary).ok_or("That tab is closed.")?)
+    };
+    let site = if scope == "desktop" {
+        "desktop".into()
+    } else if scope == "browser" || pages.len() > 1 {
+        "browser".into()
+    } else {
+        info.as_ref()
+            .map(|info| settings::sleep_site_key(&info.url))
+            .unwrap_or_default()
+    };
     let token = new_token();
     let source = script(&token);
+    let started = now_ms();
+    *state().lock().expect("recorder lock") = Some(Recording {
+        tab: primary,
+        token: token.clone(),
+        start_url: info.as_ref().map(|info| info.url.clone()).unwrap_or_default(),
+        script: None,
+        steps: Vec::new(),
+        started,
+        flow_id: String::new(),
+        mode: RecordMode::Demonstration {
+            goal: goal.clone(),
+            site: site.clone(),
+        },
+        attached: scope == "desktop",
+        scope: scope.clone(),
+        watch: Vec::new(),
+    });
+    let mut primary_error = None;
+    for page in &pages {
+        match attach_page(app, *page, &source) {
+            Ok(identifier) => {
+                let mut guard = state().lock().expect("recorder lock");
+                let Some(recording) = guard.as_mut() else {
+                    break;
+                };
+                if *page == primary {
+                    recording.script = identifier.clone();
+                }
+                recording.watch.push(WatchedTab {
+                    tab: *page,
+                    script: identifier,
+                });
+            }
+            Err(error) if *page == primary && scope != "desktop" => {
+                primary_error = Some(error);
+                break;
+            }
+            Err(_) => {}
+        }
+    }
+    let attached = state()
+        .lock()
+        .expect("recorder lock")
+        .as_ref()
+        .is_some_and(|recording| !recording.watch.is_empty());
+    if primary_error.is_some() || (scope != "desktop" && !attached) {
+        let watch = state().lock().expect("recorder lock").take().map(|recording| recording.watch);
+        if let Some(watch) = watch {
+            for item in watch {
+                detach_page_recorder(app, item.tab, &token, item.script.as_deref());
+            }
+        }
+        return Err(primary_error.unwrap_or_else(|| "Open a web page to record a demonstration.".into()));
+    }
+    if scope == "desktop" {
+        if let Err(error) = super::desktop_teach::start(app.clone()) {
+            *state().lock().expect("recorder lock") = None;
+            return Err(error);
+        }
+    }
+    let demo_state = current_demonstration().ok_or("The demonstration did not start.")?;
+    let _ = app.emit("agent-demo-changed", Some(&demo_state));
+    if scope != "desktop" {
+        watch_attach(token);
+    }
+    Ok(demo_state)
+}
+
+fn demonstration_tabs(
+    app: &AppHandle,
+    scope: &str,
+    tab: u32,
+    tab_ids: &[u32],
+) -> Result<Vec<u32>, String> {
+    if scope == "desktop" {
+        return Ok(Vec::new());
+    }
+    let anchor = tabs::tab_info(app, tab).or_else(|| {
+        tab_ids
+            .iter()
+            .find_map(|id| tabs::tab_info(app, *id))
+    });
+    let Some(anchor) = anchor else {
+        return Err("Open a web page to record a demonstration.".into());
+    };
+    let wanted: Vec<u32> = if scope == "browser" {
+        tabs::snapshot(app)
+            .tabs
+            .into_iter()
+            .filter(|info| info.window == anchor.window)
+            .map(|info| info.id)
+            .collect()
+    } else if scope == "tabs" {
+        let mut ids = tab_ids.to_vec();
+        if ids.is_empty() {
+            ids.push(tab);
+        }
+        ids
+    } else {
+        vec![tab]
+    };
+    let mut pages = Vec::new();
+    for id in wanted {
+        let Some(info) = tabs::tab_info(app, id) else {
+            continue;
+        };
+        if !teachable_page(app, &info) {
+            continue;
+        }
+        if !pages.contains(&id) {
+            pages.push(id);
+        }
+    }
+    if pages.is_empty() {
+        Err("Open a web page to record a demonstration.".into())
+    } else {
+        Ok(pages)
+    }
+}
+
+fn teachable_page(app: &AppHandle, info: &tabs::TabInfo) -> bool {
+    if info.ephemeral || settings::get(app).ai_blocked(&info.url) {
+        return false;
+    }
+    info.url.starts_with("http://") || info.url.starts_with("https://") || info.url.starts_with("file:")
+}
+
+fn attach_page(app: &AppHandle, tab: u32, source: &str) -> Result<Option<String>, String> {
     let identifier = driver::cdp(
         app,
         tab,
@@ -343,32 +496,80 @@ pub fn start_demonstration(
             .and_then(Value::as_str)
             .map(String::from)
     });
-    let started = now_ms();
-    let demo_state = AgentDemoState {
-        tab_id: tab,
-        goal: goal.clone(),
-        site: site.clone(),
-        steps: Vec::new(),
-        started,
+    driver::evaluate_main(app, tab, source)?;
+    Ok(identifier)
+}
+
+fn watched_ids(recording: &Recording) -> Vec<u32> {
+    let mut ids = Vec::new();
+    if recording.tab != 0 {
+        ids.push(recording.tab);
+    }
+    for item in &recording.watch {
+        if !ids.contains(&item.tab) {
+            ids.push(item.tab);
+        }
+    }
+    ids
+}
+
+fn watches_tab(recording: &Recording, tab: u32) -> bool {
+    recording.tab == tab || recording.watch.iter().any(|item| item.tab == tab)
+}
+
+/// A page finished loading. A whole-browser demonstration starts watching new web tabs.
+pub fn on_page_ready(app: &AppHandle, tab: u32) {
+    let Some(info) = tabs::tab_info(app, tab) else {
+        return;
     };
-    *state().lock().expect("recorder lock") = Some(Recording {
-        tab,
-        token: token.clone(),
-        start_url: info.url.clone(),
-        script: identifier,
-        steps: Vec::new(),
-        started,
-        flow_id: String::new(),
-        mode: RecordMode::Demonstration { goal, site },
-        attached: false,
-    });
-    driver::evaluate_main(app, tab, &source).map_err(|error| {
-        *state().lock().expect("recorder lock") = None;
-        error
-    })?;
-    let _ = app.emit("agent-demo-changed", Some(&demo_state));
-    watch_attach(token);
-    Ok(demo_state)
+    let token = {
+        let guard = state().lock().expect("recorder lock");
+        let Some(recording) = guard.as_ref() else {
+            return;
+        };
+        if recording.scope != "browser" || watches_tab(recording, tab) || !teachable_page(app, &info) {
+            return;
+        }
+        recording.token.clone()
+    };
+    let source = script(&token);
+    let Ok(identifier) = attach_page(app, tab, &source) else {
+        return;
+    };
+    {
+        let mut guard = state().lock().expect("recorder lock");
+        let Some(recording) = guard.as_mut() else {
+            return;
+        };
+        if recording.scope == "browser" && recording.token == token && !watches_tab(recording, tab) {
+            if recording.tab == 0 {
+                recording.tab = tab;
+                recording.start_url = info.url;
+            }
+            recording.watch.push(WatchedTab { tab, script: identifier });
+        }
+    }
+    emit_demo(app);
+}
+
+/// A click or key from the desktop watcher.
+pub fn note_desktop(app: &AppHandle, step: FlowStep) {
+    if step.kind.is_empty() {
+        return;
+    }
+    let changed = {
+        let mut guard = state().lock().expect("recorder lock");
+        let Some(recording) = guard.as_mut() else {
+            return;
+        };
+        if recording.scope != "desktop" {
+            return;
+        }
+        push(&mut recording.steps, step)
+    };
+    if changed {
+        emit_demo(app);
+    }
 }
 
 fn scrub_target(app: &AppHandle, target: &mut FlowTarget) {
@@ -469,7 +670,24 @@ pub fn stop_demonstration(
     if !is_demo {
         return Ok(None);
     }
+    super::desktop_teach::stop();
     detach_page_recorder(app, tab, &token, script.as_deref());
+    let extra: Vec<(u32, Option<String>)> = state()
+        .lock()
+        .expect("recorder lock")
+        .as_ref()
+        .map(|recording| {
+            recording
+                .watch
+                .iter()
+                .filter(|item| item.tab != tab)
+                .map(|item| (item.tab, item.script.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    for (extra_tab, extra_script) in extra {
+        detach_page_recorder(app, extra_tab, &token, extra_script.as_deref());
+    }
     let Some(recording) = state().lock().expect("recorder lock").take() else {
         return Ok(None);
     };
@@ -605,7 +823,7 @@ pub fn on_message(app: &AppHandle, tab: u32, message: &Value) {
     if message.get("ready").and_then(Value::as_bool) == Some(true) {
         let mut guard = state().lock().expect("recorder lock");
         if let Some(recording) = guard.as_mut() {
-            if recording.tab == tab && recording.token == token {
+            if watches_tab(recording, tab) && recording.token == token {
                 recording.attached = true;
             }
         }
@@ -620,7 +838,7 @@ pub fn on_message(app: &AppHandle, tab: u32, message: &Value) {
         let Some(recording) = guard.as_mut() else {
             return;
         };
-        if recording.tab != tab || recording.token != token || step.kind.is_empty() {
+        if !watches_tab(recording, tab) || recording.token != token || step.kind.is_empty() {
             return;
         }
         if push(&mut recording.steps, step) {
@@ -659,7 +877,7 @@ pub fn remove_step(app: &AppHandle, index: usize) -> Result<(), String> {
 pub fn note_navigate(app: &AppHandle, tab: u32, url: &str) {
     let changed = {
         let mut guard = state().lock().expect("recorder lock");
-        let Some(recording) = guard.as_mut().filter(|recording| recording.tab == tab) else {
+        let Some(recording) = guard.as_mut().filter(|recording| watches_tab(recording, tab)) else {
             return;
         };
         let step = FlowStep {
@@ -681,17 +899,35 @@ pub fn note_navigate(app: &AppHandle, tab: u32, url: &str) {
 }
 
 pub fn tab_closed(app: &AppHandle, tab: u32) {
-    if recording_tab() == Some(tab) {
-        let is_demo = current_demonstration().is_some();
-        let handle = app.clone();
-        thread::spawn(move || {
-            if is_demo {
-                let _ = state().lock().expect("recorder lock").take();
-                let _ = handle.emit("agent-demo-changed", None::<AgentDemoState>);
-            } else {
+    let end_demo = {
+        let mut guard = state().lock().expect("recorder lock");
+        let Some(recording) = guard.as_mut() else {
+            return;
+        };
+        if !watches_tab(recording, tab) {
+            return;
+        }
+        let demo = matches!(recording.mode, RecordMode::Demonstration { .. });
+        if !demo {
+            drop(guard);
+            let handle = app.clone();
+            thread::spawn(move || {
                 let _ = stop(&handle, true);
-            }
-        });
+            });
+            return;
+        }
+        recording.watch.retain(|item| item.tab != tab);
+        if recording.tab == tab {
+            recording.tab = recording.watch.first().map(|item| item.tab).unwrap_or(0);
+        }
+        recording.scope != "desktop" && recording.tab == 0 && recording.watch.is_empty()
+    };
+    if end_demo {
+        super::desktop_teach::stop();
+        let _ = state().lock().expect("recorder lock").take();
+        let _ = app.emit("agent-demo-changed", None::<AgentDemoState>);
+    } else {
+        emit_demo(app);
     }
 }
 

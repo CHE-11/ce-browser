@@ -4,6 +4,7 @@ export const DEFAULT_ACCESS: AgentAccess = {
   sites: "browser",
   site: "",
   readOnly: false,
+  viewOnly: false,
   pageNavigation: true,
   tabs: true,
   browserData: true,
@@ -20,7 +21,7 @@ export const DEFAULT_ACCESS: AgentAccess = {
 
 export type AccessToggle = Exclude<
   keyof AgentAccess,
-  "sites" | "site" | "allowedTabs" | "desktopScope" | "allowedWindows" | "allowedPrograms"
+  "sites" | "site" | "allowedTabs" | "desktopScope" | "allowedWindows" | "allowedPrograms" | "viewOnly"
 >;
 
 export const ACCESS_TOGGLES: { key: AccessToggle; label: string; hint: string }[] = [
@@ -45,7 +46,7 @@ export const ACCESS_TOGGLES: { key: AccessToggle; label: string; hint: string }[
   {
     key: "desktop",
     label: "Desktop",
-    hint: "Use the mouse and keyboard on the whole desktop, or only the windows you pick. It can open a program only after you allow that program. Settings must allow desktop control too.",
+    hint: "Use the mouse and keyboard on the whole desktop, or only the windows you pick. It can open a program you allow here. An @ mention allows a program for that task even when it is off or hidden here. Settings must allow desktop control too.",
   },
   {
     key: "passwordAutofill",
@@ -67,6 +68,32 @@ export function withDefaults(access: Partial<AgentAccess> | null | undefined): A
       (window) => window && typeof window.id === "string" && window.id !== "" && window.id !== "0",
     ),
     allowedPrograms: cleanPrograms(merged.allowedPrograms),
+    viewOnly: merged.viewOnly === true,
+  };
+}
+
+/** Ask mode: the current page can be read and scrolled. Nothing on it can be changed. */
+export function viewOnlyAccess(site = ""): AgentAccess {
+  return {
+    ...DEFAULT_ACCESS,
+    sites: "site",
+    site,
+    readOnly: true,
+    viewOnly: true,
+    pageNavigation: false,
+    tabs: false,
+    browserData: false,
+    files: false,
+    clipboard: false,
+    memory: false,
+    helpers: false,
+    scripts: false,
+    notifications: false,
+    desktop: false,
+    passwordAutofill: false,
+    allowedTabs: [],
+    allowedWindows: [],
+    allowedPrograms: [],
   };
 }
 
@@ -89,12 +116,48 @@ function cleanPrograms(value: unknown): DesktopProgramRef[] {
       continue;
     }
     seen.add(key);
-    programs.push({ name, exe, path });
+    programs.push({
+      name,
+      exe,
+      path,
+      ...(record.hidden ? { hidden: true } : {}),
+      ...(record.mentioned ? { mentioned: true } : {}),
+    });
     if (programs.length >= 32) {
       break;
     }
   }
   return programs;
+}
+
+/** Allows @-mentioned programs for this task without changing the saved permissions. */
+export function grantMentionedPrograms(access: AgentAccess, mentioned: DesktopProgramRef[]): AgentAccess {
+  if (mentioned.length === 0) {
+    return access;
+  }
+  const next = withDefaults(access);
+  const programs = [...(next.allowedPrograms ?? [])];
+  for (const program of mentioned) {
+    const exe = program.exe.trim();
+    const path = program.path.trim();
+    if (!exe || !path) {
+      continue;
+    }
+    const key = exe.toLowerCase();
+    const existing = programs.find((item) => item.exe.toLowerCase() === key);
+    if (existing) {
+      existing.mentioned = true;
+      continue;
+    }
+    programs.unshift({
+      name: program.name.trim() || exe,
+      exe,
+      path,
+      ...(program.hidden ? { hidden: true } : {}),
+      mentioned: true,
+    });
+  }
+  return { ...next, allowedPrograms: programs.slice(0, 32) };
 }
 
 /** A few words for the lock button: where the run may go and how much is off. */
@@ -120,6 +183,9 @@ export function accessSummary(access: AgentAccess) {
       ? ` · ${normalized.allowedWindows?.length ?? 0} window${(normalized.allowedWindows?.length ?? 0) === 1 ? "" : "s"}${programNote}`
       : ` · Whole desktop${programNote}`
     : "";
+  if (normalized.viewOnly) {
+    return "This page · view only";
+  }
   if (normalized.readOnly) {
     return `${where} · Read-only${desktopNote}`;
   }

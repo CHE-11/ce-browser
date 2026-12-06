@@ -134,6 +134,23 @@ pub fn all(auto: &AutomationSettings, helper: bool, access: &AgentAccess) -> Vec
 
 /// Whether `access` lets a run use the tool called `name`.
 fn permitted(name: &str, access: &AgentAccess) -> bool {
+    if access.view_only
+        && !matches!(
+            name,
+            "read_text"
+                | "read_markdown"
+                | "ocr"
+                | "look"
+                | "scroll"
+                | "wait"
+                | "update_plan"
+                | "ask_user"
+                | "done"
+                | "fail"
+        )
+    {
+        return false;
+    }
     if access.read_only
         && !matches!(
             name,
@@ -273,6 +290,7 @@ mod tests {
                 name: "Notepad".into(),
                 exe: "notepad.exe".into(),
                 path: r"C:\Windows\System32\notepad.exe".into(),
+                ..Default::default()
             }],
             ..AgentAccess::default()
         };

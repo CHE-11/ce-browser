@@ -2317,6 +2317,10 @@ export function agentStop(runId: number) {
   return invoke<void>("agent_stop", { runId });
 }
 
+export function agentStopDesktop() {
+  return invoke<boolean>("agent_stop_desktop");
+}
+
 export function agentAnswer(runId: number, approvalId: number, allow: boolean) {
   return invoke<void>("agent_answer", { runId, approvalId, allow });
 }
@@ -2402,8 +2406,13 @@ export function agentForkRun(runId: number, stepIndex: number, options: ForkOpti
   return invoke<number>("agent_fork_run", { runId, stepIndex, options });
 }
 
-export function agentDemoStart(tabId: number, goal: string) {
-  return invoke<AgentDemoState>("agent_demo_start", { tabId, goal });
+export function agentDemoStart(
+  tabId: number,
+  goal: string,
+  scope: "tab" | "tabs" | "browser" | "desktop" = "tab",
+  tabIds: number[] = [],
+) {
+  return invoke<AgentDemoState>("agent_demo_start", { tabId, goal, scope, tabIds });
 }
 
 export function agentDemoStop(options: DemoDistillOptions) {

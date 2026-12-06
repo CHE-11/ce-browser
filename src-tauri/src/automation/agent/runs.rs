@@ -161,6 +161,8 @@ pub struct AgentAccess {
     pub password_autofill: bool,
     /// Restrict the run to read-only inspection and extraction tools.
     pub read_only: bool,
+    /// Ask mode. The run may only read and scroll the current page.
+    pub view_only: bool,
     /// When not empty, the only other tabs the run may switch to, read or list. Its own tab
     /// and tabs it opens itself always stay reachable. Empty means every tab in the window.
     pub allowed_tabs: Vec<u32>,
@@ -186,6 +188,7 @@ impl Default for AgentAccess {
             allowed_programs: Vec::new(),
             password_autofill: false,
             read_only: false,
+            view_only: false,
             allowed_tabs: Vec::new(),
         }
     }
@@ -234,7 +237,8 @@ impl AgentAccess {
         self.memory &= parent.memory;
         self.scripts &= parent.scripts;
         self.notifications &= parent.notifications;
-        self.read_only |= parent.read_only;
+        self.view_only |= parent.view_only;
+        self.read_only |= parent.read_only || parent.view_only;
         if !parent.allowed_tabs.is_empty() {
             self.allowed_tabs = parent.allowed_tabs.clone();
         }
@@ -673,6 +677,7 @@ pub fn run_detail(id: u32) -> Option<AgentRun> {
 
 pub(super) fn emit(app: &AppHandle) {
     let _ = app.emit("agent-changed", runs());
+    crate::automation::desktop_hud::sync(app);
 }
 
 /// The model's reply as it is written. Empty text clears it.
@@ -1241,6 +1246,32 @@ pub fn stop(app: &AppHandle, id: u32) {
 /// wins over a click or keystroke the model already chose.
 pub fn stop_focused(app: &AppHandle) -> bool {
     stop_window(app, &tabs::focused_window(app))
+}
+
+/// Stops every run that is driving the Windows desktop, whichever window is in front.
+pub fn stop_desktop(app: &AppHandle) -> bool {
+    let ids: Vec<u32> = lock()
+        .runs
+        .iter()
+        .filter(|state| desktop_session(state))
+        .map(|state| state.run.id)
+        .collect();
+    if ids.is_empty() {
+        return false;
+    }
+    for id in ids {
+        stop(app, id);
+    }
+    true
+}
+
+/// A run the user has allowed to use the desktop, and that is still going.
+pub fn desktop_session_active() -> bool {
+    lock().runs.iter().any(desktop_session)
+}
+
+fn desktop_session(state: &RunState) -> bool {
+    state.run.active() && state.run.access.desktop && state.desktop_ok
 }
 
 fn stop_window(app: &AppHandle, window: &str) -> bool {
@@ -3096,6 +3127,7 @@ pub(super) fn approve_desktop(app: &AppHandle, id: u32) -> Result<(), String> {
     });
     gate(app, id, policy::Verdict::ask(Risk::Desktop, ask))?;
     with_run(id, |state| state.desktop_ok = true);
+    crate::automation::desktop_hud::sync(app);
     Ok(())
 }
 

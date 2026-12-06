@@ -2420,11 +2420,25 @@ pub fn step_label(step: &FlowStep, vars: &BTreeMap<String, String>) -> String {
                 "accept"
             }
         ),
-        "desktopClick" => format!(
-            "Desktop click at {}, {}",
-            step.x.unwrap_or(0.0).round(),
-            step.y.unwrap_or(0.0).round()
-        ),
+        "desktopClick" => {
+            let verb = if step.text == "right" {
+                "Right-click"
+            } else if step.clicks >= 2 {
+                "Double-click"
+            } else {
+                "Click"
+            };
+            let place = format!(
+                "{}, {}",
+                step.x.unwrap_or(0.0).round(),
+                step.y.unwrap_or(0.0).round()
+            );
+            if step.note.trim().is_empty() {
+                format!("Desktop {verb} at {place}")
+            } else {
+                format!("Desktop {verb} in {} at {place}", clip(step.note.trim(), 40))
+            }
+        }
         "desktopDrag" => "Desktop drag".into(),
         "desktopType" => format!("Desktop type \"{}\"", clip(&step.text, 60)),
         "autofillPassword" => format!("Autofill password on {target}"),

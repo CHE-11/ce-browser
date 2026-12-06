@@ -1,11 +1,12 @@
 import { useCallback, useRef, useState } from "react";
-import { ChevronDown, Pin, PinOff, Shield, SlidersHorizontal } from "lucide-react";
+import { ChevronDown, KeyRound, Pin, PinOff, Shield, SlidersHorizontal } from "lucide-react";
 import type { AgentAccess, AgentAutonomy } from "@type/browser";
 import type { AccessToggle } from "@/lib/agent-access";
 import { applyProfile, detectProfile, GUARDRAIL_PROFILES, profileById } from "@/lib/agent-profiles";
 import { cn } from "@/lib/cn";
 import { useDismiss } from "@/lib/use-dismiss";
 import { AgentAccessOptions } from "./AgentAccessMenu";
+import { AgentAutonomyPicker } from "./AgentAutonomyPicker";
 
 type Props = {
   id: string;
@@ -18,6 +19,8 @@ type Props = {
   scope: "run" | "next";
   currentSite: string;
   blockedBySettings: Partial<Record<AccessToggle, string>>;
+  /** Opens upward when the button sits on the bottom edge of the screen. */
+  menuPlacement?: "down" | "up";
 };
 
 /** What the agent may reach. The model and token limits are the labels under the composer. */
@@ -32,6 +35,7 @@ export function AgentPermissionsMenu({
   scope,
   currentSite,
   blockedBySettings,
+  menuPlacement = "down",
 }: Props) {
   const root = useRef<HTMLDivElement | null>(null);
   const [open, setOpen] = useState(false);
@@ -73,8 +77,36 @@ export function AgentPermissionsMenu({
           role="dialog"
           aria-label="Permissions"
           data-agent-popover
-          className="absolute left-0 top-full z-40 mt-1 flex max-h-[min(50rem,90vh)] w-[min(21rem,calc(100vw-1.5rem))] flex-col gap-2 overflow-y-auto rounded-lg bg-zinc-900 p-2 shadow-2xl ring-1 ring-zinc-700"
+          className={cn(
+            "absolute left-0 z-40 flex max-h-[min(50rem,70vh)] w-[min(21rem,calc(100vw-1.5rem))] flex-col gap-2 overflow-y-auto rounded-lg bg-zinc-900 p-2 shadow-2xl ring-1 ring-zinc-700",
+            menuPlacement === "up" ? "bottom-full mb-1" : "top-full mt-1",
+          )}
         >
+          {onAutonomy ? (
+            <AgentAutonomyPicker id={`${id}-autonomy`} fill value={autonomy} onChange={onAutonomy} />
+          ) : null}
+          <button
+            id={`${id}-autofill`}
+            type="button"
+            aria-pressed={access.passwordAutofill}
+            title="Let the agent fill saved passwords without reading them"
+            className={cn(
+              "flex items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs ring-1 transition-colors",
+              access.passwordAutofill
+                ? "bg-sky-500/15 text-sky-300 ring-sky-500/40"
+                : "bg-zinc-950/70 text-zinc-300 ring-zinc-800 hover:bg-zinc-800",
+            )}
+            onClick={() => onAccess({ ...access, passwordAutofill: !access.passwordAutofill })}
+          >
+            <KeyRound id={`${id}-autofill-icon`} className="size-3.5 shrink-0" aria-hidden />
+            <span id={`${id}-autofill-copy`} className="min-w-0 flex-1">
+              <span className="block font-medium">Password autofill</span>
+              <span className="block text-[10px] leading-4 text-zinc-500">Fill saved passwords. The agent never reads them.</span>
+            </span>
+            <span id={`${id}-autofill-state`} className="shrink-0 text-[10px] font-medium uppercase tracking-wide">
+              {access.passwordAutofill ? "On" : "Off"}
+            </span>
+          </button>
           <div id={`${id}-header`} className="flex items-center justify-between gap-2 px-1">
             <span id={`${id}-title`} className="text-xs font-semibold text-zinc-100">
               Permissions &amp; Profiles

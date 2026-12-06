@@ -818,8 +818,10 @@ fn ensure_view(app: &AppHandle, window: &str, label: &str, page: &str) -> Result
             }
             let app = ready_app.clone();
             let label = ready_label.clone();
+            // The document can finish while React is still loading. Wait for
+            // `panel_ready`, and only unpark the webview if that call never comes.
             thread::spawn(move || {
-                thread::sleep(Duration::from_millis(220));
+                thread::sleep(Duration::from_secs(12));
                 if tabs::panel_view_loaded(&label) {
                     return;
                 }

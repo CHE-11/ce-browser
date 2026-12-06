@@ -70,8 +70,7 @@ export function AgentLimitsMenu({
         className="flex flex-col items-start gap-0 text-left text-[10px] leading-tight text-zinc-500 hover:text-zinc-200"
         onClick={() => setOpen((value) => !value)}
       >
-        <span id={`${id}-button-in`}>{`${inputTokens.toLocaleString()} in`}</span>
-        <span id={`${id}-button-out`}>{`${outputTokens.toLocaleString()} out`}</span>
+        <span id={`${id}-button-in`}>{`${inputTokens.toLocaleString()} in / ${outputTokens.toLocaleString()} out`}</span>
         {capsLabel ? (
           <span id={`${id}-button-caps`} className={cn("truncate", hardStop ? "text-amber-300/90" : "text-sky-400/90")}>
             {capsLabel}
