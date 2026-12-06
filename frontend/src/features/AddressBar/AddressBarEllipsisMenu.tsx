@@ -203,6 +203,7 @@ export function AddressBarEllipsisMenu() {
           id="app-menu-whats-new"
           icon={<PartyPopper />}
           label="What's new"
+          shortcut={update?.current ? `v${update.current}` : undefined}
           onClick={openPage(update?.current ? `ce://whats-new?version=${encodeURIComponent(update.current)}` : "ce://whats-new")}
         />
         <PopupMenuItem id="app-menu-styles" icon={<Paintbrush />} label="Styles" onClick={openPage("ce://styles")} />
