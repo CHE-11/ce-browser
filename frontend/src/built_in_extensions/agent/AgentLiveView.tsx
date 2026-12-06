@@ -105,9 +105,11 @@ export function AgentLiveView({ run, onShowTab, screen, onVerify, onTakeOver, on
             <img id="agent-live-image" src={thumb} alt={showingScreen ? "The desktop" : "What the agent sees now"} className="block w-full" />
             {pointerOverlay}
           </button>
-          <span id="agent-live-badge" className="pointer-events-none absolute left-2 top-2 inline-flex items-center gap-1 rounded bg-zinc-950/85 px-1.5 py-0.5 text-[10px] font-medium text-sky-300 ring-1 ring-zinc-800">
-            {showingScreen ? <Monitor id="agent-live-badge-icon" className="size-3" aria-hidden /> : <MonitorPlay id="agent-live-badge-icon" className="size-3" aria-hidden />}
-            {showingScreen ? "Screen" : "Live"}
+          <span id="agent-live-badge" className="pointer-events-none absolute left-2 top-2 inline-flex max-w-[70%] items-center gap-1 rounded bg-zinc-950/85 px-1.5 py-0.5 text-[10px] font-medium text-sky-300 ring-1 ring-zinc-800">
+            {showingScreen ? <Monitor id="agent-live-badge-icon" className="size-3 shrink-0" aria-hidden /> : <MonitorPlay id="agent-live-badge-icon" className="size-3 shrink-0" aria-hidden />}
+            <span id="agent-live-badge-label" className="truncate">
+              {showingScreen ? run.screenLabel || "Screen" : "Live"}
+            </span>
           </span>
           <div id="agent-live-actions" className="absolute right-2 top-2 z-10 flex items-center gap-1">
             {onVerify ? (

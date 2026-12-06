@@ -2697,6 +2697,8 @@ export type AgentRun = {
   openedTab: AgentNotice | null;
   /** Latest desktop screenshot, as a small JPEG data URL. */
   screen: string | null;
+  /** Title of the window in `screen`, when the shot is one window. */
+  screenLabel?: string;
   /** Risk kinds already allowed for the rest of this run. */
   allowedRisks: string[];
   /** Research source URLs collected during the run. */
@@ -2945,6 +2947,29 @@ export type BundleExportResult = {
   files: string[];
 };
 
+/** A window the user picked for desktop control. `id` is the HWND as a decimal string. */
+export type DesktopWindowRef = {
+  id: string;
+  title: string;
+  exe: string;
+};
+
+/** A visible top-level window the desktop picker can offer. */
+export type DesktopWindowInfo = DesktopWindowRef & {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  minimized: boolean;
+};
+
+/** A program the agent may start. `path` is the file Permissions saved, not a path the model chooses. */
+export type DesktopProgramRef = {
+  name: string;
+  exe: string;
+  path: string;
+};
+
 /** What a run may reach. Tools outside it are not offered to the model. */
 export type AgentAccess = {
   /** `site` keeps the run on one site. `browser` lets it go anywhere automation may. */
@@ -2972,6 +2997,12 @@ export type AgentAccess = {
   notifications: boolean;
   /** Use the mouse and keyboard outside the browser, when Settings also allows it. */
   desktop: boolean;
+  /** `desktop` is every monitor. `windows` is only `allowedWindows`. */
+  desktopScope?: "desktop" | "windows";
+  /** Windows a `windows` run may control. Empty with `desktop` means every monitor. */
+  allowedWindows?: DesktopWindowRef[];
+  /** Programs this run may start. Empty means it cannot open any program. */
+  allowedPrograms?: DesktopProgramRef[];
   /** Trigger password manager autofill (such as Bitwarden) without reading passwords. */
   passwordAutofill: boolean;
   /**

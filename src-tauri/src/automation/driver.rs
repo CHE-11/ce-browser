@@ -1029,8 +1029,7 @@ pub fn capture_clipped_thumb(
     let cropped = image::imageops::crop_imm(&img, px, py, pw, ph).to_image();
     let cropped_img = image::DynamicImage::ImageRgba8(cropped);
     let resized = if cropped_img.width() > 280 {
-        let h =
-            (cropped_img.height() as f64 * 280.0 / cropped_img.width() as f64).round() as u32;
+        let h = (cropped_img.height() as f64 * 280.0 / cropped_img.width() as f64).round() as u32;
         cropped_img.resize(280, h.max(1), image::imageops::FilterType::Triangle)
     } else {
         cropped_img
@@ -1067,8 +1066,12 @@ pub fn pick_target(
             let label = extract_spec
                 .as_ref()
                 .map(|spec| {
-                    let fields: Vec<&str> =
-                        spec.fields.iter().map(|f| f.name.as_str()).take(4).collect();
+                    let fields: Vec<&str> = spec
+                        .fields
+                        .iter()
+                        .map(|f| f.name.as_str())
+                        .take(4)
+                        .collect();
                     if fields.is_empty() {
                         "Picked list".to_string()
                     } else {

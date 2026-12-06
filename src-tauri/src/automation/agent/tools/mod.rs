@@ -165,6 +165,7 @@ fn permitted(name: &str, access: &AgentAccess) -> bool {
                 | "wait_agents"
                 | "list_windows"
                 | "look_screen"
+                | "read_screen"
         )
     {
         return false;
@@ -182,9 +183,10 @@ fn permitted(name: &str, access: &AgentAccess) -> bool {
         "notify" => access.notifications,
         "navigate" => access.page_navigation,
         "crawl" => access.page_navigation && access.sites != "site",
-        "look_screen" | "click_screen" | "drag_screen" | "type_screen" | "list_windows" => {
-            access.desktop
-        }
+        "look_screen" | "click_screen" | "drag_screen" | "type_screen" | "list_windows"
+        | "read_screen" | "click_control" | "type_control" | "scroll_screen" | "key_screen"
+        | "focus_window" => access.desktop,
+        "open_program" => access.desktop && !access.allowed_programs.is_empty(),
         _ => true,
     }
 }
@@ -260,6 +262,25 @@ mod tests {
                 .iter()
                 .any(|tool| tool.spec.name == "look_screen")
         );
+        assert!(
+            !screen_tools
+                .iter()
+                .any(|tool| tool.spec.name == "open_program")
+        );
+        let with_program = AgentAccess {
+            desktop: true,
+            allowed_programs: vec![crate::automation::desktop_programs::DesktopProgramRef {
+                name: "Notepad".into(),
+                exe: "notepad.exe".into(),
+                path: r"C:\Windows\System32\notepad.exe".into(),
+            }],
+            ..AgentAccess::default()
+        };
+        assert!(
+            all(&desktop, false, &with_program)
+                .iter()
+                .any(|tool| tool.spec.name == "open_program")
+        );
         assert!(screen_tools.iter().any(|tool| tool.spec.name == "drag"));
         let no_access = all(&desktop, false, &open);
         assert!(
@@ -278,7 +299,11 @@ mod tests {
         assert!(!stuck_tools.iter().any(|tool| tool.spec.name == "crawl"));
         let helper = all(&desktop, true, &with_screen);
         assert!(!helper.iter().any(|tool| tool.spec.name == "look_screen"));
-        assert!(!tools.iter().any(|tool| tool.spec.name == "autofill_password"));
+        assert!(
+            !tools
+                .iter()
+                .any(|tool| tool.spec.name == "autofill_password")
+        );
         let with_autofill = AgentAccess {
             password_autofill: true,
             ..open
@@ -328,8 +353,12 @@ mod tests {
             "wait_agents",
             "list_windows",
             "look_screen",
+            "read_screen",
         ] {
-            assert!(ro_names.contains(&allowed), "expected read-only tool {allowed}");
+            assert!(
+                ro_names.contains(&allowed),
+                "expected read-only tool {allowed}"
+            );
         }
         for blocked in [
             "click",
@@ -355,8 +384,17 @@ mod tests {
             "click_screen",
             "drag_screen",
             "type_screen",
+            "click_control",
+            "type_control",
+            "scroll_screen",
+            "key_screen",
+            "focus_window",
+            "open_program",
         ] {
-            assert!(!ro_names.contains(&blocked), "expected mutating tool {blocked} to be blocked");
+            assert!(
+                !ro_names.contains(&blocked),
+                "expected mutating tool {blocked} to be blocked"
+            );
         }
 
         let ro_no_nav = AgentAccess {
@@ -458,7 +496,17 @@ pub fn execute(
     let name = call.name.as_str();
     let Some(tool) = tools.iter().find(|tool| tool.spec.name == name) else {
         let error = format!("There is no tool named \"{name}\".");
-        push_step_meta(app, id, "error", &format!("{name} failed"), &error, "", name, None, None);
+        push_step_meta(
+            app,
+            id,
+            "error",
+            &format!("{name} failed"),
+            &error,
+            "",
+            name,
+            None,
+            None,
+        );
         return Outcome::Continue {
             result: format!("Error: {error}"),
             image: None,
@@ -538,12 +586,17 @@ pub fn execute(
                 None
             };
             if !label.is_empty() {
+                let shown = if name == "read_screen" {
+                    clip(&detail, 4_000)
+                } else {
+                    clip(&detail, 300)
+                };
                 push_step_meta(
                     app,
                     id,
                     if page { "action" } else { "tool" },
                     &label,
-                    &clip(&detail, 300),
+                    &shown,
                     &url,
                     name,
                     flow_range,

@@ -99,8 +99,8 @@ fn run(app: AppHandle, id: u32) {
                 }
             }
             Err(error) => {
-                let ids = with_run(id, |state| state.run.injected_memory_ids.clone())
-                    .unwrap_or_default();
+                let ids =
+                    with_run(id, |state| state.run.injected_memory_ids.clone()).unwrap_or_default();
                 if !ids.is_empty() {
                     memory::record_outcome(&app, &ids, false);
                 }
@@ -109,7 +109,12 @@ fn run(app: AppHandle, id: u32) {
                 finish_if_current(&app, id, epoch, "failed", &error);
             }
         }
-        if matches!(ended, TurnEnd::Done { already_finished: true }) {
+        if matches!(
+            ended,
+            TurnEnd::Done {
+                already_finished: true
+            }
+        ) {
             // A stop already saved the run before this thread stored the transcript.
             runs::save(&app);
         }
@@ -187,7 +192,12 @@ fn conservative_model_rates(provider: &str, endpoint: &str, model: &str) -> (f64
     }
 }
 
-pub(super) fn estimate_cost_usd(current: &BrowserSettings, model: &str, tokens_in: u64, tokens_out: u64) -> f64 {
+pub(super) fn estimate_cost_usd(
+    current: &BrowserSettings,
+    model: &str,
+    tokens_in: u64,
+    tokens_out: u64,
+) -> f64 {
     let provider = ai::provider_id(current);
     let endpoint = ai::endpoint_of(current);
     let (in_rate, out_rate) = conservative_model_rates(provider, &endpoint, model);
@@ -229,7 +239,8 @@ fn render_pinned_targets(
     if targets.is_empty() {
         return (String::new(), Vec::new());
     }
-    let mut text = String::from("PINNED TARGETS (elements/lists the user pointed you to on the page):");
+    let mut text =
+        String::from("PINNED TARGETS (elements/lists the user pointed you to on the page):");
     let mut images = Vec::new();
     for (index, target) in targets.iter().enumerate() {
         text.push_str(&format!(
@@ -244,7 +255,9 @@ fn render_pinned_targets(
                 .ok()
                 .and_then(|val| driver::locate(app, tab, &val).ok().flatten());
             if let Some((live_ref, matched_by)) = live {
-                text.push_str(&format!("\n  liveRef: [{live_ref}] (matched by {matched_by})"));
+                text.push_str(&format!(
+                    "\n  liveRef: [{live_ref}] (matched by {matched_by})"
+                ));
             } else if let Some(old_ref) = target.r#ref {
                 text.push_str(&format!("\n  pickedRef: [{old_ref}]"));
             }
@@ -424,8 +437,7 @@ fn drive(
         }
         if cost_cap > 0.0 {
             let (tokens_in, tokens_out) =
-                with_run(id, |state| (state.run.tokens_in, state.run.tokens_out))
-                    .unwrap_or((0, 0));
+                with_run(id, |state| (state.run.tokens_in, state.run.tokens_out)).unwrap_or((0, 0));
             let est_cost = estimate_cost_usd(&current, &model, tokens_in, tokens_out);
             if est_cost >= cost_cap {
                 if setup.hard_stop {
@@ -486,12 +498,8 @@ fn drive(
             parts.extend(extra);
         }
         if first_turn && !setup.pinned_targets.is_empty() {
-            let (pinned_text, pinned_images) = render_pinned_targets(
-                app,
-                tab,
-                &setup.pinned_targets,
-                auto.screenshots_to_model,
-            );
+            let (pinned_text, pinned_images) =
+                render_pinned_targets(app, tab, &setup.pinned_targets, auto.screenshots_to_model);
             if !pinned_text.is_empty() {
                 parts.push(ChatPart::Text(pinned_text));
             }
@@ -616,7 +624,13 @@ fn drive(
             } else {
                 reply.text
             };
-            match verify_before_done(app, id, &text, &mut verify_retries, setup.max_verify_retries) {
+            match verify_before_done(
+                app,
+                id,
+                &text,
+                &mut verify_retries,
+                setup.max_verify_retries,
+            ) {
                 VerifyOutcome::Passed => return Ok(("done", text)),
                 VerifyOutcome::Retry(prompt) => {
                     messages.push(ChatMessage::User(vec![ChatPart::Text(prompt)]));
@@ -879,7 +893,11 @@ fn verify_before_done(
     let summary = failed
         .iter()
         .map(|(_, r)| {
-            let label = if r.label.is_empty() { &r.kind } else { &r.label };
+            let label = if r.label.is_empty() {
+                &r.kind
+            } else {
+                &r.label
+            };
             if r.detail.is_empty() {
                 label.to_string()
             } else {
@@ -892,7 +910,11 @@ fn verify_before_done(
     let any_retry = failed.iter().any(|(idx, r)| {
         assertions
             .get(*idx)
-            .or_else(|| assertions.iter().find(|spec| !r.id.is_empty() && spec.id == r.id))
+            .or_else(|| {
+                assertions
+                    .iter()
+                    .find(|spec| !r.id.is_empty() && spec.id == r.id)
+            })
             .is_some_and(|spec| spec.on_fail == "retry")
     });
 
@@ -901,7 +923,11 @@ fn verify_before_done(
         let failed_lines = failed
             .iter()
             .map(|(_, r)| {
-                let label = if r.label.is_empty() { &r.kind } else { &r.label };
+                let label = if r.label.is_empty() {
+                    &r.kind
+                } else {
+                    &r.label
+                };
                 format!(
                     "- [{}] {label}: {} (actual: {})",
                     r.kind, r.detail, r.actual
@@ -1143,10 +1169,17 @@ mod tests {
 
     #[test]
     fn conservative_rates_distinguish_local_and_cloud_models() {
-        assert_eq!(conservative_model_rates("local", "http://127.0.0.1:11434/v1", "llama3.2"), (0.0, 0.0));
-        assert_eq!(conservative_model_rates("custom", "http://localhost:1234/v1", "qwen"), (0.0, 0.0));
+        assert_eq!(
+            conservative_model_rates("local", "http://127.0.0.1:11434/v1", "llama3.2"),
+            (0.0, 0.0)
+        );
+        assert_eq!(
+            conservative_model_rates("custom", "http://localhost:1234/v1", "qwen"),
+            (0.0, 0.0)
+        );
         let mini = conservative_model_rates("openai", "https://api.openai.com/v1", "gpt-4o-mini");
-        let opus = conservative_model_rates("claude", "https://api.anthropic.com/v1", "claude-3-opus");
+        let opus =
+            conservative_model_rates("claude", "https://api.anthropic.com/v1", "claude-3-opus");
         assert!(mini.0 > 0.0 && opus.0 > mini.0);
     }
 

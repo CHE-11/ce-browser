@@ -1764,7 +1764,10 @@ mod tests {
             address,
             "https://example.com/other.zip"
         ));
-        assert!(!cancels_restore_download("", "https://example.com/file.zip"));
+        assert!(!cancels_restore_download(
+            "",
+            "https://example.com/file.zip"
+        ));
     }
 
     #[test]

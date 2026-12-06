@@ -482,7 +482,9 @@ pub fn save_trajectory(
         turns: turns.to_vec(),
     };
     let mut stats = ScrubAccumulator::default();
-    let scrubbed = scrub_trajectory_with(&raw, &mut stats, &mut |text| scrub::scrub_with_app(app, text));
+    let scrubbed = scrub_trajectory_with(&raw, &mut stats, &mut |text| {
+        scrub::scrub_with_app(app, text)
+    });
 
     let vault_values = resolve_vault_values(app);
     let serialized = serde_json::to_string_pretty(&scrubbed).map_err(|error| error.to_string())?;
@@ -595,7 +597,13 @@ fn step_to_tool_call(step: &FlowStep) -> Option<(String, Value, String)> {
                 "target": step.target,
                 "text": step.text,
             }),
-            format!("Type into {}", step.target.as_ref().map(|t| t.name.as_str()).unwrap_or("field")),
+            format!(
+                "Type into {}",
+                step.target
+                    .as_ref()
+                    .map(|t| t.name.as_str())
+                    .unwrap_or("field")
+            ),
         ),
         "press" => (
             "press".to_string(),
@@ -843,7 +851,11 @@ pub fn summary(app: &AppHandle) -> TrainingSummary {
         .as_ref()
         .map(|loaded| loaded.store.curated_runs.clone())
         .unwrap_or_default();
-    curated_runs.sort_by(|a, b| b.created.cmp(&a.created).then_with(|| b.run_id.cmp(&a.run_id)));
+    curated_runs.sort_by(|a, b| {
+        b.created
+            .cmp(&a.created)
+            .then_with(|| b.run_id.cmp(&a.run_id))
+    });
     let total_turns = curated_runs.iter().map(|run| run.turns).sum();
     let preference_count = guard
         .as_ref()
@@ -902,7 +914,8 @@ fn load_scrubbed_trajectories(
         if traj.run_id == 0 && traj.turns.is_empty() && traj.goal.is_empty() {
             continue;
         }
-        let clean = scrub_trajectory_with(&traj, stats, &mut |text| scrub::scrub_with_app(app, text));
+        let clean =
+            scrub_trajectory_with(&traj, stats, &mut |text| scrub::scrub_with_app(app, text));
         out.push(clean);
     }
     out
@@ -1101,7 +1114,9 @@ pub(crate) fn format_dpo_record(pair: &PreferencePair) -> Value {
     })
 }
 
-pub(crate) fn split_train_val(items: &[CuratedTrajectory]) -> (Vec<CuratedTrajectory>, Vec<CuratedTrajectory>) {
+pub(crate) fn split_train_val(
+    items: &[CuratedTrajectory],
+) -> (Vec<CuratedTrajectory>, Vec<CuratedTrajectory>) {
     let mut sorted = items.to_vec();
     sorted.sort_by_key(|item| item.run_id);
     if sorted.len() < 2 {
@@ -1113,7 +1128,10 @@ pub(crate) fn split_train_val(items: &[CuratedTrajectory]) -> (Vec<CuratedTrajec
     (sorted, val)
 }
 
-fn trajectories_to_jsonl(format: &str, trajectories: &[CuratedTrajectory]) -> Result<String, String> {
+fn trajectories_to_jsonl(
+    format: &str,
+    trajectories: &[CuratedTrajectory],
+) -> Result<String, String> {
     let mut lines = Vec::with_capacity(trajectories.len());
     for traj in trajectories {
         let record = format_sft_record(format, traj)?;
@@ -1178,7 +1196,11 @@ pub fn export_dpo_jsonl(
     let mut stats = ScrubAccumulator::default();
     let scrubbed: Vec<PreferencePair> = selected
         .iter()
-        .map(|pair| scrub_preference_with(pair, &mut stats, &mut |text| scrub::scrub_with_app(app, text)))
+        .map(|pair| {
+            scrub_preference_with(pair, &mut stats, &mut |text| {
+                scrub::scrub_with_app(app, text)
+            })
+        })
         .collect();
 
     let content = pairs_to_jsonl(&scrubbed)?;
@@ -1312,7 +1334,12 @@ model.save_pretrained_gguf("outputs-gguf", tokenizer, quantization_method="q4_k_
     )
 }
 
-fn bundle_readme_text(base_model: &str, train_count: usize, val_count: usize, dpo_count: usize) -> String {
+fn bundle_readme_text(
+    base_model: &str,
+    train_count: usize,
+    val_count: usize,
+    dpo_count: usize,
+) -> String {
     let model = if base_model.trim().is_empty() {
         "qwen2.5:7b"
     } else {
@@ -1356,7 +1383,11 @@ pub fn export_finetune_bundle(
     let all_prefs = list_preferences(app);
     let scrubbed_prefs: Vec<PreferencePair> = all_prefs
         .iter()
-        .map(|pair| scrub_preference_with(pair, &mut stats, &mut |text| scrub::scrub_with_app(app, text)))
+        .map(|pair| {
+            scrub_preference_with(pair, &mut stats, &mut |text| {
+                scrub::scrub_with_app(app, text)
+            })
+        })
         .collect();
 
     let (clean_base_model, _) = scrub::scrub_with_app(app, base_model);
@@ -1484,8 +1515,7 @@ mod tests {
     fn scrubs_secrets_and_drops_password_tools() {
         let vault = vec!["my-vault-pass-999".to_string()];
         let mut raw = sample_trajectory();
-        raw.turns[0].compact_observation =
-            "Bearer abcdef123456 and my-vault-pass-999".into();
+        raw.turns[0].compact_observation = "Bearer abcdef123456 and my-vault-pass-999".into();
 
         let mut stats = ScrubAccumulator::default();
         let clean = scrub_trajectory_with(&raw, &mut stats, &mut |text| {
@@ -1535,8 +1565,7 @@ mod tests {
         assert_eq!(amsgs[2]["role"], "user");
         assert_eq!(amsgs[2]["content"][0]["type"], "tool_result");
 
-        let sharegpt =
-            format_sft_record("unsloth_sharegpt", &clean).expect("unsloth_sharegpt");
+        let sharegpt = format_sft_record("unsloth_sharegpt", &clean).expect("unsloth_sharegpt");
         let convs = sharegpt["conversations"].as_array().unwrap();
         assert_eq!(convs[0]["from"], "system");
         assert_eq!(convs[1]["from"], "human");
@@ -1568,9 +1597,24 @@ mod tests {
             rejected_calls: vec![],
         };
         let formatted = format_dpo_record(&pair);
-        assert!(formatted["prompt"].as_str().unwrap().contains("https://example.com/cart"));
-        assert!(formatted["chosen"].as_str().unwrap().contains("Click Checkout button"));
-        assert!(formatted["chosen"].as_str().unwrap().contains("<tool_calls>"));
+        assert!(
+            formatted["prompt"]
+                .as_str()
+                .unwrap()
+                .contains("https://example.com/cart")
+        );
+        assert!(
+            formatted["chosen"]
+                .as_str()
+                .unwrap()
+                .contains("Click Checkout button")
+        );
+        assert!(
+            formatted["chosen"]
+                .as_str()
+                .unwrap()
+                .contains("<tool_calls>")
+        );
         assert_eq!(formatted["rejected"], "Click Cancel");
         assert_eq!(formatted["metadata"]["runId"], 7);
     }

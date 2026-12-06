@@ -166,8 +166,19 @@ fn redact_basic_auth(input: &str) -> (String, usize) {
                     let b = bytes[j];
                     if matches!(
                         b,
-                        b'/' | b'?' | b'#' | b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\'' | b'<'
-                            | b'>' | b')' | b']' | b'`'
+                        b'/' | b'?'
+                            | b'#'
+                            | b' '
+                            | b'\t'
+                            | b'\r'
+                            | b'\n'
+                            | b'"'
+                            | b'\''
+                            | b'<'
+                            | b'>'
+                            | b')'
+                            | b']'
+                            | b'`'
                     ) {
                         break;
                     }
@@ -268,8 +279,8 @@ fn redact_headers(input: &str) -> (String, usize) {
             };
 
             if let Some((len, single_token)) = header_len {
-                let opening_quote = (i > 0 && matches!(bytes[i - 1], b'"' | b'\''))
-                    .then(|| bytes[i - 1]);
+                let opening_quote =
+                    (i > 0 && matches!(bytes[i - 1], b'"' | b'\'')).then(|| bytes[i - 1]);
                 let val_start = skip_hspace(bytes, i + len);
                 let mut val_end = val_start;
                 while val_end < bytes.len() {
@@ -277,8 +288,7 @@ fn redact_headers(input: &str) -> (String, usize) {
                     if matches!(b, b'\r' | b'\n') {
                         break;
                     }
-                    if single_token
-                        && matches!(b, b' ' | b'\t' | b'"' | b'\'' | b'`' | b',' | b';')
+                    if single_token && matches!(b, b' ' | b'\t' | b'"' | b'\'' | b'`' | b',' | b';')
                     {
                         break;
                     }
@@ -435,8 +445,18 @@ fn redact_url_params(input: &str) -> (String, usize) {
                 while val_end < bytes.len()
                     && !matches!(
                         bytes[val_end],
-                        b'&' | b'#' | b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\'' | b'<' | b'>'
-                            | b')' | b']' | b'`'
+                        b'&' | b'#'
+                            | b' '
+                            | b'\t'
+                            | b'\r'
+                            | b'\n'
+                            | b'"'
+                            | b'\''
+                            | b'<'
+                            | b'>'
+                            | b')'
+                            | b']'
+                            | b'`'
                     )
                 {
                     val_end += 1;
@@ -461,8 +481,19 @@ fn redact_url_params(input: &str) -> (String, usize) {
 fn is_path_user_char(b: u8) -> bool {
     !matches!(
         b,
-        b'/' | b'\\' | b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\'' | b'<' | b'>' | b'|' | b':'
-            | b'*' | b'?'
+        b'/' | b'\\'
+            | b' '
+            | b'\t'
+            | b'\r'
+            | b'\n'
+            | b'"'
+            | b'\''
+            | b'<'
+            | b'>'
+            | b'|'
+            | b':'
+            | b'*'
+            | b'?'
     )
 }
 
@@ -482,9 +513,7 @@ fn redact_local_paths(input: &str) -> (String, usize) {
             && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
         {
             let sep = bytes[i + 2];
-            if eq_ignore_ascii_case_at(bytes, i + 3, b"users")
-                && bytes.get(i + 8) == Some(&sep)
-            {
+            if eq_ignore_ascii_case_at(bytes, i + 3, b"users") && bytes.get(i + 8) == Some(&sep) {
                 let user_start = i + 9;
                 let mut user_end = user_start;
                 while user_end < bytes.len() && is_path_user_char(bytes[user_end]) {

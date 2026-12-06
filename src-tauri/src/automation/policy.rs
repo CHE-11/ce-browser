@@ -423,11 +423,17 @@ mod tests {
             ..AutomationSettings::default()
         };
         assert!(matches!(
-            open(&settings, "chrome-extension://nngceckbapebfimnlniiiahkandclblb/popup/index.html"),
+            open(
+                &settings,
+                "chrome-extension://nngceckbapebfimnlniiiahkandclblb/popup/index.html"
+            ),
             Verdict::Block(_)
         ));
         assert!(matches!(
-            page(&settings, "chrome-extension://nngceckbapebfimnlniiiahkandclblb/popup/index.html"),
+            page(
+                &settings,
+                "chrome-extension://nngceckbapebfimnlniiiahkandclblb/popup/index.html"
+            ),
             Verdict::Block(_)
         ));
         assert!(matches!(

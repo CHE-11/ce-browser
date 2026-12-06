@@ -245,8 +245,7 @@ fn parameterize_url(raw_url: &str, collector: &mut VarCollector) -> String {
                     .next()
                     .map(|(v, _)| v.into_owned())
                     .unwrap_or_else(|| raw_val.to_string());
-                let kind = if lower_key == "page"
-                    && decoded_val.chars().all(|c| c.is_ascii_digit())
+                let kind = if lower_key == "page" && decoded_val.chars().all(|c| c.is_ascii_digit())
                 {
                     "number".to_string()
                 } else {
@@ -284,9 +283,7 @@ fn clean_and_fold_steps(raw_steps: &[FlowStep]) -> Vec<FlowStep> {
     let mut i = 0;
     while i < raw_steps.len() {
         if raw_steps[i].kind == "navigate"
-            && raw_steps
-                .get(i + 1)
-                .is_some_and(|next| next.kind == "back")
+            && raw_steps.get(i + 1).is_some_and(|next| next.kind == "back")
         {
             i += 2;
             continue;
@@ -587,7 +584,10 @@ mod tests {
         assert_eq!(draft.steps.len(), 2);
         assert_eq!(draft.steps[0].kind, "type");
         assert_eq!(draft.steps[0].text, "{{search}}");
-        assert_eq!(draft.variables.get("search").map(String::as_str), Some("rust lang"));
+        assert_eq!(
+            draft.variables.get("search").map(String::as_str),
+            Some("rust lang")
+        );
         assert_eq!(draft.steps[1].kind, "click");
     }
 
@@ -634,22 +634,36 @@ mod tests {
 
         assert!(draft.allow_password_autofill);
         assert_eq!(draft.start_url, "https://example.com/?filter={{filter}}");
-        assert_eq!(draft.variables.get("filter").map(String::as_str), Some("recent"));
+        assert_eq!(
+            draft.variables.get("filter").map(String::as_str),
+            Some("recent")
+        );
         assert_eq!(
             draft.steps[0].url,
             "https://example.com/items?q={{q}}&page={{page}}&sort=asc"
         );
-        assert_eq!(draft.variables.get("q").map(String::as_str), Some("laptops"));
+        assert_eq!(
+            draft.variables.get("q").map(String::as_str),
+            Some("laptops")
+        );
         assert_eq!(draft.variables.get("page").map(String::as_str), Some("2"));
 
         // Secret placeholder is preserved verbatim and NOT put in variables/specs.
         assert_eq!(draft.steps[1].text, "{{secret:site-password}}");
         assert!(!draft.variables.values().any(|v| v.contains("secret:")));
-        assert!(!draft.variable_specs.iter().any(|s| s.name.contains("password")));
+        assert!(
+            !draft
+                .variable_specs
+                .iter()
+                .any(|s| s.name.contains("password"))
+        );
 
         // Select parameterized.
         assert_eq!(draft.steps[2].values, vec!["{{region}}"]);
-        assert_eq!(draft.variables.get("region").map(String::as_str), Some("US"));
+        assert_eq!(
+            draft.variables.get("region").map(String::as_str),
+            Some("US")
+        );
 
         // Upload parameterized as kind: "file".
         assert_eq!(draft.steps[3].values, vec!["{{file_1}}"]);

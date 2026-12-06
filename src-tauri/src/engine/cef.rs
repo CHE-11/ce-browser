@@ -19,20 +19,20 @@ use std::sync::{LazyLock, Mutex, OnceLock};
 use cef::args::Args;
 use cef::rc::Rc;
 use cef::{
-    browser_host_create_browser, currently_on, execute_process, initialize, post_task, wrap_app,
-    wrap_client, wrap_display_handler, wrap_life_span_handler, wrap_load_handler, wrap_task, App,
-    Browser, BrowserSettings, CefString, Client, DisplayHandler, Errorcode, Frame, ImplApp,
+    App, Browser, BrowserSettings, CefString, Client, DisplayHandler, Errorcode, Frame, ImplApp,
     ImplBrowser, ImplBrowserHost, ImplClient, ImplDisplayHandler, ImplFrame, ImplLifeSpanHandler,
     ImplLoadHandler, ImplTask, LifeSpanHandler, LoadHandler, Rect, Settings, Task, ThreadId,
     WindowInfo, WrapApp, WrapClient, WrapDisplayHandler, WrapLifeSpanHandler, WrapLoadHandler,
-    WrapTask,
+    WrapTask, browser_host_create_browser, currently_on, execute_process, initialize, post_task,
+    wrap_app, wrap_client, wrap_display_handler, wrap_life_span_handler, wrap_load_handler,
+    wrap_task,
 };
 use tauri::{AppHandle, Manager};
 use url::Url;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
-    SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos,
 };
 
 use super::{PageBounds, PageEngine};
@@ -327,7 +327,10 @@ fn remember_window(tab: u32, browser: &mut Browser) {
 }
 
 fn take_pending(tab: u32) -> Option<String> {
-    PENDING.lock().ok().and_then(|mut pending| pending.remove(&tab))
+    PENDING
+        .lock()
+        .ok()
+        .and_then(|mut pending| pending.remove(&tab))
 }
 
 fn on_main(work: impl FnOnce(&AppHandle) + Send + 'static) {
@@ -416,7 +419,11 @@ fn focus_on_ui(tab: u32) {
             host.set_focus(1);
         }
     });
-    if let Some(raw) = WINDOWS.lock().ok().and_then(|windows| windows.get(&tab).copied()) {
+    if let Some(raw) = WINDOWS
+        .lock()
+        .ok()
+        .and_then(|windows| windows.get(&tab).copied())
+    {
         unsafe {
             let _ = SetFocus(Some(HWND(raw as *mut std::ffi::c_void)));
         }
@@ -535,7 +542,11 @@ impl PageEngine for CefEngine {
     }
 
     fn place(&self, _app: &AppHandle, id: u32, bounds: PageBounds) {
-        let Some(raw) = WINDOWS.lock().ok().and_then(|windows| windows.get(&id).copied()) else {
+        let Some(raw) = WINDOWS
+            .lock()
+            .ok()
+            .and_then(|windows| windows.get(&id).copied())
+        else {
             return;
         };
         let hwnd = HWND(raw as *mut std::ffi::c_void);

@@ -442,7 +442,11 @@ fn normalize(mut flow: Flow) -> Flow {
         trigger.days.dedup();
         trigger.slot = trigger.slot.clamp(1, 9);
         trigger.pattern = trigger.pattern.trim().to_string();
-        trigger.cron = trigger.cron.split_whitespace().collect::<Vec<_>>().join(" ");
+        trigger.cron = trigger
+            .cron
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
     }
     flow
 }
@@ -713,7 +717,7 @@ pub fn step_control(app: &AppHandle, run_id: u32, action: &str) -> Result<(), St
     match status.as_deref() {
         None => return Err("That flow run no longer exists.".into()),
         Some(s) if s != "running" && s != "paused" => {
-            return Err("That flow run has already finished.".into())
+            return Err("That flow run has already finished.".into());
         }
         _ => {}
     }
@@ -730,10 +734,9 @@ pub fn step_control(app: &AppHandle, run_id: u32, action: &str) -> Result<(), St
 
 pub fn running_flow(app: &AppHandle, flow_id: &str) -> bool {
     with_store(app, |store| {
-        store
-            .runs
-            .iter()
-            .any(|run| run.flow_id == flow_id && (run.status == "running" || run.status == "paused"))
+        store.runs.iter().any(|run| {
+            run.flow_id == flow_id && (run.status == "running" || run.status == "paused")
+        })
     })
 }
 
@@ -1320,106 +1323,107 @@ fn execute(
         options.mode.trim().to_string()
     };
     let dry_run = mode == "dryRun";
-    let (status, output, dataset, verifications, digest) = match run_tab(app, &flow, tab, options.here) {
-        Ok((tab, hidden)) => {
-            runtime_lock().tabs.insert(run, tab);
-            tabs::set_automated(app, tab, true);
-            let mut driving = Driving { tabs: Vec::new() };
-            driving.watch(tab);
-            let mut context = Context {
-                app,
-                run,
-                flow: &flow,
-                tab,
-                from: options.from_step,
-                to: options.to_step,
-                mode: mode.clone(),
-                break_on_risk: options.break_on_risk,
-                auto: settings::get(app).automation_with_blocks(),
-                vars: flow.variables.clone(),
-                rows: Vec::new(),
-                output: Vec::new(),
-                healed: Vec::new(),
-                driving: &mut driving,
-            };
-            context.vars.insert("date".into(), today());
-            context.vars.extend(extra);
-            context.vars.extend(options.vars);
-            let mut status = drive(&mut context);
-            let mut verifications = Vec::new();
-            if !dry_run && status == "done" && !flow.assertions.is_empty() {
-                let joined_output = context.output.join("\n");
-                let eval_ctx = super::assert::EvalContext {
+    let (status, output, dataset, verifications, digest) =
+        match run_tab(app, &flow, tab, options.here) {
+            Ok((tab, hidden)) => {
+                runtime_lock().tabs.insert(run, tab);
+                tabs::set_automated(app, tab, true);
+                let mut driving = Driving { tabs: Vec::new() };
+                driving.watch(tab);
+                let mut context = Context {
                     app,
+                    run,
+                    flow: &flow,
                     tab,
-                    output: &joined_output,
-                    rows: &context.rows,
+                    from: options.from_step,
+                    to: options.to_step,
+                    mode: mode.clone(),
+                    break_on_risk: options.break_on_risk,
+                    auto: settings::get(app).automation_with_blocks(),
+                    vars: flow.variables.clone(),
+                    rows: Vec::new(),
+                    output: Vec::new(),
+                    healed: Vec::new(),
+                    driving: &mut driving,
                 };
-                let filled_specs: Vec<super::assert::AssertionSpec> = flow
-                    .assertions
-                    .iter()
-                    .map(|spec| fill_assertion_vars(spec, &context.vars))
-                    .collect();
-                verifications = super::assert::evaluate_all(&eval_ctx, &filled_specs);
-                if !super::assert::all_hard_passed(&verifications) {
-                    status = "failed";
-                    let failed_msgs: Vec<String> = verifications
+                context.vars.insert("date".into(), today());
+                context.vars.extend(extra);
+                context.vars.extend(options.vars);
+                let mut status = drive(&mut context);
+                let mut verifications = Vec::new();
+                if !dry_run && status == "done" && !flow.assertions.is_empty() {
+                    let joined_output = context.output.join("\n");
+                    let eval_ctx = super::assert::EvalContext {
+                        app,
+                        tab,
+                        output: &joined_output,
+                        rows: &context.rows,
+                    };
+                    let filled_specs: Vec<super::assert::AssertionSpec> = flow
+                        .assertions
                         .iter()
-                        .filter(|result| !result.passed && !result.soft)
-                        .map(|result| format!("{}: {}", result.label, result.detail))
+                        .map(|spec| fill_assertion_vars(spec, &context.vars))
                         .collect();
-                    context
-                        .output
-                        .push(format!("Assertions failed: {}", failed_msgs.join("; ")));
-                }
-            }
-            let digest = if dry_run {
-                (String::new(), String::new())
-            } else {
-                rows_digest(&context.rows)
-            };
-            let dataset = if dry_run || context.rows.is_empty() {
-                String::new()
-            } else {
-                let source = tabs::tab_info(app, tab)
-                    .map(|info| info.url)
-                    .unwrap_or_default();
-                match extract::save_rows(
-                    app,
-                    &format!("{} {}", flow.name, today()),
-                    &source,
-                    std::mem::take(&mut context.rows),
-                ) {
-                    Ok(info) => info.id,
-                    Err(error) => {
+                    verifications = super::assert::evaluate_all(&eval_ctx, &filled_specs);
+                    if !super::assert::all_hard_passed(&verifications) {
+                        status = "failed";
+                        let failed_msgs: Vec<String> = verifications
+                            .iter()
+                            .filter(|result| !result.passed && !result.soft)
+                            .map(|result| format!("{}: {}", result.label, result.detail))
+                            .collect();
                         context
                             .output
-                            .push(format!("Couldn't save the rows: {error}"));
-                        String::new()
+                            .push(format!("Assertions failed: {}", failed_msgs.join("; ")));
                     }
                 }
-            };
-            let healed = if dry_run {
-                Vec::new()
-            } else {
-                std::mem::take(&mut context.healed)
-            };
-            let output = context.output.join("\n");
-            tabs::set_automated(app, tab, false);
-            if hidden {
-                let _ = tabs::close_tab(app, tab);
+                let digest = if dry_run {
+                    (String::new(), String::new())
+                } else {
+                    rows_digest(&context.rows)
+                };
+                let dataset = if dry_run || context.rows.is_empty() {
+                    String::new()
+                } else {
+                    let source = tabs::tab_info(app, tab)
+                        .map(|info| info.url)
+                        .unwrap_or_default();
+                    match extract::save_rows(
+                        app,
+                        &format!("{} {}", flow.name, today()),
+                        &source,
+                        std::mem::take(&mut context.rows),
+                    ) {
+                        Ok(info) => info.id,
+                        Err(error) => {
+                            context
+                                .output
+                                .push(format!("Couldn't save the rows: {error}"));
+                            String::new()
+                        }
+                    }
+                };
+                let healed = if dry_run {
+                    Vec::new()
+                } else {
+                    std::mem::take(&mut context.healed)
+                };
+                let output = context.output.join("\n");
+                tabs::set_automated(app, tab, false);
+                if hidden {
+                    let _ = tabs::close_tab(app, tab);
+                }
+                apply_healed(app, &flow.id, healed);
+                (status, output, dataset, verifications, digest)
             }
-            apply_healed(app, &flow.id, healed);
-            (status, output, dataset, verifications, digest)
-        }
-        Err(error) => (
-            "failed",
-            error,
-            String::new(),
-            Vec::new(),
-            (String::new(), String::new()),
-        ),
-    };
+            Err(error) => (
+                "failed",
+                error,
+                String::new(),
+                Vec::new(),
+                (String::new(), String::new()),
+            ),
+        };
     let finished = now_ms();
     // Compare with the previous finished run, so schedules can notify only on changes.
     let (changed, diff_summary) = if dry_run || status != "done" {
@@ -1450,9 +1454,7 @@ fn execute(
             item.changed = changed;
             item.diff_summary = diff_summary.clone();
         }
-        if !dry_run
-            && let Some(saved) = store.flows.iter_mut().find(|item| item.id == flow.id)
-        {
+        if !dry_run && let Some(saved) = store.flows.iter_mut().find(|item| item.id == flow.id) {
             saved.last_run = finished;
             saved.last_status = status.into();
         }
@@ -1572,8 +1574,14 @@ fn describe_changes(
         let (new_count, new_rows) = split_preview(dataset_preview);
         let old_set: HashSet<&str> = old_rows.iter().copied().collect();
         let new_set: HashSet<&str> = new_rows.iter().copied().collect();
-        let added = new_rows.iter().filter(|row| !old_set.contains(*row)).count();
-        let removed = old_rows.iter().filter(|row| !new_set.contains(*row)).count();
+        let added = new_rows
+            .iter()
+            .filter(|row| !old_set.contains(*row))
+            .count();
+        let removed = old_rows
+            .iter()
+            .filter(|row| !new_set.contains(*row))
+            .count();
         let mut text = if old_count == new_count {
             format!("Data changed ({new_count} rows")
         } else {
@@ -1598,7 +1606,10 @@ fn describe_changes(
             .lines()
             .filter(|line| !new_lines.contains(line))
             .count();
-        let mut text = format!("Output changed: {} new lines, {removed} removed", added.len());
+        let mut text = format!(
+            "Output changed: {} new lines, {removed} removed",
+            added.len()
+        );
         if let Some(first) = added.first() {
             text.push_str(&format!(" (new: \"{}\")", clip(first, 100)));
         }
@@ -1946,8 +1957,7 @@ fn assess_step(context: &Context, step: &FlowStep, flash: bool) -> StepAssessmen
             }
         }
         "press" => {
-            if step.keys.eq_ignore_ascii_case("enter") || step.keys.eq_ignore_ascii_case("return")
-            {
+            if step.keys.eq_ignore_ascii_case("enter") || step.keys.eq_ignore_ascii_case("return") {
                 let focused = driver::focused_info(app, tab).ok().flatten();
                 if let Verdict::Ask { prompt, risk } =
                     policy::submit(&context.auto, focused.as_ref())
@@ -2298,11 +2308,7 @@ fn drive(context: &mut Context) -> &'static str {
             }
         }
 
-        set_current(
-            context.app,
-            context.run,
-            Some((index, label_text)),
-        );
+        set_current(context.app, context.run, Some((index, label_text)));
         let result = run_step(context, step);
         let (status, label, detail) = match &result {
             Ok(outcome) => (
@@ -2536,7 +2542,14 @@ fn run_step(context: &mut Context, step: &FlowStep) -> Result<StepOutcome, Strin
         }
         "desktopClick" => {
             let (x, y) = point_of(step.x, step.y, "Choose a point on the screen.")?;
-            super::desktop::click(x, y)?;
+            let button = if step.clicks >= 2 {
+                "double"
+            } else if step.keys == "right" {
+                "right"
+            } else {
+                "left"
+            };
+            super::desktop::click_button(x, y, button)?;
             ok(label, "Clicked.")
         }
         "desktopDrag" => {
@@ -2546,7 +2559,8 @@ fn run_step(context: &mut Context, step: &FlowStep) -> Result<StepOutcome, Strin
             ok(label, "Dragged.")
         }
         "desktopType" => {
-            let text = fill_vars(&step.text, &context.vars);
+            let raw = fill_vars(&step.text, &context.vars);
+            let (text, _) = fill_secrets(app, &raw)?;
             if text.is_empty() {
                 return Err("Enter the text to type.".into());
             }
@@ -2751,10 +2765,9 @@ fn run_step(context: &mut Context, step: &FlowStep) -> Result<StepOutcome, Strin
             };
             let element = located.map(|(elem, _)| elem);
             let healed = located.is_some_and(|(_, healed)| healed);
-            let result =
-                crate::automation::agent::tools::browser::trigger_password_autofill(
-                    app, tab, element,
-                )?;
+            let result = crate::automation::agent::tools::browser::trigger_password_autofill(
+                app, tab, element,
+            )?;
             if result.filled {
                 outcome(healed, label, result.detail)
             } else if result.menu_open {
@@ -3309,10 +3322,14 @@ fn playwright_assertion(
                         vec![format!("await {expect_prefix}({loc}).toBeDisabled();")]
                     }
                 }
-                "value" => vec![format!("await {expect_prefix}({loc}).toHaveValue({expected});")],
+                "value" => vec![format!(
+                    "await {expect_prefix}({loc}).toHaveValue({expected});"
+                )],
                 "" | "text" => {
                     if spec.mode.trim() == "exact" {
-                        vec![format!("await {expect_prefix}({loc}).toHaveText({expected});")]
+                        vec![format!(
+                            "await {expect_prefix}({loc}).toHaveText({expected});"
+                        )]
                     } else if spec.expected.trim().is_empty() {
                         vec![format!("await {expect_prefix}({loc}).not.toBeEmpty();")]
                     } else {
@@ -3917,10 +3934,9 @@ mod tests {
         let step_back: FlowStep = serde_json::from_value(step_val).unwrap();
         assert_eq!(step_back, step);
 
-        let opts: RunOptions = serde_json::from_str(
-            r#"{"mode":"step","breakpoints":[1,3],"breakOnRisk":true}"#,
-        )
-        .unwrap();
+        let opts: RunOptions =
+            serde_json::from_str(r#"{"mode":"step","breakpoints":[1,3],"breakOnRisk":true}"#)
+                .unwrap();
         assert_eq!(opts.mode, "step");
         assert_eq!(opts.breakpoints, vec![1, 3]);
         assert!(opts.break_on_risk);
@@ -3980,7 +3996,10 @@ mod tests {
             assert!(bps.contains(&3));
 
             rt.controls.insert(test_run_id, FlowStepCommand::Skip);
-            assert_eq!(rt.controls.remove(&test_run_id), Some(FlowStepCommand::Skip));
+            assert_eq!(
+                rt.controls.remove(&test_run_id),
+                Some(FlowStepCommand::Skip)
+            );
 
             rt.breakpoints.remove(&test_run_id);
         }
@@ -4074,7 +4093,9 @@ mod tests {
         assert!(script.contains("const PARAMS = {"));
         assert!(script.contains("\"query\": process.env.QUERY ?? \"rust\""));
         assert!(script.contains("page.frameLocator(\"iframe[src*=\\\"https://widgets.example\\\"]\").locator(\"#search\").fill((PARAMS.query ?? \"\"))"));
-        assert!(script.contains("await expect(page.getByText(\"Results\").first()).toBeVisible();"));
+        assert!(
+            script.contains("await expect(page.getByText(\"Results\").first()).toBeVisible();")
+        );
         assert!(script.contains("await expect(page).toHaveURL(new RegExp(\"^https://example\\\\.com/search.*$\", \"i\"));"));
         assert!(script.contains("process.env.AUTOFILL_PASSWORD"));
     }

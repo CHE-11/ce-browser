@@ -148,7 +148,53 @@ Autonomy for this run: {level}",
         out.push_str("\n\nYou are a helper started by another agent. Do only your part, then call done with what you found.");
     }
     if auto.desktop_control && access.desktop {
-        out.push_str("\n\nDesktop: look_screen, click_screen, drag_screen, type_screen and list_windows control the Windows screen outside the page. The first one waits for the user. Coordinates are pixels of the latest look_screen image.");
+        let scope = if access.desktop_scope == "windows" {
+            let names: Vec<&str> = access
+                .allowed_windows
+                .iter()
+                .map(|window| {
+                    if window.title.is_empty() {
+                        window.exe.as_str()
+                    } else {
+                        window.title.as_str()
+                    }
+                })
+                .filter(|name| !name.is_empty())
+                .collect();
+            if names.is_empty() {
+                "Desktop is limited to chosen windows, but none are selected. Desktop actions are refused.".to_string()
+            } else {
+                format!(
+                    "Desktop is limited to these windows: {}. Other windows are refused.",
+                    names.join(", ")
+                )
+            }
+        } else {
+            "Desktop covers the whole screen, including every monitor.".to_string()
+        };
+        let programs = if access.allowed_programs.is_empty() {
+            "No programs are allowed, so do not start one.".to_string()
+        } else {
+            let names = access
+                .allowed_programs
+                .iter()
+                .map(|program| {
+                    if program.name.is_empty() {
+                        program.exe.as_str()
+                    } else {
+                        program.name.as_str()
+                    }
+                })
+                .filter(|name| !name.is_empty())
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "You may open only these programs, with open_program: {names}. Anything else is refused."
+            )
+        };
+        out.push_str(&format!(
+            "\n\nDesktop: {scope} {programs} Call read_screen first. It lists controls as [d1] role \"name\". click_control and type_control use refs from the latest read_screen only. Prefer those refs. Call look_screen only when the target has no ref, such as a canvas, image, or custom-drawn control. click_screen, drag_screen and scroll_screen use pixels of the latest look_screen image. focus_window, key_screen, type_screen and list_windows are available. The first desktop action waits for the user."
+        ));
     }
     if access.password_autofill {
         out.push_str("\n\nPassword autofill: call autofill_password on a login field (or click a password manager's inline autofill menu) to let Bitwarden or another password manager fill credentials. Passwords stay hidden and are never readable.");

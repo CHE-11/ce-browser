@@ -2603,6 +2603,16 @@ fn agent_set_access(
 }
 
 #[tauri::command]
+fn list_desktop_windows() -> Vec<automation::desktop::DesktopWindow> {
+    automation::desktop::list_windows()
+}
+
+#[tauri::command]
+fn list_desktop_programs() -> Vec<automation::desktop_programs::DesktopProgramRef> {
+    automation::desktop_programs::list()
+}
+
+#[tauri::command]
 fn agent_update_plan(
     app: AppHandle,
     run_id: u32,
@@ -4060,6 +4070,8 @@ pub fn run() {
             read_attachment_file,
             agent_set_autonomy,
             agent_set_access,
+            list_desktop_windows,
+            list_desktop_programs,
             agent_update_plan,
             agent_allow_risk,
             agent_cockpit,

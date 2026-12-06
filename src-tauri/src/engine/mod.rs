@@ -105,15 +105,11 @@ pub fn id_from_label(label: &str) -> Option<u32> {
 }
 
 pub fn owns(app: &AppHandle, id: u32) -> bool {
-    hosts_remote()
-        && crate::tabs::page_label(app, id).is_some_and(|label| is_hosted_label(&label))
+    hosts_remote() && crate::tabs::page_label(app, id).is_some_and(|label| is_hosted_label(&label))
 }
 
 pub fn unsupported(feature: &str) -> String {
-    format!(
-        "{feature} is not available on the {} page engine",
-        kind()
-    )
+    format!("{feature} is not available on the {} page engine", kind())
 }
 
 pub fn reject_hosted(app: &AppHandle, id: u32, feature: &str) -> Result<(), String> {

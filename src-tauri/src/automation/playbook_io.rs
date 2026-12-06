@@ -179,8 +179,18 @@ fn scrub_assertion(
     findings: &mut Vec<SanitizeFinding>,
 ) -> AssertionSpec {
     let mut next = spec.clone();
-    next.pattern = scrub_field(&spec.pattern, &format!("{prefix}.pattern"), vault_values, findings);
-    next.text = scrub_field(&spec.text, &format!("{prefix}.text"), vault_values, findings);
+    next.pattern = scrub_field(
+        &spec.pattern,
+        &format!("{prefix}.pattern"),
+        vault_values,
+        findings,
+    );
+    next.text = scrub_field(
+        &spec.text,
+        &format!("{prefix}.text"),
+        vault_values,
+        findings,
+    );
     next.expected = scrub_field(
         &spec.expected,
         &format!("{prefix}.expected"),
@@ -288,7 +298,12 @@ pub fn sanitize_flow_with_vault(
     let mut clean_flow = Flow {
         id: String::new(),
         name: scrub_field(&flow.name, "name", vault_values, &mut findings),
-        description: scrub_field(&flow.description, "description", vault_values, &mut findings),
+        description: scrub_field(
+            &flow.description,
+            "description",
+            vault_values,
+            &mut findings,
+        ),
         start_url: scrub_field(&flow.start_url, "startUrl", vault_values, &mut findings),
         steps: Vec::new(),
         triggers: flow
@@ -296,7 +311,8 @@ pub fn sanitize_flow_with_vault(
             .iter()
             .map(|t| {
                 let mut t = t.clone();
-                t.pattern = scrub_field(&t.pattern, "triggers.pattern", vault_values, &mut findings);
+                t.pattern =
+                    scrub_field(&t.pattern, "triggers.pattern", vault_values, &mut findings);
                 t.extra.clear();
                 t
             })
@@ -393,7 +409,12 @@ pub fn sanitize_flow_with_vault(
             clean_flow.variables.insert(key.clone(), String::new());
             continue;
         }
-        let cleaned = scrub_field(val, &format!("variables.{key}"), vault_values, &mut findings);
+        let cleaned = scrub_field(
+            val,
+            &format!("variables.{key}"),
+            vault_values,
+            &mut findings,
+        );
         collect_secret_placeholders(&cleaned, &mut required_secrets);
         clean_flow.variables.insert(key.clone(), cleaned);
     }
@@ -432,10 +453,7 @@ pub fn sanitize_flow_with_vault(
         step.extra.clear();
 
         if step.kind == "autofillPassword"
-            || step
-                .access
-                .as_ref()
-                .is_some_and(|a| a.password_autofill)
+            || step.access.as_ref().is_some_and(|a| a.password_autofill)
         {
             requires_password_autofill = true;
         }
@@ -481,11 +499,7 @@ pub fn sanitize_flow_with_vault(
                         detail: format!("Converted local upload path to {placeholder}."),
                     });
                     *val = placeholder;
-                    if !clean_flow
-                        .variable_specs
-                        .iter()
-                        .any(|s| s.name == var_name)
-                    {
+                    if !clean_flow.variable_specs.iter().any(|s| s.name == var_name) {
                         clean_flow.variable_specs.push(VariableSpec {
                             name: var_name.clone(),
                             label: format!("File ({base})"),
@@ -650,13 +664,11 @@ fn collect_capability_warnings(bundle: &PlaybookBundle, flow: &Flow) -> Vec<Stri
         .unwrap_or(false)
         || flow.allow_password_autofill
         || flow.steps.iter().any(|s| {
-            s.kind == "autofillPassword"
-                || s.access.as_ref().is_some_and(|a| a.password_autofill)
+            s.kind == "autofillPassword" || s.access.as_ref().is_some_and(|a| a.password_autofill)
         });
     if requires_autofill {
-        warnings.push(
-            "autofillPassword: This playbook can trigger password manager autofill.".into(),
-        );
+        warnings
+            .push("autofillPassword: This playbook can trigger password manager autofill.".into());
     }
     if flow
         .steps
@@ -665,9 +677,11 @@ fn collect_capability_warnings(bundle: &PlaybookBundle, flow: &Flow) -> Vec<Stri
     {
         warnings.push("scripts: Allows executing JavaScript inside pages.".into());
     }
-    if flow.steps.iter().any(|s| {
-        s.kind.starts_with("desktop") || s.access.as_ref().is_some_and(|a| a.desktop)
-    }) {
+    if flow
+        .steps
+        .iter()
+        .any(|s| s.kind.starts_with("desktop") || s.access.as_ref().is_some_and(|a| a.desktop))
+    {
         warnings.push("desktop: Uses mouse/keyboard automation outside the browser.".into());
     }
     if flow
@@ -729,8 +743,8 @@ pub fn import_preview_bundle(
 /// Reads a `.ceplaybook.json` file at `path` and returns its integrity verdict, missing secrets,
 /// capability warnings, and variable specs for the import confirmation modal.
 pub fn import_preview(app: &AppHandle, path: &str) -> Result<PlaybookImportPreview, String> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|error| format!("Couldn't read {path}: {error}"))?;
+    let text =
+        std::fs::read_to_string(path).map_err(|error| format!("Couldn't read {path}: {error}"))?;
     let bundle: PlaybookBundle = serde_json::from_str(text.trim_start_matches('\u{feff}'))
         .map_err(|_| "That file isn't a valid CE Playbook bundle.".to_string())?;
     let vault = secrets::vault_names(app);
@@ -861,10 +875,12 @@ mod tests {
         let imported_flow = flow_from_recipe(&bundle.recipe).unwrap();
         assert_eq!(imported_flow.steps.len(), 3);
         assert_eq!(imported_flow.steps[1].values, vec!["{{file:invoice.pdf}}"]);
-        assert!(imported_flow
-            .variable_specs
-            .iter()
-            .any(|s| s.name == "file:invoice.pdf" && s.kind == "file"));
+        assert!(
+            imported_flow
+                .variable_specs
+                .iter()
+                .any(|s| s.name == "file:invoice.pdf" && s.kind == "file")
+        );
         assert_eq!(
             bundle.recipe.get("requiredSecrets"),
             Some(&serde_json::json!(["apiKey", "vault-login"]))
@@ -907,7 +923,10 @@ mod tests {
         assert!(imported.id.is_empty());
         assert!(imported.steps[0].id.is_empty());
         assert!(imported.paused);
-        assert_eq!(imported.variables.get("region").map(String::as_str), Some("eu"));
+        assert_eq!(
+            imported.variables.get("region").map(String::as_str),
+            Some("eu")
+        );
 
         // Tamper with recipe without updating SHA-256.
         bundle
@@ -915,14 +934,18 @@ mod tests {
             .insert("startUrl".into(), Value::String("https://evil.test".into()));
         let preview = import_preview_bundle(bundle.clone(), &[]).unwrap();
         assert!(!preview.valid_integrity);
-        assert!(preview
-            .capability_warnings
-            .iter()
-            .any(|w| w.contains("autofillPassword")));
-        assert!(preview
-            .capability_warnings
-            .iter()
-            .any(|w| w.contains("ai:")));
+        assert!(
+            preview
+                .capability_warnings
+                .iter()
+                .any(|w| w.contains("autofillPassword"))
+        );
+        assert!(
+            preview
+                .capability_warnings
+                .iter()
+                .any(|w| w.contains("ai:"))
+        );
 
         let err = build_imported_flow(bundle, BTreeMap::new(), false).unwrap_err();
         assert!(err.contains("SHA-256"));

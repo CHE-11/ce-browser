@@ -8,6 +8,7 @@ use serde_json::json;
 use tauri::{AppHandle, Emitter};
 
 use crate::ai::{self, ChatMessage, ChatPart};
+use crate::automation::desktop_programs::{self, DesktopProgramRef};
 use crate::automation::flows::FlowStep;
 use crate::automation::policy::{self, Risk, Verdict};
 use crate::automation::{audit, clip, now_ms};
@@ -110,6 +111,17 @@ fn default_page_navigation() -> bool {
 
 /// Most tabs one run may be limited to.
 const MAX_ALLOWED_TABS: usize = 64;
+/// Most windows one run may be limited to.
+const MAX_ALLOWED_WINDOWS: usize = 32;
+
+/// A window the user picked for desktop control. `id` is the HWND as a decimal string.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DesktopWindowRef {
+    pub id: String,
+    pub title: String,
+    pub exe: String,
+}
 
 /// What a run may reach. Tools outside it are not offered to the model.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -139,6 +151,12 @@ pub struct AgentAccess {
     pub notifications: bool,
     /// Use the mouse and keyboard outside the browser, when Settings also allows it.
     pub desktop: bool,
+    /// `desktop` is every monitor. `windows` is only `allowed_windows`.
+    pub desktop_scope: String,
+    /// Windows a `windows` run may control. Empty with `desktop` means every monitor.
+    pub allowed_windows: Vec<DesktopWindowRef>,
+    /// Programs this run may start. Empty means it cannot open any program.
+    pub allowed_programs: Vec<DesktopProgramRef>,
     /// Trigger password manager autofill (such as Bitwarden) without reading passwords.
     pub password_autofill: bool,
     /// Restrict the run to read-only inspection and extraction tools.
@@ -163,6 +181,9 @@ impl Default for AgentAccess {
             scripts: false,
             notifications: true,
             desktop: false,
+            desktop_scope: "desktop".into(),
+            allowed_windows: Vec::new(),
+            allowed_programs: Vec::new(),
             password_autofill: false,
             read_only: false,
             allowed_tabs: Vec::new(),
@@ -178,8 +199,24 @@ impl AgentAccess {
         }
         self.site = clip(self.site.trim(), 200);
         let mut seen = std::collections::HashSet::new();
-        self.allowed_tabs.retain(|tab| *tab != 0 && seen.insert(*tab));
+        self.allowed_tabs
+            .retain(|tab| *tab != 0 && seen.insert(*tab));
         self.allowed_tabs.truncate(MAX_ALLOWED_TABS);
+        if self.desktop_scope != "windows" {
+            self.desktop_scope = "desktop".into();
+        }
+        let mut seen_windows = std::collections::HashSet::new();
+        self.allowed_windows.retain(|window| {
+            let id = window.id.trim();
+            valid_hwnd_id(id) && seen_windows.insert(id.to_string())
+        });
+        for window in &mut self.allowed_windows {
+            window.id = window.id.trim().to_string();
+            window.title = clip(window.title.trim(), 200);
+            window.exe = clip(window.exe.trim(), 120);
+        }
+        self.allowed_windows.truncate(MAX_ALLOWED_WINDOWS);
+        desktop_programs::normalize(&mut self.allowed_programs);
         self
     }
 
@@ -203,9 +240,78 @@ impl AgentAccess {
         }
         self.helpers = false;
         self.desktop = false;
+        self.allowed_programs = parent.allowed_programs.clone();
+        if parent.desktop_scope == "windows" {
+            self.desktop_scope = "windows".into();
+            self.allowed_windows = parent.allowed_windows.clone();
+        }
         self.password_autofill = false;
         self
     }
+}
+
+fn valid_hwnd_id(id: &str) -> bool {
+    !id.is_empty() && id != "0" && id.len() <= 20 && id.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// The question shown the first time this run wants the desktop.
+pub(super) fn desktop_ask(access: &AgentAccess) -> String {
+    let ask = desktop_window_ask(access);
+    let names: Vec<&str> = access
+        .allowed_programs
+        .iter()
+        .map(|program| {
+            if program.name.is_empty() {
+                program.exe.as_str()
+            } else {
+                program.name.as_str()
+            }
+        })
+        .filter(|name| !name.is_empty())
+        .take(3)
+        .collect();
+    if names.is_empty() {
+        return ask;
+    }
+    let extra = if access.allowed_programs.len() > names.len() {
+        format!(" and {} more", access.allowed_programs.len() - names.len())
+    } else {
+        String::new()
+    };
+    format!("{ask} It may open {}{}.", names.join(", "), extra)
+}
+
+fn desktop_window_ask(access: &AgentAccess) -> String {
+    if access.desktop_scope == "windows" && !access.allowed_windows.is_empty() {
+        let names: Vec<&str> = access
+            .allowed_windows
+            .iter()
+            .map(|window| {
+                if window.title.is_empty() {
+                    window.exe.as_str()
+                } else {
+                    window.title.as_str()
+                }
+            })
+            .filter(|name| !name.is_empty())
+            .take(3)
+            .collect();
+        if names.is_empty() {
+            return "Let the agent use the mouse and keyboard in the chosen windows for this task?"
+                .into();
+        }
+        let extra = if access.allowed_windows.len() > names.len() {
+            format!(" and {} more", access.allowed_windows.len() - names.len())
+        } else {
+            String::new()
+        };
+        return format!(
+            "Let the agent use the mouse and keyboard in {}{} for this task?",
+            names.join(", "),
+            extra
+        );
+    }
+    "Let the agent use the mouse and keyboard outside the browser for this task?".into()
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -288,6 +394,9 @@ pub struct AgentRun {
     pub opened_tab: Option<AgentNotice>,
     /// Latest desktop screenshot, as a small JPEG data URL.
     pub screen: Option<String>,
+    /// Title of the window in `screen`, when the shot is one window.
+    #[serde(default)]
+    pub screen_label: String,
     /// Risk kinds the user already allowed for the rest of this run (for example `send`).
     pub allowed_risks: Vec<String>,
     /// Sources the run cited while researching (URLs).
@@ -397,6 +506,12 @@ pub(super) struct RunState {
     pub desktop_ok: bool,
     /// Screen pixels per pixel of the last desktop screenshot.
     pub screen_scale: f64,
+    /// Origin and size of the last desktop screenshot.
+    pub screen_frame: crate::automation::desktop::ScreenFrame,
+    /// Controls from the latest `read_screen`.
+    pub screen_controls: Vec<crate::automation::desktop_a11y::DesktopControl>,
+    /// HWND id of the window the last desktop read or window shot used.
+    pub active_window: String,
     /// Registrable domain this tab must stay on while page navigation is off.
     pub nav_domain: String,
     /// The tab was taken to another website while page navigation is off.
@@ -445,6 +560,9 @@ impl RunState {
             working: false,
             desktop_ok: false,
             screen_scale: 1.0,
+            screen_frame: crate::automation::desktop::ScreenFrame::default(),
+            screen_controls: Vec::new(),
+            active_window: String::new(),
             nav_domain: String::new(),
             page_left: false,
             rewind: None,
@@ -1436,11 +1554,7 @@ fn restart_from_edit(
     let first = match edit.index {
         None => true,
         Some(index) => {
-            let step = state
-                .run
-                .steps
-                .get(index)
-                .ok_or("That message is gone.")?;
+            let step = state.run.steps.get(index).ok_or("That message is gone.")?;
             if step.kind != "user" {
                 return Err("Only your messages can be edited.".into());
             }
@@ -1455,7 +1569,13 @@ fn restart_from_edit(
         }
     };
     let ordinal = match edit.index {
-        Some(index) => state.run.steps.iter().take(index).filter(|step| step.kind == "user").count(),
+        Some(index) => state
+            .run
+            .steps
+            .iter()
+            .take(index)
+            .filter(|step| step.kind == "user")
+            .count(),
         None => 0,
     };
     let removed_actions = match edit.index {
@@ -1463,7 +1583,12 @@ fn restart_from_edit(
             .iter()
             .filter(|step| step.kind == "action")
             .count(),
-        None => state.run.steps.iter().filter(|step| step.kind == "action").count(),
+        None => state
+            .run
+            .steps
+            .iter()
+            .filter(|step| step.kind == "action")
+            .count(),
     };
     let min_flow_start = match edit.index {
         Some(index) => state.run.steps[index + 1..]
@@ -1857,7 +1982,12 @@ struct PageLock {
 }
 
 /// `adopt` records the current page as the domain the tab must stay on.
-fn decide_hold(navigation: bool, lock: &mut PageLock, site: &str, adopt: bool) -> Result<(), String> {
+fn decide_hold(
+    navigation: bool,
+    lock: &mut PageLock,
+    site: &str,
+    adopt: bool,
+) -> Result<(), String> {
     if navigation {
         lock.left = false;
         return Ok(());
@@ -2171,8 +2301,7 @@ pub fn rate_step(
                     .filter(|&t| t > 0)
                     .or_else(|| state.turn_records.last().map(|r| r.turn_id))
                     .unwrap_or_else(|| state.current_turn.max(1));
-                let mut snap =
-                    snapshot_from_state(state, turn_id, "thumbs_down", "", &note);
+                let mut snap = snapshot_from_state(state, turn_id, "thumbs_down", "", &note);
                 if !step_url.is_empty() {
                     snap.url = step_url.clone();
                 }
@@ -2497,8 +2626,7 @@ pub fn fork_at(
 
     let target_tab = match tab_mode {
         "current_tab" => {
-            let info = tabs::tab_info(app, src.tab_id)
-                .ok_or("The source run's tab is closed.")?;
+            let info = tabs::tab_info(app, src.tab_id).ok_or("The source run's tab is closed.")?;
             if run_for_tab(src.tab_id).is_some() {
                 return Err("An agent is already working in this tab.".into());
             }
@@ -2617,7 +2745,9 @@ pub fn fork_at(
     for step in &cloned_steps {
         let u = step.url.trim();
         if (u.starts_with("http://") || u.starts_with("https://"))
-            && !sources.iter().any(|item: &String| item.eq_ignore_ascii_case(u))
+            && !sources
+                .iter()
+                .any(|item: &String| item.eq_ignore_ascii_case(u))
         {
             sources.push(clip(u, 500));
         }
@@ -2630,10 +2760,7 @@ pub fn fork_at(
         sources.push(clip(&tab_info.url, 500));
     }
 
-    let actions_count = cloned_steps
-        .iter()
-        .filter(|s| s.kind == "action")
-        .count() as u32;
+    let actions_count = cloned_steps.iter().filter(|s| s.kind == "action").count() as u32;
     let start_url = if tab_info.url.is_empty() {
         src.start_url
     } else {
@@ -2843,7 +2970,9 @@ pub fn run_assertions(
                 .steps
                 .iter()
                 .rev()
-                .find(|step| matches!(step.kind.as_str(), "answer" | "think") && !step.text.is_empty())
+                .find(|step| {
+                    matches!(step.kind.as_str(), "answer" | "think") && !step.text.is_empty()
+                })
                 .map(|step| step.text.clone())
                 .unwrap_or_default()
         };
@@ -2962,30 +3091,59 @@ pub(super) fn approve_desktop(app: &AppHandle, id: u32) -> Result<(), String> {
     if done {
         return Ok(());
     }
-    gate(
-        app,
-        id,
-        policy::Verdict::ask(
-            Risk::Desktop,
-            "Let the agent use the mouse and keyboard outside the browser for this task?",
-        ),
-    )?;
+    let ask = with_run(id, |state| desktop_ask(&state.run.access)).unwrap_or_else(|| {
+        "Let the agent use the mouse and keyboard outside the browser for this task?".into()
+    });
+    gate(app, id, policy::Verdict::ask(Risk::Desktop, ask))?;
     with_run(id, |state| state.desktop_ok = true);
     Ok(())
 }
 
-pub(super) fn screen_scale(id: u32) -> f64 {
-    with_run(id, |state| state.screen_scale).unwrap_or(1.0)
+pub(super) fn screen_frame(id: u32) -> crate::automation::desktop::ScreenFrame {
+    with_run(id, |state| state.screen_frame.clone())
+        .unwrap_or_else(crate::automation::desktop::ScreenFrame::default)
 }
 
-pub(super) fn set_screen(app: &AppHandle, id: u32, thumb: String, scale: f64) {
+pub(super) fn set_screen(
+    app: &AppHandle,
+    id: u32,
+    thumb: String,
+    frame: crate::automation::desktop::ScreenFrame,
+    label: &str,
+) {
     with_run(id, |state| {
         state.run.screen = Some(thumb);
-        if scale.is_finite() && scale > 0.0 {
-            state.screen_scale = scale;
+        state.run.screen_label = label.to_string();
+        if frame.scale.is_finite() && frame.scale > 0.0 {
+            state.screen_scale = frame.scale;
         }
+        if !frame.window_id.is_empty() {
+            state.active_window = frame.window_id.clone();
+        }
+        state.screen_frame = frame;
     });
     emit(app);
+}
+
+pub(super) fn set_controls(
+    id: u32,
+    controls: Vec<crate::automation::desktop_a11y::DesktopControl>,
+    window_id: &str,
+) {
+    with_run(id, |state| {
+        state.screen_controls = controls;
+        if !window_id.is_empty() {
+            state.active_window = window_id.to_string();
+        }
+    });
+}
+
+pub(super) fn screen_controls(id: u32) -> Vec<crate::automation::desktop_a11y::DesktopControl> {
+    with_run(id, |state| state.screen_controls.clone()).unwrap_or_default()
+}
+
+pub(super) fn active_window(id: u32) -> String {
+    with_run(id, |state| state.active_window.clone()).unwrap_or_default()
 }
 
 pub(super) struct Stopped;
@@ -3356,7 +3514,11 @@ pub fn start_arena(
     mode: &str,
     options: Option<StartOptions>,
 ) -> Result<ArenaSession, String> {
-    let mode = if mode.trim() == "tabs" { "tabs" } else { "models" };
+    let mode = if mode.trim() == "tabs" {
+        "tabs"
+    } else {
+        "models"
+    };
     if entries.len() < 2 || entries.len() > MAX_ARENA_LANES {
         return Err(format!("Pick 2 to {MAX_ARENA_LANES} lanes to compare."));
     }
@@ -3492,9 +3654,17 @@ pub fn pick_arena_winner(
         let note = format!(
             "Arena: lane {} ({}) was preferred over {} ({}).",
             label,
-            if winner.model.is_empty() { &winner.provider } else { &winner.model },
+            if winner.model.is_empty() {
+                &winner.provider
+            } else {
+                &winner.model
+            },
             loser.arena_label.clone().unwrap_or_default(),
-            if loser.model.is_empty() { &loser.provider } else { &loser.model },
+            if loser.model.is_empty() {
+                &loser.provider
+            } else {
+                &loser.model
+            },
         );
         super::training::record_rejected_branch(
             app,
@@ -3581,7 +3751,8 @@ mod tests {
         assert!(access.page_navigation);
         assert!(!access.password_autofill);
         let denied: AgentAccess =
-            serde_json::from_str(r#"{"pageNavigation":false,"passwordAutofill":true}"#).expect("parse");
+            serde_json::from_str(r#"{"pageNavigation":false,"passwordAutofill":true}"#)
+                .expect("parse");
         assert!(!denied.page_navigation);
         assert!(denied.password_autofill);
         let child = AgentAccess {
@@ -3590,6 +3761,70 @@ mod tests {
         }
         .within(&denied);
         assert!(!child.password_autofill);
+    }
+
+    #[test]
+    fn desktop_scope_defaults_and_normalizes() {
+        let access: AgentAccess = serde_json::from_str("{}").expect("parse");
+        assert_eq!(access.desktop_scope, "desktop");
+        assert!(access.allowed_windows.is_empty());
+        assert!(access.allowed_programs.is_empty());
+        let messy = AgentAccess {
+            desktop_scope: "nope".into(),
+            allowed_windows: vec![
+                DesktopWindowRef {
+                    id: " 10 ".into(),
+                    title: "Notes".into(),
+                    exe: "notes.exe".into(),
+                },
+                DesktopWindowRef {
+                    id: "10".into(),
+                    title: "Other".into(),
+                    exe: "other.exe".into(),
+                },
+                DesktopWindowRef {
+                    id: "0".into(),
+                    title: "Zero".into(),
+                    exe: String::new(),
+                },
+            ],
+            ..AgentAccess::default()
+        }
+        .normalize();
+        assert_eq!(messy.desktop_scope, "desktop");
+        assert_eq!(messy.allowed_windows.len(), 1);
+        assert_eq!(messy.allowed_windows[0].id, "10");
+        assert_eq!(messy.allowed_windows[0].title, "Notes");
+        let named = AgentAccess {
+            desktop_scope: "windows".into(),
+            allowed_windows: vec![
+                DesktopWindowRef {
+                    id: "4".into(),
+                    title: "Notepad".into(),
+                    exe: "notepad.exe".into(),
+                },
+                DesktopWindowRef {
+                    id: "5".into(),
+                    title: "Calculator".into(),
+                    exe: "calc.exe".into(),
+                },
+                DesktopWindowRef {
+                    id: "6".into(),
+                    title: String::new(),
+                    exe: "paint.exe".into(),
+                },
+                DesktopWindowRef {
+                    id: "7".into(),
+                    title: "Mail".into(),
+                    exe: "mail.exe".into(),
+                },
+            ],
+            ..AgentAccess::default()
+        };
+        assert_eq!(
+            desktop_ask(&named),
+            "Let the agent use the mouse and keyboard in Notepad, Calculator, paint.exe and 1 more for this task?"
+        );
     }
 
     #[test]
@@ -3705,7 +3940,11 @@ mod tests {
 
     #[test]
     fn notes_that_share_a_stamp_are_put_back() {
-        let steps = vec![stamped("open", 0), stamped("first note", 4), stamped("second note", 4)];
+        let steps = vec![
+            stamped("open", 0),
+            stamped("first note", 4),
+            stamped("second note", 4),
+        ];
         let mut messages = vec![
             user_msg("Task: open"),
             assistant("a"),
@@ -3739,7 +3978,11 @@ mod tests {
         ];
         let marks = user_markers(&messages);
         assert_eq!(marks, vec![2, 3]);
-        let steps = vec![step("user", "open", ""), step("user", "now do this", ""), step("user", "and this", "")];
+        let steps = vec![
+            step("user", "open", ""),
+            step("user", "now do this", ""),
+            step("user", "and this", ""),
+        ];
         assert_eq!(message_keep(&steps, &messages, 0), 0);
         assert_eq!(message_keep(&steps, &messages, 1), 2);
         assert_eq!(message_keep(&steps, &messages, 2), 3);
@@ -3832,9 +4075,18 @@ mod tests {
 
         let mut state = RunState::new(run);
         state.flow_steps = vec![
-            FlowStep { kind: "type".into(), ..flows::new_step() },
-            FlowStep { kind: "press".into(), ..flows::new_step() },
-            FlowStep { kind: "extract".into(), ..flows::new_step() },
+            FlowStep {
+                kind: "type".into(),
+                ..flows::new_step()
+            },
+            FlowStep {
+                kind: "press".into(),
+                ..flows::new_step()
+            },
+            FlowStep {
+                kind: "extract".into(),
+                ..flows::new_step()
+            },
         ];
         let mut messages = vec![
             user_msg("Task: old"),
@@ -3876,7 +4128,12 @@ mod tests {
         }
         trim_runs(&mut agents);
         assert_eq!(agents.runs.len(), MAX_RUNS);
-        assert!(agents.runs.iter().any(|state| state.run.id == 1 && state.run.gold));
+        assert!(
+            agents
+                .runs
+                .iter()
+                .any(|state| state.run.id == 1 && state.run.gold)
+        );
     }
 
     #[test]
@@ -3899,9 +4156,18 @@ mod tests {
 
         let mut state = RunState::new(run);
         state.flow_steps = vec![
-            FlowStep { kind: "click".into(), ..flows::new_step() },
-            FlowStep { kind: "type".into(), ..flows::new_step() },
-            FlowStep { kind: "extract".into(), ..flows::new_step() },
+            FlowStep {
+                kind: "click".into(),
+                ..flows::new_step()
+            },
+            FlowStep {
+                kind: "type".into(),
+                ..flows::new_step()
+            },
+            FlowStep {
+                kind: "extract".into(),
+                ..flows::new_step()
+            },
         ];
 
         let (goal, start_url, all_steps, _) = slice_flow_from_state(&state, None);

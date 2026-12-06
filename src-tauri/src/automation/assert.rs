@@ -76,15 +76,24 @@ pub fn default_label(spec: &AssertionSpec) -> String {
     match spec.kind.as_str() {
         "urlMatch" => format!(
             "URL matches {}",
-            clip(first_non_empty(&[&spec.pattern, &spec.expected, &spec.text]), 60)
+            clip(
+                first_non_empty(&[&spec.pattern, &spec.expected, &spec.text]),
+                60
+            )
         ),
         "textPresent" => format!(
             "Page shows \"{}\"",
-            clip(first_non_empty(&[&spec.text, &spec.expected, &spec.pattern]), 60)
+            clip(
+                first_non_empty(&[&spec.text, &spec.expected, &spec.pattern]),
+                60
+            )
         ),
         "textAbsent" => format!(
             "Page hides \"{}\"",
-            clip(first_non_empty(&[&spec.text, &spec.expected, &spec.pattern]), 60)
+            clip(
+                first_non_empty(&[&spec.text, &spec.expected, &spec.pattern]),
+                60
+            )
         ),
         "selectorCount" => format!("Selector {} count", clip(&spec.selector, 50)),
         "elementState" => format!(
@@ -127,7 +136,11 @@ pub fn evaluate_one(ctx: &EvalContext, spec: &AssertionSpec) -> AssertionResult 
         "datasetSchema" => check_dataset_schema(ctx.rows, spec),
         "outputJsonSchema" => check_output_json_schema(ctx.output, spec),
         "aiCheck" => eval_ai_check(ctx, spec),
-        other => (false, format!("Unknown assertion kind \"{other}\"."), String::new()),
+        other => (
+            false,
+            format!("Unknown assertion kind \"{other}\"."),
+            String::new(),
+        ),
     };
 
     AssertionResult {
@@ -200,7 +213,11 @@ fn eval_text_presence(
 ) -> (bool, String, String) {
     let text = first_non_empty(&[&spec.text, &spec.expected, &spec.pattern]).to_string();
     if text.is_empty() {
-        return (false, "No text specified for assertion.".into(), String::new());
+        return (
+            false,
+            "No text specified for assertion.".into(),
+            String::new(),
+        );
     }
     let timeout = if spec.timeout_secs > 0.0 {
         Duration::from_secs_f64(spec.timeout_secs.min(120.0))
@@ -321,7 +338,7 @@ fn eval_element_state(ctx: &EvalContext, spec: &AssertionSpec) -> (bool, String,
                 false,
                 "No target or selector specified for elementState.".into(),
                 String::new(),
-            )
+            );
         }
     };
     let target_value = match serde_json::to_value(&target) {
@@ -500,7 +517,11 @@ pub fn check_dataset_schema(
 pub fn check_output_json_schema(output: &str, spec: &AssertionSpec) -> (bool, String, String) {
     let trimmed = output.trim();
     if trimmed.is_empty() {
-        return (false, "Output is empty; expected JSON.".into(), String::new());
+        return (
+            false,
+            "Output is empty; expected JSON.".into(),
+            String::new(),
+        );
     }
     let block = extract::json_block(trimmed);
     let Ok(parsed) = serde_json::from_str::<Value>(block) else {
@@ -532,7 +553,10 @@ pub fn check_output_json_schema(output: &str, spec: &AssertionSpec) -> (bool, St
         };
         return (
             false,
-            format!("Expected a JSON object with keys [{}], got {kind}.", required.join(", ")),
+            format!(
+                "Expected a JSON object with keys [{}], got {kind}.",
+                required.join(", ")
+            ),
             clip(block, 160),
         );
     };
@@ -544,7 +568,10 @@ pub fn check_output_json_schema(output: &str, spec: &AssertionSpec) -> (bool, St
     if !missing.is_empty() {
         return (
             false,
-            format!("JSON output missing required key(s): {}.", missing.join(", ")),
+            format!(
+                "JSON output missing required key(s): {}.",
+                missing.join(", ")
+            ),
             clip(block, 160),
         );
     }
@@ -613,7 +640,7 @@ fn eval_ai_check(ctx: &EvalContext, spec: &AssertionSpec) -> (bool, String, Stri
                 false,
                 "aiCheck returned invalid JSON.".into(),
                 clip(&reply, 200),
-            )
+            );
         }
     };
     let passed = parsed
@@ -680,7 +707,11 @@ mod tests {
             "example.com/success",
             "contains"
         ));
-        assert!(!url_matches("https://example.com/home", "checkout", "contains"));
+        assert!(!url_matches(
+            "https://example.com/home",
+            "checkout",
+            "contains"
+        ));
         assert!(!url_matches("https://example.com", "", "wildcard"));
     }
 

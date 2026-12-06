@@ -115,7 +115,10 @@ fn write_store(app: &AppHandle, store: &EvalStore) -> Result<(), String> {
     files::write_json(&paths::data_file(app, FILE), store)
 }
 
-fn mutate_store<T>(app: &AppHandle, change: impl FnOnce(&mut EvalStore) -> Result<T, String>) -> Result<T, String> {
+fn mutate_store<T>(
+    app: &AppHandle,
+    change: impl FnOnce(&mut EvalStore) -> Result<T, String>,
+) -> Result<T, String> {
     let _guard = store_lock().lock().expect("eval store lock");
     let mut store = load_store(app);
     let out = change(&mut store)?;
@@ -193,7 +196,11 @@ pub fn delete_suite(app: &AppHandle, id: &str) -> Result<bool, String> {
     })
 }
 
-pub fn promote_run_to_case(app: &AppHandle, run_id: u32, suite_id: &str) -> Result<EvalSuite, String> {
+pub fn promote_run_to_case(
+    app: &AppHandle,
+    run_id: u32,
+    suite_id: &str,
+) -> Result<EvalSuite, String> {
     let run = runs::run_detail(run_id).ok_or("That run was removed.")?;
     let case_name = clip(
         run.goal
@@ -456,7 +463,8 @@ fn run_eval_cell(
         let current = settings::get(app);
         let effective = ai::settings_with_target(&current, target);
         let model = ai::model_of(&effective, &run.model);
-        cell.cost_usd = run_loop::estimate_cost_usd(&effective, &model, run.tokens_in, run.tokens_out);
+        cell.cost_usd =
+            run_loop::estimate_cost_usd(&effective, &model, run.tokens_in, run.tokens_out);
         if run.status != "done" && !run.result.is_empty() {
             cell.error = run.result.clone();
         }
@@ -478,8 +486,7 @@ fn run_eval_cell(
             run.status == "done" && assert::all_hard_passed(&checks)
         };
         if !case.judge_rubric.trim().is_empty() && !stop_flag.load(Ordering::Relaxed) {
-            let (score, rationale) =
-                judge_cell(app, case, &run.status, &run.result, &checks);
+            let (score, rationale) = judge_cell(app, case, &run.status, &run.result, &checks);
             cell.judge_score = score;
             cell.judge_rationale = rationale;
         }

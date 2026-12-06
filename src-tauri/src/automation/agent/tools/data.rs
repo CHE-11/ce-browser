@@ -712,7 +712,10 @@ fn read_console_network(ctx: &mut Ctx, _args: &Value) -> Result<Done, String> {
                 if item.url.is_empty() {
                     format!("- [{}] {}", item.level, item.text)
                 } else {
-                    format!("- [{}] {} ({}:{})", item.level, item.text, item.url, item.line)
+                    format!(
+                        "- [{}] {} ({}:{})",
+                        item.level, item.text, item.url, item.line
+                    )
                 }
             })
             .collect::<Vec<_>>()
@@ -751,7 +754,10 @@ fn read_console_network(ctx: &mut Ctx, _args: &Value) -> Result<Done, String> {
             .map(|ep| format!("- [{}] {}", ep.kind, ep.url))
             .collect::<Vec<_>>()
             .join("\n");
-        sections.push(format!("API endpoints ({}):\n{lines}", diag.endpoints.len()));
+        sections.push(format!(
+            "API endpoints ({}):\n{lines}",
+            diag.endpoints.len()
+        ));
     }
 
     if !diag.technologies.is_empty() {

@@ -1,4 +1,4 @@
-import type { AgentAccess } from "@type/browser";
+import type { AgentAccess, DesktopProgramRef } from "@type/browser";
 
 export const DEFAULT_ACCESS: AgentAccess = {
   sites: "browser",
@@ -18,7 +18,10 @@ export const DEFAULT_ACCESS: AgentAccess = {
   allowedTabs: [],
 };
 
-export type AccessToggle = Exclude<keyof AgentAccess, "sites" | "site" | "allowedTabs">;
+export type AccessToggle = Exclude<
+  keyof AgentAccess,
+  "sites" | "site" | "allowedTabs" | "desktopScope" | "allowedWindows" | "allowedPrograms"
+>;
 
 export const ACCESS_TOGGLES: { key: AccessToggle; label: string; hint: string }[] = [
   {
@@ -39,7 +42,11 @@ export const ACCESS_TOGGLES: { key: AccessToggle; label: string; hint: string }[
   { key: "helpers", label: "Helper agents", hint: "Start helpers in background tabs. Needs other tabs." },
   { key: "scripts", label: "Page scripts", hint: "Run JavaScript in pages. Settings must allow it too." },
   { key: "notifications", label: "Notifications", hint: "Show Windows notifications." },
-  { key: "desktop", label: "Desktop", hint: "Use the mouse and keyboard outside the browser. Settings must allow it too." },
+  {
+    key: "desktop",
+    label: "Desktop",
+    hint: "Use the mouse and keyboard on the whole desktop, or only the windows you pick. It can open a program only after you allow that program. Settings must allow desktop control too.",
+  },
   {
     key: "passwordAutofill",
     label: "Password autofill",
@@ -50,28 +57,75 @@ export const ACCESS_TOGGLES: { key: AccessToggle; label: string; hint: string }[
 /** Older saved choices miss newer keys; those get the default. */
 export function withDefaults(access: Partial<AgentAccess> | null | undefined): AgentAccess {
   const merged = { ...DEFAULT_ACCESS, ...(access ?? {}) };
+  const windows = Array.isArray(merged.allowedWindows) ? merged.allowedWindows : [];
   return {
     ...merged,
     sites: merged.sites === "site" ? "site" : "browser",
     allowedTabs: Array.isArray(merged.allowedTabs) ? merged.allowedTabs : [],
+    desktopScope: merged.desktopScope === "windows" ? "windows" : "desktop",
+    allowedWindows: windows.filter(
+      (window) => window && typeof window.id === "string" && window.id !== "" && window.id !== "0",
+    ),
+    allowedPrograms: cleanPrograms(merged.allowedPrograms),
   };
+}
+
+function cleanPrograms(value: unknown): DesktopProgramRef[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const programs: DesktopProgramRef[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") {
+      continue;
+    }
+    const record = item as Partial<DesktopProgramRef>;
+    const exe = typeof record.exe === "string" ? record.exe.trim() : "";
+    const path = typeof record.path === "string" ? record.path.trim() : "";
+    const name = typeof record.name === "string" && record.name.trim() ? record.name.trim() : exe;
+    const key = exe.toLowerCase();
+    if (!exe || !path || exe.includes("\\") || exe.includes("/") || seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    programs.push({ name, exe, path });
+    if (programs.length >= 32) {
+      break;
+    }
+  }
+  return programs;
 }
 
 /** A few words for the lock button: where the run may go and how much is off. */
 export function accessSummary(access: AgentAccess) {
-  const where = access.sites === "site" ? access.site || "This site" : "Whole browser";
+  const normalized = withDefaults(access);
+  const where = normalized.sites === "site" ? normalized.site || "This site" : "Whole browser";
   const off = ACCESS_TOGGLES.filter(
     (item) =>
       item.key !== "readOnly" &&
       item.key !== "scripts" &&
       item.key !== "desktop" &&
       item.key !== "passwordAutofill" &&
-      !access[item.key],
+      !normalized[item.key],
   ).length;
-  if (access.readOnly) {
-    return `${where} · Read-only`;
+  const programCount = normalized.allowedPrograms?.length ?? 0;
+  const programNote = normalized.desktop
+    ? programCount === 0
+      ? " · no programs"
+      : ` · ${programCount} program${programCount === 1 ? "" : "s"}`
+    : "";
+  const desktopNote = normalized.desktop
+    ? normalized.desktopScope === "windows"
+      ? ` · ${normalized.allowedWindows?.length ?? 0} window${(normalized.allowedWindows?.length ?? 0) === 1 ? "" : "s"}${programNote}`
+      : ` · Whole desktop${programNote}`
+    : "";
+  if (normalized.readOnly) {
+    return `${where} · Read-only${desktopNote}`;
   }
-  const limitedTabs = access.tabs && (access.allowedTabs?.length ?? 0) > 0;
-  const tabsNote = limitedTabs ? ` · ${access.allowedTabs!.length} tab${access.allowedTabs!.length === 1 ? "" : "s"}` : "";
-  return off > 0 ? `${where}${tabsNote} · ${off} off` : `${where}${tabsNote}`;
+  const limitedTabs = normalized.tabs && (normalized.allowedTabs?.length ?? 0) > 0;
+  const tabsNote = limitedTabs
+    ? ` · ${normalized.allowedTabs!.length} tab${normalized.allowedTabs!.length === 1 ? "" : "s"}`
+    : "";
+  return off > 0 ? `${where}${tabsNote}${desktopNote} · ${off} off` : `${where}${tabsNote}${desktopNote}`;
 }

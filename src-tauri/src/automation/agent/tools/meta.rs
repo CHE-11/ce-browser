@@ -11,8 +11,8 @@ use crate::{paths, tabs};
 use super::super::memory::{self, MemoryItem};
 use super::super::runs::{self, Answer, HelperMessage, PlanItem, StartOptions, with_run};
 use super::{
-    Ctx, Done, Kind, Tool, arg_bool, arg_f64, arg_str, gate, halt, object, page_gate, site_gate, step,
-    tool,
+    Ctx, Done, Kind, Tool, arg_bool, arg_f64, arg_str, gate, halt, object, page_gate, site_gate,
+    step, tool,
 };
 
 pub fn tools(auto: &AutomationSettings, helper: bool) -> Vec<Tool> {

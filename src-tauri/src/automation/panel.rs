@@ -218,9 +218,12 @@ fn persist_edge(app: &AppHandle, window: &str, id: &str, edge: tabs::PanelEdge) 
     if id == tabs::AGENT_PANEL_ID {
         remember_agent_edge(app, edge);
     } else if let Some(extension) = tabs::extension_id_of(id) {
-        if let Err(error) =
-            crate::host_extensions::set_extension_panel_side(app, window, extension, edge_name(edge))
-        {
+        if let Err(error) = crate::host_extensions::set_extension_panel_side(
+            app,
+            window,
+            extension,
+            edge_name(edge),
+        ) {
             eprintln!("panel edge: {error}");
         }
     }

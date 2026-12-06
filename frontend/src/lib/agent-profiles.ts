@@ -103,7 +103,9 @@ export const GUARDRAIL_PROFILES: GuardrailProfile[] = [
   },
 ];
 
-const ACCESS_KEYS = Object.keys(DEFAULT_ACCESS).filter((key) => key !== "site") as (keyof Omit<AgentAccess, "site">)[];
+const ACCESS_KEYS = Object.keys(DEFAULT_ACCESS).filter(
+  (key) => key !== "site" && key !== "desktopScope" && key !== "allowedWindows" && key !== "allowedPrograms",
+) as (keyof Omit<AgentAccess, "site">)[];
 
 export function profileById(id: string | null | undefined): GuardrailProfile | null {
   if (!id) {

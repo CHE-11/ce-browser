@@ -330,12 +330,7 @@ fn cron_next_due(trigger: &FlowTrigger, local: LocalTime, now: u64) -> Option<u6
         .next()
 }
 
-fn cron_times(
-    expr: &str,
-    count: usize,
-    local: LocalTime,
-    now: u64,
-) -> Result<Vec<u64>, String> {
+fn cron_times(expr: &str, count: usize, local: LocalTime, now: u64) -> Result<Vec<u64>, String> {
     let schedule = CronSchedule::parse(expr)?;
     let offset = offset_minutes(local, now);
     let mut cursor = (now / 60_000) as i64 + offset;
@@ -1069,8 +1064,14 @@ mod tests {
         assert_eq!(ymdhm(first), (2026, 11, 6, 10, 15));
         let second = cron.next_after(first).unwrap();
         assert_eq!(ymdhm(second), (2026, 11, 6, 10, 30));
-        assert_eq!(ymdhm(cron.next_after(lm(2026, 11, 6, 10, 45)).unwrap()), (2026, 11, 6, 11, 0));
-        assert_eq!(cron.at_or_before(start).map(ymdhm), Some((2026, 11, 6, 10, 0)));
+        assert_eq!(
+            ymdhm(cron.next_after(lm(2026, 11, 6, 10, 45)).unwrap()),
+            (2026, 11, 6, 11, 0)
+        );
+        assert_eq!(
+            cron.at_or_before(start).map(ymdhm),
+            Some((2026, 11, 6, 10, 0))
+        );
         assert_eq!(
             cron.at_or_before(lm(2026, 11, 6, 10, 15)).map(ymdhm),
             Some((2026, 11, 6, 10, 15))
@@ -1150,7 +1151,10 @@ mod tests {
         let times = cron_times("*/15 * * * *", 3, local, now).unwrap();
         assert_eq!(times.len(), 3);
         assert_eq!(times[1] - times[0], 15 * 60_000);
-        assert_eq!(cron_times("*/15 * * * *", 99, local, now).unwrap().len(), 10);
+        assert_eq!(
+            cron_times("*/15 * * * *", 99, local, now).unwrap().len(),
+            10
+        );
         assert_eq!(cron_times("*/15 * * * *", 0, local, now).unwrap().len(), 1);
         assert!(cron_times("1 2 3", 3, local, now).is_err());
         assert!(preview_cron("0 * * * *", 2).is_ok());

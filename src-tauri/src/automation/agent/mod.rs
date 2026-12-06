@@ -39,13 +39,7 @@ pub fn draft_playbook(
 ) -> Result<crate::automation::playbook::PlaybookDraft, String> {
     let (goal, start_url, steps, assertions) = slice_flow_steps(run_id, step_indices.as_deref())?;
     Ok(crate::automation::playbook::build_draft_with_ai(
-        app,
-        run_id,
-        &goal,
-        &start_url,
-        steps,
-        assertions,
-        use_ai,
+        app, run_id, &goal, &start_url, steps, assertions, use_ai,
     ))
 }
 
@@ -95,28 +89,21 @@ pub fn promote_schedule(
     run_id: u32,
     request: flows::SchedulePromotionRequest,
 ) -> Result<Flow, String> {
-    let (goal, start_url, steps, assertions, model, budget, access) = runs::with_run(run_id, |state| {
-        (
-            state.run.goal.clone(),
-            state.run.start_url.clone(),
-            state.flow_steps.clone(),
-            state.run.assertions.clone(),
-            state.run.model.clone(),
-            state.run.budget,
-            Some(state.run.access.clone()),
-        )
-    })
-    .ok_or("That run was removed.")?;
+    let (goal, start_url, steps, assertions, model, budget, access) =
+        runs::with_run(run_id, |state| {
+            (
+                state.run.goal.clone(),
+                state.run.start_url.clone(),
+                state.flow_steps.clone(),
+                state.run.assertions.clone(),
+                state.run.model.clone(),
+                state.run.budget,
+                Some(state.run.access.clone()),
+            )
+        })
+        .ok_or("That run was removed.")?;
     let flow = flows::promote_schedule_from_parts(
-        app,
-        &goal,
-        &start_url,
-        steps,
-        assertions,
-        model,
-        budget,
-        access,
-        request,
+        app, &goal, &start_url, steps, assertions, model, budget, access, request,
     )?;
     set_promoted_flow(app, run_id, flow.id.clone());
     Ok(flow)

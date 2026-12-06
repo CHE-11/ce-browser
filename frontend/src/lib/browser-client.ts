@@ -6,6 +6,8 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   AdblockStats,
   AgentAccess,
+  DesktopProgramRef,
+  DesktopWindowInfo,
   AgentAttachment,
   AgentAutonomy,
   AgentDelta,
@@ -2251,6 +2253,16 @@ export function agentSetAutonomy(runId: number, autonomy: AgentAutonomy) {
 
 export function agentSetAccess(runId: number, access: AgentAccess) {
   return invoke<void>("agent_set_access", { runId, access });
+}
+
+/** Visible windows the desktop picker can offer. Does not grant the agent control. */
+export function listDesktopWindows() {
+  return invoke<DesktopWindowInfo[]>("list_desktop_windows");
+}
+
+/** Installed programs the desktop picker can offer. Does not grant the agent permission to open them. */
+export function listDesktopPrograms() {
+  return invoke<DesktopProgramRef[]>("list_desktop_programs");
 }
 
 export function agentUpdatePlan(runId: number, plan: AgentPlanItem[]) {

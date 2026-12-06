@@ -328,11 +328,57 @@ pub fn record_outcome(app: &AppHandle, ids: &[String], succeeded: bool) {
 fn is_stop_word(word: &str) -> bool {
     matches!(
         word,
-        "the" | "and" | "for" | "are" | "but" | "not" | "you" | "all" | "can" | "had" | "her"
-            | "was" | "one" | "our" | "out" | "has" | "his" | "how" | "its" | "may" | "new"
-            | "now" | "old" | "see" | "way" | "who" | "did" | "get" | "let" | "put" | "say"
-            | "she" | "too" | "use" | "with" | "from" | "this" | "that" | "into" | "to" | "in"
-            | "of" | "on" | "at" | "by" | "an" | "as" | "is" | "it" | "or" | "be"
+        "the"
+            | "and"
+            | "for"
+            | "are"
+            | "but"
+            | "not"
+            | "you"
+            | "all"
+            | "can"
+            | "had"
+            | "her"
+            | "was"
+            | "one"
+            | "our"
+            | "out"
+            | "has"
+            | "his"
+            | "how"
+            | "its"
+            | "may"
+            | "new"
+            | "now"
+            | "old"
+            | "see"
+            | "way"
+            | "who"
+            | "did"
+            | "get"
+            | "let"
+            | "put"
+            | "say"
+            | "she"
+            | "too"
+            | "use"
+            | "with"
+            | "from"
+            | "this"
+            | "that"
+            | "into"
+            | "to"
+            | "in"
+            | "of"
+            | "on"
+            | "at"
+            | "by"
+            | "an"
+            | "as"
+            | "is"
+            | "it"
+            | "or"
+            | "be"
     )
 }
 
@@ -522,7 +568,9 @@ pub fn select_for_prompt(
                     continue;
                 }
                 let doc_freq = df.get(q.as_str()).copied().unwrap_or(0.0);
-                let idf = ((n - doc_freq + 0.5) / (doc_freq + 0.5) + 1.0).ln().max(0.0);
+                let idf = ((n - doc_freq + 0.5) / (doc_freq + 0.5) + 1.0)
+                    .ln()
+                    .max(0.0);
                 let norm = 1.0 - B + B * (doc.dl / avgdl);
                 bm25 += idf * (tf * (K1 + 1.0)) / (tf + K1 * norm);
             }
@@ -717,8 +765,18 @@ mod tests {
     fn bm25_matches_goal_and_weights_triggers_higher() {
         let mut trigger_match = mem("m1", "skill", "github.com", "Use the keyboard shortcut");
         trigger_match.trigger = "pull request review".into();
-        let text_only = mem("m2", "skill", "github.com", "Open the pull request review tab");
-        let unrelated = mem("m3", "skill", "github.com", "Check billing invoice settings");
+        let text_only = mem(
+            "m2",
+            "skill",
+            "github.com",
+            "Open the pull request review tab",
+        );
+        let unrelated = mem(
+            "m3",
+            "skill",
+            "github.com",
+            "Check billing invoice settings",
+        );
         let all = vec![unrelated, text_only, trigger_match];
         let sel = select_for_prompt(
             &all,
@@ -756,7 +814,12 @@ mod tests {
         let mut expired = mem("e", "fact", "", "Expired note");
         expired.expires = 1_500;
         let active = mem("a", "fact", "", "Active note");
-        let sel = select_for_prompt(&[disabled, expired, active], "https://example.com", "", 2_000);
+        let sel = select_for_prompt(
+            &[disabled, expired, active],
+            "https://example.com",
+            "",
+            2_000,
+        );
         assert_eq!(sel.items.len(), 1);
         assert_eq!(sel.items[0].id, "a");
     }

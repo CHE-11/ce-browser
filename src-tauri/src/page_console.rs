@@ -2106,7 +2106,9 @@ mod tests {
 
     #[test]
     fn diagnostics_cap_at_fifty_and_clear() {
-        use super::{ConsoleFrame, ConsoleMessage, clear_diagnostics, recent_diagnostics, record_diagnostic};
+        use super::{
+            ConsoleFrame, ConsoleMessage, clear_diagnostics, recent_diagnostics, record_diagnostic,
+        };
         let tab = 99_887_766;
         clear_diagnostics(tab);
         for i in 0..60 {

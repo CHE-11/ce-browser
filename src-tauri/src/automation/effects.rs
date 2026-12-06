@@ -121,11 +121,7 @@ pub fn guard_point_with_access(
     password_autofill: bool,
 ) -> Result<(), String> {
     for frame in driver::frames(app, tab) {
-        if x < frame.x
-            || y < frame.y
-            || x > frame.x + frame.width
-            || y > frame.y + frame.height
-        {
+        if x < frame.x || y < frame.y || x > frame.x + frame.width || y > frame.y + frame.height {
             continue;
         }
         if frame.protocol == "chrome-extension:" {
