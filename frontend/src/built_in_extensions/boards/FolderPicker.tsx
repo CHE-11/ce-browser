@@ -14,6 +14,8 @@ type FolderPickerProps = {
   /** A folder id, `UNCATEGORIZED`, or empty for the folder used last. */
   value: string;
   onChange: (folderId: string) => void;
+  /** The list starts open, for a popover whose only job is choosing a folder. */
+  startOpen?: boolean;
 };
 
 const inputClass = "h-8 min-w-0 flex-1 rounded-md border border-zinc-700 bg-zinc-950 px-2 text-sm text-zinc-100 outline-none focus:border-sky-500";
@@ -31,8 +33,8 @@ export function folderTargetName(boards: BoardsSnapshot, value: string) {
 }
 
 /** Choose the folder a save goes to, or make a new one. */
-export function FolderPicker({ id, boards, value, onChange }: FolderPickerProps) {
-  const [open, setOpen] = useState(false);
+export function FolderPicker({ id, boards, value, onChange, startOpen = false }: FolderPickerProps) {
+  const [open, setOpen] = useState(startOpen);
   const [query, setQuery] = useState("");
   const [name, setName] = useState("");
   const [error, setError] = useState("");

@@ -719,11 +719,22 @@ export type BoardDropState = "over" | "idle" | "done";
 export type BoardDropSignal = {
   window: string;
   state: BoardDropState;
+  /** Folder chosen in the place editor. Absent when that editor closes without saving. */
+  folderId?: string;
+  /** The drop the place editor was opened for. A newer drop ignores an older editor closing. */
+  hold?: number;
 };
 
 /** Tells the toolbar button whether the drop popover still has the drag. */
-export function sendBoardDropSignal(state: BoardDropState) {
-  return emit("board-drop-signal", { window: currentWindowLabel(), state } satisfies BoardDropSignal);
+export function sendBoardDropSignal(state: BoardDropState, extra?: { folderId?: string; hold?: number }) {
+  const signal: BoardDropSignal = { window: currentWindowLabel(), state };
+  if (extra?.folderId !== undefined) {
+    signal.folderId = extra.folderId;
+  }
+  if (extra?.hold !== undefined) {
+    signal.hold = extra.hold;
+  }
+  return emit("board-drop-signal", signal);
 }
 
 export function onBoardDropSignal(handler: (signal: BoardDropSignal) => void): Promise<UnlistenFn> {

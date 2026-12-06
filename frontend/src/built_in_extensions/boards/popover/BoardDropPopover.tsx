@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Check, ImagePlus, LoaderCircle, Plus } from "lucide-react";
+import { Check, FolderPlus, ImagePlus, LoaderCircle, Plus } from "lucide-react";
 import { Button } from "@/components/Button";
 import { PopupFrame } from "@/components/PopupFrame";
 import { closePopup, createBoardFolder, sendBoardDropSignal, showNotice } from "@/lib/browser-client";
@@ -8,20 +8,21 @@ import { cn } from "@/lib/cn";
 import { PopoverHeader } from "../../PopoverParts";
 import { readPopoverTab } from "../../shared";
 import { errorText } from "../../use-page-tool";
-import { folderTargetName } from "../FolderPicker";
+import { FolderPicker, folderTargetName, resolveFolder } from "../FolderPicker";
 import { UNCATEGORIZED, folderChoices } from "../folder-tree";
 import { isBoardFileDrag, isEmptyDrop, readBoardDrop, saveBoardDrop, savedDropMessage, type BoardDropPayload, type SavedDrop } from "../drop-save";
 import { useBoards } from "../use-boards";
 
 const SAVED_MS = 700;
 const NEW_TARGET = "new";
+const CHOOSE_TARGET = "choose";
 
 const nameClass =
   "h-8 min-w-0 flex-1 rounded-md border border-zinc-700 bg-zinc-950 px-2 text-sm text-zinc-100 outline-none focus:border-sky-500";
 
 type Row = { id: string; label: string };
 
-type DropHit = { elementId: string; folderId: string; fresh: boolean };
+type DropHit = { elementId: string; folderId: string; fresh: boolean; place: boolean };
 
 function rowDomId(id: string) {
   return `board-drop-row-${id}`;
@@ -32,20 +33,27 @@ function hitAt(target: EventTarget | null): DropHit | null {
   if (!element) {
     return null;
   }
-  if (element.dataset.dropTarget === NEW_TARGET) {
-    return { elementId: element.id, folderId: "", fresh: true };
+  if (element.dataset.dropTarget === CHOOSE_TARGET) {
+    return { elementId: element.id, folderId: "", fresh: false, place: true };
   }
-  return { elementId: element.id, folderId: element.dataset.dropTarget || UNCATEGORIZED, fresh: false };
+  if (element.dataset.dropTarget === NEW_TARGET) {
+    return { elementId: element.id, folderId: "", fresh: true, place: false };
+  }
+  return { elementId: element.id, folderId: element.dataset.dropTarget || UNCATEGORIZED, fresh: false, place: false };
 }
 
 export function BoardDropPopover({ params }: { params: URLSearchParams }) {
   const tab = readPopoverTab(params);
+  const holdParam = Number(params.get("hold"));
+  const holdTicket = Number.isInteger(holdParam) && holdParam > 0 ? holdParam : 0;
+  const askedToPlace = params.get("place") === "1" && holdTicket > 0;
   const { boards, loaded } = useBoards();
   const [hot, setHot] = useState<string | null>(null);
-  const [phase, setPhase] = useState<"ready" | "name" | "saving" | "saved" | "error">("ready");
+  const [phase, setPhase] = useState<"ready" | "name" | "place" | "saving" | "saved" | "error">(askedToPlace ? "place" : "ready");
   const [message, setMessage] = useState("");
   const [name, setName] = useState("");
-  const hold = useRef(false);
+  const [folderId, setFolderId] = useState("");
+  const hold = useRef(askedToPlace);
   const signaled = useRef(false);
   const closeTimer = useRef<number | null>(null);
   const pending = useRef<BoardDropPayload | null>(null);
@@ -56,6 +64,10 @@ export function BoardDropPopover({ params }: { params: URLSearchParams }) {
   const boardsRef = useRef(boards);
   const tabIdRef = useRef(tab.id);
   const nameRef = useRef<HTMLInputElement>(null);
+  const committed = useRef(false);
+  const placed = useRef(askedToPlace);
+  const closeNotice = useRef<number | null>(null);
+  const commitRef = useRef<(folderId: string) => void>(() => undefined);
   pageUrlRef.current = tab.url;
   boardsRef.current = boards;
   tabIdRef.current = tab.id;
@@ -81,14 +93,41 @@ export function BoardDropPopover({ params }: { params: URLSearchParams }) {
   );
 
   useEffect(() => {
-    if (phase !== "name") {
+    if (phase !== "name" && phase !== "place") {
       return;
     }
     void getCurrentWindow()
       .setFocus()
       .catch(() => undefined)
-      .finally(() => nameRef.current?.focus());
+      .finally(() => {
+        if (phase === "name") {
+          nameRef.current?.focus();
+        }
+      });
   }, [phase]);
+
+  useEffect(() => {
+    if (closeNotice.current !== null) {
+      window.clearTimeout(closeNotice.current);
+      closeNotice.current = null;
+    }
+    if (askedToPlace) {
+      void sendBoardDropSignal("over");
+    }
+    return () => {
+      const remote = askedToPlace;
+      const ticket = holdTicket;
+      // A strict-mode remount clears this before it fires. A real close does not.
+      closeNotice.current = window.setTimeout(() => {
+        closeNotice.current = null;
+        if (committed.current || (!remote && !placed.current)) {
+          return;
+        }
+        committed.current = true;
+        void sendBoardDropSignal("done", remote ? { hold: ticket } : undefined);
+      }, 0);
+    };
+  }, [askedToPlace, holdTicket]);
 
   useEffect(() => {
     const alive = { current: true };
@@ -108,6 +147,7 @@ export function BoardDropPopover({ params }: { params: URLSearchParams }) {
       if (!alive.current) {
         return;
       }
+      committed.current = true;
       const text = savedDropMessage(result, folderTargetName(boardsRef.current, folderId));
       setPhase("saved");
       setMessage(text);
@@ -137,6 +177,17 @@ export function BoardDropPopover({ params }: { params: URLSearchParams }) {
       void saveBoardDrop(drop, folderId, tabIdRef.current)
         .then((result) => saved(folderId, result))
         .catch(fail);
+    };
+
+    commitRef.current = (chosen: string) => {
+      const drop = pending.current;
+      if (!drop) {
+        committed.current = true;
+        void sendBoardDropSignal("done", { folderId: chosen, hold: holdTicket });
+        void closePopup();
+        return;
+      }
+      finish(chosen, drop);
     };
 
     let idleTimer: number | null = null;
@@ -175,7 +226,7 @@ export function BoardDropPopover({ params }: { params: URLSearchParams }) {
       hold.current = true;
       mark("over");
       setHot(target.elementId);
-      if (target.fresh) {
+      if (target.place || target.fresh) {
         if (isEmptyDrop(drop)) {
           hold.current = false;
           setPhase("error");
@@ -186,6 +237,12 @@ export function BoardDropPopover({ params }: { params: URLSearchParams }) {
         createdId.current = null;
         setName("");
         setMessage("");
+        if (target.place) {
+          placed.current = true;
+          setFolderId("");
+          setPhase("place");
+          return;
+        }
         setPhase("name");
         return;
       }
@@ -262,32 +319,59 @@ export function BoardDropPopover({ params }: { params: URLSearchParams }) {
     })();
   };
 
+  const commitPlace = () => {
+    commitRef.current(resolveFolder(boards, folderId));
+  };
+
   const dismiss = () => {
-    void sendBoardDropSignal("done");
+    committed.current = true;
+    if (askedToPlace) {
+      void sendBoardDropSignal("done", { hold: holdTicket });
+    } else {
+      void sendBoardDropSignal("done");
+    }
     void closePopup();
   };
 
   const subtitle =
-    phase === "name"
-      ? "Name the new folder"
-      : phase === "saving"
-        ? "Saving…"
-        : phase === "saved"
-          ? message
-          : phase === "error"
-            ? "Couldn't save that"
-            : hot === "board-drop-new"
-              ? "Release to add a new folder"
-              : hotRow
-                ? `Release to save to ${hotRow.label}`
-                : "Drop on a folder";
+    phase === "place"
+      ? "Choose a folder or make a new one"
+      : phase === "name"
+        ? "Name the new folder"
+        : phase === "saving"
+          ? "Saving…"
+          : phase === "saved"
+            ? message
+            : phase === "error"
+              ? "Couldn't save that"
+              : hot === "board-drop-choose"
+                ? "Release to choose a folder"
+                : hot === "board-drop-new"
+                  ? "Release to add a new folder"
+                  : hotRow
+                    ? `Release to save to ${hotRow.label}`
+                    : "Drop on a folder";
 
   return (
-    <PopupFrame id="board-drop" width={300} maxHeight={520} ready={loaded}>
+    <PopupFrame id="board-drop" width={phase === "place" ? 340 : 300} maxHeight={640} ready={loaded}>
       <div id="board-drop-surface" className="flex w-full flex-col">
         <PopoverHeader id="board-drop-header" icon={<ImagePlus aria-hidden />} title="Drop to save" subtitle={subtitle} />
         <div id="board-drop-body" className="flex flex-col gap-2 px-3 pb-3">
-          {phase === "name" ? (
+          {phase === "place" ? (
+            <div id="board-drop-place" className="flex flex-col gap-2">
+              <FolderPicker id="board-drop-picker" boards={boards} value={folderId} onChange={setFolderId} startOpen />
+              <div id="board-drop-place-actions" className="flex gap-2">
+                <Button id="board-drop-place-cancel" variant="ghost" className="flex-1" onClick={dismiss}>
+                  Cancel
+                </Button>
+                <Button id="board-drop-place-save" variant="primary" className="min-w-0 flex-1" onClick={commitPlace}>
+                  <span id="board-drop-place-save-label" className="truncate">
+                    Save to {folderTargetName(boards, folderId)}
+                  </span>
+                </Button>
+              </div>
+            </div>
+          ) : phase === "name" ? (
             <form
               id="board-drop-name-form"
               className="flex flex-col gap-2"
@@ -340,7 +424,19 @@ export function BoardDropPopover({ params }: { params: URLSearchParams }) {
               </p>
             </div>
           ) : (
-            <ul id="board-drop-list" className="flex max-h-72 flex-col gap-0.5 overflow-y-auto" aria-label="Folders">
+            <>
+              <div
+                id="board-drop-choose"
+                data-drop-target={CHOOSE_TARGET}
+                className={cn(
+                  "flex min-h-12 items-center justify-center gap-2 rounded-lg border border-dashed px-3 py-2 text-center text-xs",
+                  hot === "board-drop-choose" ? "border-sky-400 bg-sky-500/15 text-sky-100" : "border-zinc-700 text-zinc-400",
+                )}
+              >
+                <FolderPlus id="board-drop-choose-icon" className="size-4 shrink-0" aria-hidden />
+                <span id="board-drop-choose-label">Drop to choose a folder</span>
+              </div>
+              <ul id="board-drop-list" className="flex max-h-72 flex-col gap-0.5 overflow-y-auto" aria-label="Folders">
               {rows.map((row) => {
                 const domId = rowDomId(row.id);
                 const active = hot === domId;
@@ -382,6 +478,7 @@ export function BoardDropPopover({ params }: { params: URLSearchParams }) {
                 </div>
               </li>
             </ul>
+            </>
           )}
           {phase === "error" ? (
             <>

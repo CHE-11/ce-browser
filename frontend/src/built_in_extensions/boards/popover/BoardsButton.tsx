@@ -6,11 +6,13 @@ import { cn } from "@/lib/cn";
 import type { PageToolRequest, Pin, TabInfo } from "@type/browser";
 import { errorText, usePageToolRequests, useToolStatus } from "../../use-page-tool";
 import { tabParams } from "../../shared";
-import { isBoardFileDrag, readBoardDrop, saveBoardDrop, savedDropMessage } from "../drop-save";
+import { isBoardFileDrag, isEmptyDrop, readBoardDrop, saveBoardDrop, savedDropMessage, type BoardDropPayload } from "../drop-save";
 import { folderTargetName } from "../FolderPicker";
 import { UNCATEGORIZED } from "../folder-tree";
 
 type BoardsRequest = Extract<PageToolRequest, { tool: "boards" }>;
+
+type HeldDrop = { ticket: number; drop: BoardDropPayload };
 
 /** How long the drop popover stays open after the pointer leaves, so it can be reached. */
 const DROP_CLOSE_MS = 600;
@@ -29,6 +31,9 @@ export function BoardsButton({ activeTab }: { activeTab: TabInfo | undefined }) 
   tabRef.current = activeTab;
   const scheduleCloseRef = useRef<() => void>(() => undefined);
   const lastOver = useRef(0);
+  const held = useRef(new Map<number, HeldDrop>());
+  const placing = useRef(false);
+  const placeTicket = useRef(0);
 
   const cancelClose = () => {
     if (closeTimer.current !== null) {
@@ -38,6 +43,9 @@ export function BoardsButton({ activeTab }: { activeTab: TabInfo | undefined }) 
   };
 
   const scheduleClose = () => {
+    if (placing.current) {
+      return;
+    }
     cancelClose();
     const ticket = generation.current;
     closeTimer.current = window.setTimeout(() => {
@@ -58,14 +66,37 @@ export function BoardsButton({ activeTab }: { activeTab: TabInfo | undefined }) 
         return;
       }
       if (signal.state === "done") {
-        overPopup.current = false;
-        dropOpen.current = false;
-        if (closeTimer.current !== null) {
-          window.clearTimeout(closeTimer.current);
-          closeTimer.current = null;
+        if (typeof signal.hold === "number") {
+          const pending = held.current.get(signal.hold);
+          held.current.delete(signal.hold);
+          const folderId = signal.folderId;
+          const tab = tabRef.current;
+          if (pending && typeof folderId === "string" && tab) {
+            setStatus("busy");
+            void saveBoardDrop(pending.drop, folderId, tab.id)
+              .then(async (saved) => {
+                const snapshot = await listBoards().catch(() => null);
+                const name = snapshot ? folderTargetName(snapshot, folderId) : "a folder";
+                setStatus("done");
+                await showNotice(savedDropMessage(saved, name)).catch(() => undefined);
+              })
+              .catch((error: unknown) => {
+                setStatus("failed");
+                void showNotice(errorText(error)).catch(() => undefined);
+              });
+          }
         }
-        if (!overButton.current) {
-          setArmed(false);
+        if (held.current.size === 0) {
+          placing.current = false;
+          overPopup.current = false;
+          dropOpen.current = false;
+          if (closeTimer.current !== null) {
+            window.clearTimeout(closeTimer.current);
+            closeTimer.current = null;
+          }
+          if (!overButton.current) {
+            setArmed(false);
+          }
         }
         return;
       }
@@ -165,7 +196,8 @@ export function BoardsButton({ activeTab }: { activeTab: TabInfo | undefined }) 
 
   const dropOnButton = (event: ReactDragEvent<HTMLButtonElement>) => {
     const tab = tabRef.current;
-    if (!tab || !isBoardFileDrag(event.dataTransfer)) {
+    const anchor = buttonRef.current;
+    if (!tab || !anchor || !isBoardFileDrag(event.dataTransfer)) {
       return;
     }
     event.preventDefault();
@@ -173,23 +205,44 @@ export function BoardsButton({ activeTab }: { activeTab: TabInfo | undefined }) 
     ignoreClick.current = true;
     generation.current += 1;
     cancelClose();
-    dropOpen.current = false;
     overButton.current = false;
-    overPopup.current = false;
     setArmed(false);
-    void closePopup();
-    setStatus("busy");
-    void saveBoardDrop(drop, "", tab.id)
-      .then(async (saved) => {
-        const snapshot = await listBoards().catch(() => null);
-        const name = snapshot ? folderTargetName(snapshot, "") : "Uncategorized";
-        setStatus("done");
-        await showNotice(savedDropMessage(saved, name)).catch(() => undefined);
-      })
-      .catch((error: unknown) => {
-        setStatus("failed");
-        void showNotice(errorText(error)).catch(() => undefined);
-      });
+    if (isEmptyDrop(drop)) {
+      placing.current = false;
+      dropOpen.current = false;
+      void closePopup();
+      void showNotice("Drop an image, file, folder or link.").catch(() => undefined);
+      return;
+    }
+    // The file stays in this webview. The popup only picks a folder, then the done signal saves it.
+    const ticket = ++placeTicket.current;
+    held.current.set(ticket, { ticket, drop });
+    placing.current = true;
+    dropOpen.current = true;
+    overPopup.current = true;
+    const params = `${tabParams(tab)}&place=1&hold=${ticket}`;
+    void openPopup("board-drop", anchor, { params, focus: false }).then(
+      (opened) => {
+        if (opened || !held.current.has(ticket)) {
+          return;
+        }
+        held.current.delete(ticket);
+        if (held.current.size === 0) {
+          placing.current = false;
+          dropOpen.current = false;
+          overPopup.current = false;
+        }
+      },
+      () => {
+        held.current.delete(ticket);
+        if (held.current.size === 0) {
+          placing.current = false;
+          dropOpen.current = false;
+          overPopup.current = false;
+        }
+        void showNotice("Couldn't open the folder picker.").catch(() => undefined);
+      },
+    );
   };
 
   const capture = (request: BoardsRequest): Promise<Pin> => {
@@ -237,7 +290,7 @@ export function BoardsButton({ activeTab }: { activeTab: TabInfo | undefined }) 
   usePageToolRequests("boards", (request) => void run(request));
 
   const label = armed
-    ? "Drop to save to a board"
+    ? "Drop to choose a folder"
     : status === "busy"
       ? "Saving to board…"
       : status === "done"
