@@ -39,6 +39,8 @@ function isFolder(node: BookmarkNode) {
   return !node.url && !node.separator;
 }
 
+type FolderSpot = { parentId: string; index: number };
+
 function insertAt(target: BookmarkEditorMenuTarget, tree: BookmarkTree | null) {
   if (target.node && isFolder(target.node)) {
     return { parentId: target.node.id, index: target.node.children?.length ?? 0 };
@@ -51,6 +53,39 @@ function insertAt(target: BookmarkEditorMenuTarget, tree: BookmarkTree | null) {
   }
   const folder = findFolder(tree, target.parentId);
   return { parentId: target.parentId, index: folder?.children?.length ?? 0 };
+}
+
+/** Where a new folder can sit relative to the row under the pointer. */
+function folderPlacements(target: BookmarkEditorMenuTarget, tree: BookmarkTree | null): {
+  inside: FolderSpot | null;
+  above: FolderSpot | null;
+  below: FolderSpot | null;
+} {
+  const node = target.node;
+  let inside: FolderSpot | null = null;
+  if (node && isFolder(node)) {
+    inside = { parentId: node.id, index: node.children?.length ?? 0 };
+  } else if (!node && target.parentId && findFolder(tree, target.parentId)) {
+    const folder = findFolder(tree, target.parentId);
+    inside = { parentId: target.parentId, index: folder?.children?.length ?? 0 };
+  }
+  const parentId = target.parentId;
+  const beside = !!node && !!parentId;
+  return {
+    inside,
+    above: beside && parentId ? { parentId, index: target.index } : null,
+    below: beside && parentId ? { parentId, index: target.index + 1 } : null,
+  };
+}
+
+function besideTitle(target: BookmarkEditorMenuTarget) {
+  if (!target.node) {
+    return "Choose a row to place a folder above or below it.";
+  }
+  if (!target.parentId) {
+    return "The Bookmarks bar and Other bookmarks stay put.";
+  }
+  return undefined;
 }
 
 function deleteLabel(node: BookmarkNode) {
@@ -91,6 +126,7 @@ export function BookmarkEditorContextMenu({
 }: BookmarkEditorContextMenuProps) {
   const node = target.node;
   const spot = insertAt(target, tree);
+  const folders = folderPlacements(target, tree);
   const folder = !!node && isFolder(node);
   const link = node?.url?.trim() ?? "";
   const protectedNode = !!node && PROTECTED_FOLDERS.has(node.id);
@@ -134,6 +170,24 @@ export function BookmarkEditorContextMenu({
           <ContextMenuSeparator id="bookmark-editor-menu-group-separator" />
         </>
       ) : null}
+      {node && !node.separator ? (
+        <>
+          <ContextMenuItem
+            id="bookmark-editor-menu-rename"
+            icon={<PencilLine />}
+            label="Rename"
+            disabled={!canRename}
+            title={protectedNode ? "The Bookmarks bar and Other bookmarks stay." : undefined}
+            onClick={() => {
+              if (!canRename) {
+                return;
+              }
+              run(() => onRename(node));
+            }}
+          />
+          <ContextMenuSeparator id="bookmark-editor-menu-rename-separator" />
+        </>
+      ) : null}
       <ContextMenuItem
         id="bookmark-editor-menu-add"
         icon={<Plus />}
@@ -146,13 +200,42 @@ export function BookmarkEditorContextMenu({
         }}
       />
       <ContextMenuItem
-        id="bookmark-editor-menu-add-folder"
+        id="bookmark-editor-menu-add-folder-inside"
         icon={<FolderPlus />}
-        label={`Add folder ${addLabel}`}
-        disabled={!spot}
+        label="Add folder inside"
+        disabled={!folders.inside}
+        title={folders.inside ? undefined : "Choose a folder to put a new folder inside."}
         onClick={() => {
-          if (spot) {
-            run(() => onAddFolder(spot.parentId, spot.index));
+          const place = folders.inside;
+          if (place) {
+            run(() => onAddFolder(place.parentId, place.index));
+          }
+        }}
+      />
+      <ContextMenuSeparator id="bookmark-editor-menu-add-folder-separator" />
+      <ContextMenuItem
+        id="bookmark-editor-menu-add-folder-above"
+        icon={<FolderPlus />}
+        label="Add folder above"
+        disabled={!folders.above}
+        title={besideTitle(target)}
+        onClick={() => {
+          const place = folders.above;
+          if (place) {
+            run(() => onAddFolder(place.parentId, place.index));
+          }
+        }}
+      />
+      <ContextMenuItem
+        id="bookmark-editor-menu-add-folder-below"
+        icon={<FolderPlus />}
+        label="Add folder below"
+        disabled={!folders.below}
+        title={besideTitle(target)}
+        onClick={() => {
+          const place = folders.below;
+          if (place) {
+            run(() => onAddFolder(place.parentId, place.index));
           }
         }}
       />
@@ -170,14 +253,6 @@ export function BookmarkEditorContextMenu({
       {node ? (
         <>
           <ContextMenuSeparator id="bookmark-editor-menu-edit-separator" />
-          {canRename ? (
-            <ContextMenuItem
-              id="bookmark-editor-menu-rename"
-              icon={<PencilLine />}
-              label={link ? "Edit" : "Rename"}
-              onClick={() => run(() => onRename(node))}
-            />
-          ) : null}
           <ContextMenuItem
             id="bookmark-editor-menu-delete"
             icon={<Trash2 />}
@@ -212,7 +287,7 @@ export function BookmarkEditorComposeDialog({ compose, onClose, onSave }: Bookma
   const [url, setUrl] = useState(renaming?.url ?? "https://");
   const [error, setError] = useState<string | null>(null);
   const valid = name.trim().length > 0 && (!isLink || url.trim().length > 0);
-  const heading = compose.kind === "add-folder" ? "New folder" : compose.kind === "add-link" ? "Add bookmark" : isLink ? "Edit bookmark" : "Rename folder";
+  const heading = compose.kind === "add-folder" ? "New folder" : compose.kind === "add-link" ? "Add bookmark" : isLink ? "Rename bookmark" : "Rename folder";
 
   const save = async () => {
     if (!valid) {

@@ -463,6 +463,7 @@ fn build_window(
 fn create_app_window(app: &AppHandle, window: &str, label: &str) -> Result<(), String> {
     let popup = build_window(app, window, label, PARK_WIDTH, PARK_HEIGHT)?;
     let url = paths::internal_url(app, "popup/host");
+    let home = url.to_string();
     let surface = tabs::popup_surface_color(app);
     let open_app = app.clone();
     let open_window = window.to_string();
@@ -483,6 +484,7 @@ fn create_app_window(app: &AppHandle, window: &str, label: &str) -> Result<(), S
     let webview = popup
         .add_child(builder, PhysicalPosition::new(0, 0), size)
         .map_err(|error| error.to_string())?;
+    webview2::hold_app_page(&webview, &home);
     webview2::attach_popup_hooks(app, &webview, label);
     webview2::attach_popup_blur(app, &webview, label);
     Ok(())

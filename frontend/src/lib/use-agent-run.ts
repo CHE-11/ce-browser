@@ -1,6 +1,17 @@
 import { useEffect, useRef, useState } from "react";
-import type { AgentAccess, AgentAttachment, AgentAutonomy, AgentPlanItem, AgentRun } from "@type/browser";
+import type {
+  AgentAccess,
+  AgentAttachment,
+  AgentAutonomy,
+  AgentPickedTarget,
+  AgentPlanItem,
+  AgentRun,
+  AssertionResult,
+  AssertionSpec,
+  ForkOptions,
+} from "@type/browser";
 import { DEFAULT_ACCESS, withDefaults } from "./agent-access";
+import { applyProfile, detectProfile, profileById } from "./agent-profiles";
 import {
   agentAllowRisk,
   agentAnswer,
@@ -10,12 +21,17 @@ import {
   agentContinue,
   agentDeleteRun,
   agentEditMessage,
+  agentForkRun,
+  agentRateStep,
   agentReply,
   agentResume,
   agentRun,
+  agentRunAssertions,
   agentSaveFlow,
   agentSetAccess,
+  agentSetAssertions,
   agentSetAutonomy,
+  agentSetRunGold,
   agentShowTab,
   agentStart,
   agentStop,
@@ -35,6 +51,11 @@ export type AgentDraftOptions = {
   /** Model override for the next task. Empty means use Settings. */
   model: string;
   access: AgentAccess;
+  profileId?: string;
+  maxSteps?: number;
+  budget?: number;
+  maxCostUsd?: number;
+  hardStop?: boolean;
 };
 
 export type AgentStartRequest = {
@@ -49,8 +70,15 @@ export type AgentStartRequest = {
   autonomy?: AgentAutonomy;
   /** Guidance for the model that isn't shown as part of the goal. */
   instructions?: string;
+  /** Optional access override for this task. */
+  access?: AgentAccess;
   /** Images and text files sent with the opening message. */
   attachments?: AgentAttachment[];
+  /** DOM elements or lists pinned from the composer. */
+  pinnedTargets?: AgentPickedTarget[];
+  /** Post-run verification assertions. */
+  assertions?: AssertionSpec[];
+  maxVerifyRetries?: number;
 };
 
 /** Pages the agent can click and type on. */
@@ -88,13 +116,34 @@ function windowLabel() {
 function loadOptions(): Partial<AgentDraftOptions> {
   try {
     const saved = JSON.parse(localStorage.getItem(OPTIONS_KEY) ?? "{}") as Partial<AgentDraftOptions>;
+    const positiveInt = (value: unknown) =>
+      typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.round(value) : undefined;
+    const nonNegativeNum = (value: unknown) =>
+      typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
     return {
       autonomy: saved.autonomy === "ask" || saved.autonomy === "auto" || saved.autonomy === "full" ? saved.autonomy : undefined,
       model: typeof saved.model === "string" ? saved.model : undefined,
       access: saved.access && typeof saved.access === "object" ? withDefaults({ ...saved.access, site: "" }) : undefined,
+      profileId: typeof saved.profileId === "string" ? saved.profileId : undefined,
+      maxSteps: positiveInt(saved.maxSteps),
+      budget: positiveInt(saved.budget),
+      maxCostUsd: nonNegativeNum(saved.maxCostUsd),
+      hardStop: typeof saved.hardStop === "boolean" ? saved.hardStop : undefined,
     };
   } catch {
     return {};
+  }
+}
+
+function siteHostOf(url: string | undefined) {
+  if (!url) {
+    return "";
+  }
+  try {
+    const parsed = new URL(url);
+    return /^https?:$/.test(parsed.protocol) ? parsed.hostname.replace(/^www\./, "").toLowerCase() : "";
+  } catch {
+    return "";
   }
 }
 
@@ -171,7 +220,46 @@ export function useAgentRun() {
     autonomy: options.autonomy ?? settings?.automation.defaultAutonomy ?? "ask",
     model: options.model ?? "",
     access: options.access ?? DEFAULT_ACCESS,
+    profileId: options.profileId ?? "",
+    maxSteps: options.maxSteps ?? settings?.automation.maxSteps,
+    budget: options.budget ?? 0,
+    maxCostUsd: options.maxCostUsd ?? 0,
+    hardStop: options.hardStop ?? false,
   };
+
+  const activeHost = siteHostOf(activeTab?.url);
+  const domainProfiles = settings?.automation.domainProfiles;
+  const domainProfileId = activeHost ? domainProfiles?.[activeHost] : undefined;
+  const lastTabProfile = useRef<string>("");
+  const listedActive = isActiveRun(listed);
+  useEffect(() => {
+    if (activeTabId == null || !activeHost) {
+      return;
+    }
+    const key = `${activeTabId}:${activeHost}:${domainProfileId ?? ""}`;
+    if (lastTabProfile.current === key) {
+      return;
+    }
+    lastTabProfile.current = key;
+    if (listedActive || !domainProfileId) {
+      return;
+    }
+    const profile = profileById(domainProfileId);
+    if (!profile) {
+      return;
+    }
+    const applied = applyProfile(profile);
+    setOptions((previous) => {
+      const next = {
+        ...previous,
+        autonomy: applied.autonomy,
+        access: applied.access,
+        profileId: profile.id,
+      };
+      localStorage.setItem(OPTIONS_KEY, JSON.stringify(next));
+      return next;
+    });
+  }, [activeTabId, activeHost, domainProfileId, listedActive]);
 
   const bindTab = (tabId: number | null | undefined, value: number | "new") => {
     if (tabId == null) {
@@ -240,7 +328,11 @@ export function useAgentRun() {
     tabId: preferredTab,
     autonomy,
     instructions,
+    access: accessOverride,
     attachments,
+    pinnedTargets,
+    assertions,
+    maxVerifyRetries,
   }: AgentStartRequest) => {
     setError(null);
     try {
@@ -267,14 +359,25 @@ export function useAgentRun() {
         setError("Open a tab for the agent to work in.");
         return;
       }
+      const resolvedAccess = { ...(accessOverride ?? draft.access), site: "" };
+      const resolvedAutonomy = autonomy ?? draft.autonomy;
+      const detectedProfile = detectProfile(resolvedAccess, resolvedAutonomy);
       const id = await agentStart(tabId, goal, {
-        autonomy: autonomy ?? draft.autonomy,
+        autonomy: resolvedAutonomy,
         model: draft.model,
         background: workInBackground,
         contextTabs: contextTabs.filter((id) => id !== tabId),
         instructions,
-        access: { ...draft.access, site: "" },
+        access: resolvedAccess,
         attachments,
+        maxSteps: draft.maxSteps && draft.maxSteps > 0 ? draft.maxSteps : undefined,
+        budget: draft.budget && draft.budget > 0 ? draft.budget : undefined,
+        maxCostUsd: draft.maxCostUsd && draft.maxCostUsd > 0 ? draft.maxCostUsd : undefined,
+        hardStop: draft.hardStop || undefined,
+        profileId: detectedProfile?.id ?? (draft.profileId || undefined),
+        pinnedTargets: pinnedTargets?.length ? pinnedTargets : undefined,
+        assertions: assertions?.length ? assertions : undefined,
+        maxVerifyRetries,
       });
       // Keep the chat on the tab the user is viewing (e.g. ce://agent), even when work happens elsewhere.
       bindTab(activeTabId ?? tabId, id);
@@ -323,6 +426,57 @@ export function useAgentRun() {
     resume: (id: number) => guard(agentResume(id)),
     showTab: (tabId: number) => guard(agentShowTab(tabId)),
     saveFlow: (id: number) => guard(agentSaveFlow(id)),
+    rateStep: (id: number, stepIndex: number, rating: number, note = "", saveCorrection = false) =>
+      guard(
+        agentRateStep(id, stepIndex, rating, note, saveCorrection).then((updated) => {
+          if (updated) {
+            setDetails((previous) => (previous[id] ? { ...previous, [id]: updated } : previous));
+          }
+        }),
+      ),
+    setRunGold: (id: number, gold: boolean) =>
+      guard(
+        agentSetRunGold(id, gold).then((updated) => {
+          if (updated) {
+            setDetails((previous) => (previous[id] ? { ...previous, [id]: updated } : previous));
+          }
+        }),
+      ),
+    setAssertions: (id: number, assertions: AssertionSpec[]) =>
+      guard(
+        agentSetAssertions(id, assertions).then((updated) => {
+          if (updated) {
+            setDetails((previous) => (previous[id] ? { ...previous, [id]: updated } : previous));
+          }
+        }),
+      ),
+    runAssertions: async (id: number, one?: AssertionSpec): Promise<AssertionResult[]> => {
+      setError(null);
+      try {
+        const results = await agentRunAssertions(id, one);
+        if (!one) {
+          const detail = await agentRun(id);
+          if (detail) {
+            setDetails((previous) => ({ ...previous, [id]: detail }));
+          }
+        }
+        return results;
+      } catch (reason: unknown) {
+        setError(errorOf(reason));
+        return [];
+      }
+    },
+    forkRun: async (id: number, stepIndex: number, options: ForkOptions = {}): Promise<number | null> => {
+      setError(null);
+      try {
+        const nextId = await agentForkRun(id, stepIndex, options);
+        bindTab(activeTabId, nextId);
+        return nextId;
+      } catch (reason: unknown) {
+        setError(errorOf(reason));
+        return null;
+      }
+    },
     deleteRun: (id: number) => {
       setTabRuns((previous) => {
         let changed = false;

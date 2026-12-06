@@ -229,6 +229,9 @@ pub fn context_tabs(app: &AppHandle, ids: &[u32]) -> String {
         let Some(info) = tabs::tab_info(app, *id) else {
             continue;
         };
+        if info.url.starts_with("chrome-extension:") {
+            continue;
+        }
         if crate::settings::get(app).ai_blocked(&info.url) {
             out.push_str(&format!(
                 "\n\nCONTEXT TAB {id}: {}\n",

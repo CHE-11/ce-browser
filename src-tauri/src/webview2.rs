@@ -16,7 +16,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::Com::IStream;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT,
+    GetAsyncKeyState, GetKeyState, SetFocus, VK_CONTROL, VK_MENU, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -1810,6 +1810,20 @@ pub fn repaint_child(webview: &Webview) {
         let controller = platform.controller();
         let _ = controller.SetIsVisible(true);
         let _ = controller.NotifyParentWindowPositionChanged();
+    });
+}
+
+/// Gives a child webview the keyboard. `Webview::set_focus` only calls `MoveFocus`, which
+/// leaves a sibling (the toolbar) holding the keystrokes. The popup window is activated
+/// first; a panel has to focus its own child window, then move focus into the document.
+pub fn focus_child(webview: &Webview) {
+    let _ = webview.with_webview(|platform| unsafe {
+        let controller = platform.controller();
+        let mut hwnd = HWND::default();
+        if controller.ParentWindow(&mut hwnd).is_ok() && !hwnd.0.is_null() {
+            let _ = SetFocus(Some(hwnd));
+        }
+        let _ = controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
     });
 }
 
@@ -5625,6 +5639,124 @@ pub fn js_heap_used(webview: &Webview) -> Option<u64> {
     None
 }
 
+/// Keeps a browser-chrome webview on the document it was given.
+///
+/// WebView2 can commit another webview's failed load into this one. An extension that
+/// cannot be reached then shows "Hmmm… can't reach this page" inside the toast. Navigations
+/// that are not this app are cancelled, and a document that is already the error page is
+/// sent back to `home`.
+pub fn hold_app_page(webview: &Webview, home: &str) {
+    let home = home.to_string();
+    let label = webview.label().to_string();
+    let _ = webview.with_webview(move |platform| unsafe {
+        let Ok(core) = core(&platform) else {
+            return;
+        };
+        if let Ok(settings) = core.Settings() {
+            let _ = settings.SetIsBuiltInErrorPageEnabled(false);
+        }
+        let source = read_pwstr(|value| core.Source(value));
+        reclaim(&core, &label, &home, &source);
+
+        let mut token = 0i64;
+        let start_home = home.clone();
+        let _ = core.add_NavigationStarting(
+            &NavigationStartingEventHandler::create(Box::new(move |_sender, args| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let uri = read_pwstr(|value| args.Uri(value));
+                if !uri_belongs(&uri, &start_home) {
+                    let _ = args.SetCancel(true);
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+        let done_home = home;
+        let done_label = label;
+        let _ = core.add_NavigationCompleted(
+            &NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
+                let Some(core) = sender else {
+                    return Ok(());
+                };
+                let source = read_pwstr(|value| core.Source(value));
+                let success = args
+                    .as_ref()
+                    .is_some_and(|args| read_bool(|value| args.IsSuccess(value)));
+                if success && !foreign_document(&source, &done_home) {
+                    clear_restore(&done_label);
+                    return Ok(());
+                }
+                reclaim(&core, &done_label, &done_home, &source);
+                Ok(())
+            })),
+            &mut token,
+        );
+    });
+}
+
+fn uri_belongs(uri: &str, home: &str) -> bool {
+    let uri = uri.trim();
+    uri.is_empty() || uri.to_ascii_lowercase().starts_with("about:") || !foreign_document(uri, home)
+}
+
+/// True when `source` is another page's document: the network error page, or a different origin.
+pub(crate) fn foreign_document(source: &str, home: &str) -> bool {
+    let source = source.trim();
+    if source.is_empty() || source.to_ascii_lowercase().starts_with("about:") {
+        return false;
+    }
+    error_page_url(source) || !same_app_document(source, home)
+}
+
+fn error_page_url(uri: &str) -> bool {
+    let uri = uri.trim().to_ascii_lowercase();
+    uri.starts_with("chrome-error:")
+        || uri.starts_with("edge-error:")
+        || uri.starts_with("edge://")
+        || uri.contains("chromewebdata")
+}
+
+fn same_app_document(uri: &str, home: &str) -> bool {
+    let Ok(uri) = url::Url::parse(uri) else {
+        return false;
+    };
+    let Ok(home) = url::Url::parse(home) else {
+        return false;
+    };
+    uri.scheme() == home.scheme() && uri.host_str() == home.host_str() && uri.port() == home.port()
+}
+
+fn restores() -> &'static Mutex<HashMap<String, u8>> {
+    static RESTORES: std::sync::OnceLock<Mutex<HashMap<String, u8>>> = std::sync::OnceLock::new();
+    RESTORES.get_or_init(Default::default)
+}
+
+fn note_restore(label: &str) -> bool {
+    let mut map = restores().lock().expect("chrome page restores");
+    let count = map.entry(label.to_string()).or_insert(0);
+    if *count >= 2 {
+        return false;
+    }
+    *count += 1;
+    true
+}
+
+fn clear_restore(label: &str) {
+    restores()
+        .lock()
+        .expect("chrome page restores")
+        .remove(label);
+}
+
+fn reclaim(core: &ICoreWebView2, label: &str, home: &str, source: &str) {
+    if !foreign_document(source, home) || !note_restore(label) {
+        return;
+    }
+    let _ = unsafe { core.Navigate(&HSTRING::from(home)) };
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -5871,5 +6003,24 @@ mod tests {
             wheel_band(10.0, 10.0, 800.0, 600.0, 0.0, 0.0, 0.0, 0.0),
             WheelBand::Page
         );
+    }
+
+    #[test]
+    fn an_extension_error_page_is_not_the_toast_document() {
+        let home = "http://localhost:1420/#/popup/toast?id=1&message=Saved";
+        assert!(super::foreign_document(
+            "chrome-error://chromewebdata/",
+            home
+        ));
+        assert!(super::foreign_document(
+            "https://notes.ce-ext.localhost/panel.html",
+            home
+        ));
+        assert!(!super::foreign_document(home, home));
+        assert!(!super::foreign_document("about:blank", home));
+        assert!(!super::foreign_document(
+            "http://localhost:1420/#/bookmarks",
+            home
+        ));
     }
 }

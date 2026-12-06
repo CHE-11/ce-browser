@@ -46,6 +46,7 @@ fn access_text(auto: &AutomationSettings, access: &AgentAccess, nav_domain: &str
             auto.desktop_control && !access.desktop,
             "the Windows desktop",
         ),
+        (!access.password_autofill, "password manager autofill"),
     ]
     .into_iter()
     .filter_map(|(blocked, name)| blocked.then_some(name))
@@ -66,6 +67,18 @@ fn access_text(auto: &AutomationSettings, access: &AgentAccess, nav_domain: &str
             " Page navigation is off. Stay on {place} in this tab. Click links to move between its pages. Do not search or load a different website here; that is refused. If the tab leaves the site, call back."
         ));
     }
+    if access.tabs && !access.allowed_tabs.is_empty() {
+        let ids: Vec<String> = access.allowed_tabs.iter().map(u32::to_string).collect();
+        out.push_str(&format!(
+            " Tabs are limited: besides your own tab and tabs you open, you may only use tabs {}. Other tabs are refused.",
+            ids.join(", ")
+        ));
+    }
+    if access.read_only {
+        out.push_str(
+            " Read-only mode is on: you may read pages, scroll, navigate, and extract data, but clicking, typing, submitting forms, running scripts/flows, saving files, and changing browser data are disabled.",
+        );
+    }
     out
 }
 
@@ -78,6 +91,20 @@ pub fn system_prompt(
     nav_domain: &str,
     helper: bool,
 ) -> String {
+    system_prompt_with_selection(app, auto, autonomy, access, url, nav_domain, "", helper).0
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn system_prompt_with_selection(
+    app: &AppHandle,
+    auto: &AutomationSettings,
+    autonomy: &str,
+    access: &AgentAccess,
+    url: &str,
+    nav_domain: &str,
+    goal: &str,
+    helper: bool,
+) -> (String, memory::PromptMemorySelection) {
     let names = secrets::vault_names(app);
     let secrets = if names.is_empty() {
         "none".to_string()
@@ -123,15 +150,27 @@ Autonomy for this run: {level}",
     if auto.desktop_control && access.desktop {
         out.push_str("\n\nDesktop: look_screen, click_screen, drag_screen, type_screen and list_windows control the Windows screen outside the page. The first one waits for the user. Coordinates are pixels of the latest look_screen image.");
     }
+    if access.password_autofill {
+        out.push_str("\n\nPassword autofill: call autofill_password on a login field (or click a password manager's inline autofill menu) to let Bitwarden or another password manager fill credentials. Passwords stay hidden and are never readable.");
+    }
+    let mut selection = memory::PromptMemorySelection::default();
     if auto.agent_memory && access.memory {
         out.push_str("\n\nMemory: call remember to keep a lasting fact about the user or a site, such as a preference, an account name or how a site works. Call recall to look notes up. Don't store secrets.");
-        let notes = memory::for_prompt(app, url);
-        if !notes.is_empty() {
+        selection = memory::retrieve_for_prompt(app, url, goal);
+        if !selection.formatted.is_empty() {
             out.push_str("\nNotes you kept earlier:\n");
-            out.push_str(&notes);
+            out.push_str(&selection.formatted);
         }
     }
-    out
+    (out, selection)
+}
+
+pub fn preview_prompt_context(
+    app: &AppHandle,
+    url: &str,
+    goal: &str,
+) -> memory::PromptMemorySelection {
+    memory::retrieve_for_prompt(app, url, goal)
 }
 
 pub const SUMMARY_SYSTEM: &str = "You condense the history of a browser agent's work so it can continue. Write at most 1500 characters as short bullet points: what was done, what was found (keep exact facts, numbers, names and addresses), which pages matter, and what is left. No preamble.";

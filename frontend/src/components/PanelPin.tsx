@@ -19,7 +19,7 @@ export function PanelPin({ id, pinned, onChange }: PanelPinProps) {
       aria-label={label}
       title={label}
       className={cn(
-        "flex size-6 shrink-0 items-center justify-center rounded text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100",
+        "flex size-6 shrink-0 items-center justify-center rounded text-zinc-400 transition-colors duration-150 hover:bg-zinc-800 hover:text-zinc-100",
         focusRing,
         pinned && "bg-zinc-700 text-zinc-100 hover:bg-zinc-600",
       )}

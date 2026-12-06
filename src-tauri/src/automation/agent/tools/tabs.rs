@@ -66,6 +66,8 @@ pub fn tools() -> Vec<Tool> {
     ]
 }
 
+const TAB_NOT_ALLOWED: &str = "The user hasn't given you access to that tab. Use list_tabs to see the tabs you may use, or ask the user to add it from the permissions menu.";
+
 fn same_window(ctx: &Ctx, tab: u32) -> Result<tabs::TabInfo, String> {
     let info = tabs::tab_info(ctx.app, tab).ok_or("There is no tab with that id.")?;
     if info.window != ctx.window {
@@ -116,6 +118,9 @@ fn open_tab(ctx: &mut Ctx, args: &Value) -> Result<Done, String> {
 fn switch_tab(ctx: &mut Ctx, args: &Value) -> Result<Done, String> {
     let target = arg_u32(args, "tabId")?;
     let info = same_window(ctx, target)?;
+    if !runs::tab_allowed(ctx.id, target) {
+        return Err(TAB_NOT_ALLOWED.into());
+    }
     if let Some(other) = runs::run_for_tab(target)
         && other != ctx.id
     {
@@ -130,6 +135,7 @@ fn switch_tab(ctx: &mut Ctx, args: &Value) -> Result<Done, String> {
     page_gate(ctx, &info.url)?;
     halt(ctx)?;
     tabs::activate(ctx.app, target)?;
+    runs::keep_tab_allowed(ctx.id, ctx.tab);
     runs::switch_to(ctx.app, ctx.id, ctx.tab, target);
     step(
         format!("Switch to \"{}\"", clip(&info.title, 60)),
@@ -142,6 +148,7 @@ fn list_tabs(ctx: &mut Ctx, _args: &Value) -> Result<Done, String> {
         .tabs
         .into_iter()
         .filter(|info| info.window == ctx.window)
+        .filter(|info| runs::tab_allowed(ctx.id, info.id))
         .map(|info| {
             format!(
                 "- {}: {} <{}>{}{}",
@@ -163,6 +170,9 @@ fn list_tabs(ctx: &mut Ctx, _args: &Value) -> Result<Done, String> {
 fn read_tab(ctx: &mut Ctx, args: &Value) -> Result<Done, String> {
     let target = arg_u32(args, "tabId")?;
     let info = same_window(ctx, target)?;
+    if !runs::tab_allowed(ctx.id, target) {
+        return Err(TAB_NOT_ALLOWED.into());
+    }
     if crate::settings::get(ctx.app).ai_blocked(&info.url) {
         return Err(crate::settings::AI_SITE_BLOCKED.into());
     }

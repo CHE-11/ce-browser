@@ -100,6 +100,20 @@ pub struct FlowStep {
     pub to_y: Option<f64>,
     /// After this click, continue the flow in the tab it opened.
     pub follow: bool,
+    /// `"" | "auto" | "strict" | "ask"`. `"strict"` disables AI healing.
+    #[serde(default)]
+    pub heal_mode: String,
+    #[serde(default)]
+    pub assertion: Option<crate::automation::assert::AssertionSpec>,
+    /// Model an `ai` step's agent uses. Blank uses the default from Settings.
+    #[serde(default)]
+    pub model: String,
+    /// Token budget for an `ai` step's agent. 0 uses the default.
+    #[serde(default)]
+    pub budget: u64,
+    /// What an `ai` step's agent may reach. `None` uses the default access.
+    #[serde(default)]
+    pub access: Option<crate::automation::agent::AgentAccess>,
     /// Fields from newer builds, written back unchanged.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -115,6 +129,9 @@ pub struct FlowTrigger {
     pub days: Vec<u8>,
     pub pattern: String,
     pub slot: u8,
+    /// Five-field cron expression for `cron` triggers: `minute hour day-of-month month day-of-week`.
+    #[serde(default)]
+    pub cron: String,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -129,6 +146,7 @@ impl Default for FlowTrigger {
             days: Vec::new(),
             pattern: String::new(),
             slot: 1,
+            cron: String::new(),
             extra: Map::new(),
         }
     }
@@ -146,6 +164,15 @@ pub struct Flow {
     pub variables: BTreeMap<String, String>,
     pub background: bool,
     pub notify: bool,
+    /// When a finished run notifies: `""`/`"always"`, `"onChange"` or `"onFail"`.
+    #[serde(default)]
+    pub notify_mode: String,
+    #[serde(default)]
+    pub allow_password_autofill: bool,
+    #[serde(default)]
+    pub variable_specs: Vec<crate::automation::playbook::VariableSpec>,
+    #[serde(default)]
+    pub assertions: Vec<crate::automation::assert::AssertionSpec>,
     pub monitor_prompt: String,
     /// Triggers don't fire while paused. Starting it by hand still works.
     pub paused: bool,
@@ -172,12 +199,24 @@ pub struct FlowRunStep {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
+pub struct FlowBreakpoint {
+    pub index: usize,
+    pub kind: String,
+    pub label: String,
+    pub reason: String,
+    pub risk: String,
+    pub locator_by: String,
+    pub dry_ok: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
 pub struct FlowRun {
     pub id: u32,
     pub flow_id: String,
     pub flow_name: String,
     pub trigger: String,
-    /// `running`, `done`, `failed` or `stopped`.
+    /// `running`, `paused`, `done`, `failed` or `stopped`.
     pub status: String,
     pub started: u64,
     pub finished: u64,
@@ -191,6 +230,18 @@ pub struct FlowRun {
     pub from_step: usize,
     /// Last step the run stops after. `None` runs to the end.
     pub to_step: Option<usize>,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub pending_breakpoint: Option<FlowBreakpoint>,
+    #[serde(default)]
+    pub verifications: Vec<crate::automation::assert::AssertionResult>,
+    /// The output or extracted rows differ from this flow's previous run.
+    #[serde(default)]
+    pub changed: bool,
+    /// A short description of what changed since the previous run.
+    #[serde(default)]
+    pub diff_summary: String,
 }
 
 /// Which part of a flow a run covers, and where.
@@ -201,6 +252,14 @@ pub struct RunOptions {
     pub to_step: Option<usize>,
     /// Stay on the page already open in the run's tab instead of loading the start address.
     pub here: bool,
+    #[serde(default)]
+    pub vars: BTreeMap<String, String>,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub breakpoints: Vec<usize>,
+    #[serde(default)]
+    pub break_on_risk: bool,
 }
 
 /// Trigger bookkeeping per flow, so restarts neither repeat nor miss runs.
@@ -212,6 +271,16 @@ pub struct ScheduleState {
     /// Hash of the watched page's text for `pageChange`.
     pub page_hash: String,
     pub page_text: String,
+    /// Hash of the last run's normalized output, to tell whether the next run changed.
+    #[serde(default)]
+    pub last_output_hash: String,
+    #[serde(default)]
+    pub last_output: String,
+    /// Hash of the last run's extracted rows.
+    #[serde(default)]
+    pub last_dataset_hash: String,
+    #[serde(default)]
+    pub last_dataset_preview: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -252,11 +321,12 @@ fn load(app: &AppHandle) -> MutexGuard<'static, Option<Loaded>> {
     if guard.as_ref().is_none_or(|loaded| loaded.path != path) {
         let mut store: Store = files::read_json(&path);
         for run in &mut store.runs {
-            if run.status == "running" {
+            if run.status == "running" || run.status == "paused" {
                 run.status = "stopped".into();
             }
             run.current = None;
             run.current_label.clear();
+            run.pending_breakpoint = None;
         }
         *guard = Some(Loaded { path, store });
     }
@@ -362,6 +432,7 @@ fn normalize(mut flow: Flow) -> Flow {
             step.seconds = 0.0;
         }
         step.pages = step.pages.min(100);
+        step.model = clip(step.model.trim(), 120);
     }
     for trigger in &mut flow.triggers {
         trigger.minutes = trigger.minutes.clamp(1, 10_080);
@@ -371,12 +442,20 @@ fn normalize(mut flow: Flow) -> Flow {
         trigger.days.dedup();
         trigger.slot = trigger.slot.clamp(1, 9);
         trigger.pattern = trigger.pattern.trim().to_string();
+        trigger.cron = trigger.cron.split_whitespace().collect::<Vec<_>>().join(" ");
     }
     flow
 }
 
 pub fn save(app: &AppHandle, flow: Flow) -> Result<Flow, String> {
     let flow = normalize(flow);
+    for trigger in flow
+        .triggers
+        .iter()
+        .filter(|trigger| trigger.enabled && trigger.kind == "cron")
+    {
+        scheduler::CronSchedule::parse(&trigger.cron)?;
+    }
     let saved = with_store(app, |store| {
         if let Some(existing) = store.flows.iter_mut().find(|item| item.id == flow.id) {
             let mut next = flow.clone();
@@ -575,11 +654,21 @@ pub fn open_page(app: &AppHandle, window: &str, section: Option<&str>) -> Result
 
 // Runs.
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlowStepCommand {
+    Next,
+    Continue,
+    Skip,
+    Abort,
+}
+
 #[derive(Default)]
 struct Runtime {
     stops: HashSet<u32>,
     /// Tab each running flow drives.
     tabs: BTreeMap<u32, u32>,
+    controls: BTreeMap<u32, FlowStepCommand>,
+    breakpoints: BTreeMap<u32, HashSet<usize>>,
     next: u32,
 }
 
@@ -596,12 +685,55 @@ fn stopped(run: u32) -> bool {
     runtime_lock().stops.contains(&run)
 }
 
+pub fn parse_step_command(action: &str) -> Result<FlowStepCommand, String> {
+    match action.trim() {
+        "next" => Ok(FlowStepCommand::Next),
+        "continue" => Ok(FlowStepCommand::Continue),
+        "skip" => Ok(FlowStepCommand::Skip),
+        "abort" => Ok(FlowStepCommand::Abort),
+        other => Err(format!("Unknown step control action \"{other}\".")),
+    }
+}
+
+pub fn set_breakpoints(run_id: u32, indices: Vec<usize>) {
+    runtime_lock()
+        .breakpoints
+        .insert(run_id, indices.into_iter().collect());
+}
+
+pub fn step_control(app: &AppHandle, run_id: u32, action: &str) -> Result<(), String> {
+    let cmd = parse_step_command(action)?;
+    let status = with_store(app, |store| {
+        store
+            .runs
+            .iter()
+            .find(|run| run.id == run_id)
+            .map(|run| run.status.clone())
+    });
+    match status.as_deref() {
+        None => return Err("That flow run no longer exists.".into()),
+        Some(s) if s != "running" && s != "paused" => {
+            return Err("That flow run has already finished.".into())
+        }
+        _ => {}
+    }
+    {
+        let mut runtime = runtime_lock();
+        if cmd == FlowStepCommand::Abort {
+            runtime.stops.insert(run_id);
+        }
+        runtime.controls.insert(run_id, cmd);
+    }
+    runtime().1.notify_all();
+    Ok(())
+}
+
 pub fn running_flow(app: &AppHandle, flow_id: &str) -> bool {
     with_store(app, |store| {
         store
             .runs
             .iter()
-            .any(|run| run.flow_id == flow_id && run.status == "running")
+            .any(|run| run.flow_id == flow_id && (run.status == "running" || run.status == "paused"))
     })
 }
 
@@ -676,6 +808,7 @@ fn launch(
         options.here = false;
     }
     let id = push_run(app, &flow, trigger, "running", "", &options);
+    set_breakpoints(id, options.breakpoints.clone());
     let handle = app.clone();
     let trigger = trigger.to_string();
     thread::spawn(move || execute(&handle, id, flow, tab, options, &trigger, vars));
@@ -715,6 +848,11 @@ fn push_run(
             output: clip(output, 8000),
             from_step: options.from_step,
             to_step: options.to_step,
+            mode: if options.mode.is_empty() {
+                "run".into()
+            } else {
+                options.mode.clone()
+            },
             ..FlowRun::default()
         });
         let removed = trim_runs(&mut store.runs);
@@ -740,7 +878,7 @@ fn trim_runs(runs: &mut Vec<FlowRun>) -> Vec<FlowRun> {
     let mut kept: BTreeMap<String, usize> = BTreeMap::new();
     let mut keep = vec![true; runs.len()];
     for (index, run) in runs.iter().enumerate().rev() {
-        if run.status == "running" {
+        if run.status == "running" || run.status == "paused" {
             continue;
         }
         let count = kept.entry(run.flow_id.clone()).or_default();
@@ -759,7 +897,10 @@ fn trim_runs(runs: &mut Vec<FlowRun>) -> Vec<FlowRun> {
         stay
     });
     while runs.len() > MAX_RUNS {
-        match runs.iter().position(|run| run.status != "running") {
+        match runs
+            .iter()
+            .position(|run| run.status != "running" && run.status != "paused")
+        {
             Some(index) => removed.push(runs.remove(index)),
             None => break,
         }
@@ -828,7 +969,7 @@ pub fn clear_runs(app: &AppHandle) {
     let removed = with_store(app, |store| {
         let (running, finished) = std::mem::take(&mut store.runs)
             .into_iter()
-            .partition(|run| run.status == "running");
+            .partition(|run| run.status == "running" || run.status == "paused");
         store.runs = running;
         finished
     });
@@ -868,7 +1009,7 @@ pub fn wait_run(run: u32, limit: Duration) -> Option<FlowRun> {
                     .find(|item| item.id == run)
                     .cloned()
             })
-            .filter(|item| item.status != "running");
+            .filter(|item| item.status != "running" && item.status != "paused");
         if finished.is_some() {
             return finished;
         }
@@ -930,6 +1071,8 @@ struct Context<'a> {
     tab: u32,
     from: usize,
     to: Option<usize>,
+    mode: String,
+    break_on_risk: bool,
     auto: AutomationSettings,
     vars: BTreeMap<String, String>,
     rows: Vec<Map<String, Value>>,
@@ -1028,6 +1171,140 @@ fn run_tab(
     Ok((opened, false))
 }
 
+fn fill_assertion_vars(
+    spec: &crate::automation::assert::AssertionSpec,
+    vars: &BTreeMap<String, String>,
+) -> crate::automation::assert::AssertionSpec {
+    let mut out = spec.clone();
+    out.pattern = fill_vars(&out.pattern, vars);
+    out.text = fill_vars(&out.text, vars);
+    out.expected = fill_vars(&out.expected, vars);
+    out.selector = fill_vars(&out.selector, vars);
+    out.condition = fill_vars(&out.condition, vars);
+    out
+}
+
+/// Replays `steps` sequentially on `tab` without creating a saved flow or run history entry.
+/// Returns the number of executed (non-disabled) steps.
+pub fn run_ephemeral_steps(
+    app: &AppHandle,
+    tab: u32,
+    start_url: &str,
+    steps: &[FlowStep],
+    allow_password_autofill: bool,
+) -> Result<usize, String> {
+    if !settings::get(app).automation.enabled {
+        return Err("Automation is turned off in Settings.".into());
+    }
+    if tabs::tab_info(app, tab).is_none() {
+        return Err("That tab is closed.".into());
+    }
+    let auto = settings::get(app).automation_with_blocks();
+    let first_is_navigate = steps
+        .iter()
+        .find(|step| !step.disabled)
+        .is_some_and(|step| step.kind == "navigate");
+    if !start_url.trim().is_empty() && !first_is_navigate {
+        let resolved = tabs::resolve(app, start_url.trim());
+        if let Verdict::Block(reason) = policy::open(&auto, resolved.as_str()) {
+            return Err(reason);
+        }
+        let current = tabs::tab_info(app, tab)
+            .map(|info| info.url)
+            .unwrap_or_default();
+        if current != resolved.as_str() {
+            driver::navigate(app, tab, resolved.as_str())?;
+            driver::wait_load(app, tab, Duration::from_secs(10));
+        }
+    }
+
+    let current_url = tabs::tab_info(app, tab)
+        .map(|info| info.url)
+        .unwrap_or_default();
+    if !first_is_navigate && let Verdict::Block(reason) = policy::page(&auto, &current_url) {
+        return Err(reason);
+    }
+
+    let flow = Flow {
+        id: String::new(),
+        name: "Replay prefix".into(),
+        start_url: start_url.to_string(),
+        steps: steps.to_vec(),
+        allow_password_autofill,
+        ..Flow::default()
+    };
+    let mut driving = Driving { tabs: Vec::new() };
+    driving.watch(tab);
+    tabs::set_automated(app, tab, true);
+
+    let mut context = Context {
+        app,
+        run: 0,
+        flow: &flow,
+        tab,
+        from: 0,
+        to: None,
+        mode: "run".into(),
+        break_on_risk: false,
+        auto,
+        vars: BTreeMap::new(),
+        rows: Vec::new(),
+        output: Vec::new(),
+        healed: Vec::new(),
+        driving: &mut driving,
+    };
+    context.vars.insert("date".into(), today());
+
+    let mut replayed = 0usize;
+    let res = (|| -> Result<usize, String> {
+        for step in steps {
+            if step.disabled {
+                continue;
+            }
+            let Some(info) = tabs::tab_info(app, context.tab) else {
+                return Err("The tab was closed.".into());
+            };
+            let page_free = matches!(
+                step.kind.as_str(),
+                "navigate"
+                    | "wait"
+                    | "notify"
+                    | "back"
+                    | "desktopClick"
+                    | "desktopDrag"
+                    | "desktopType"
+            );
+            if !page_free && let Verdict::Block(reason) = policy::page(&context.auto, &info.url) {
+                return Err(reason);
+            }
+            match run_step(&mut context, step) {
+                Ok(_) => {}
+                Err(error) => {
+                    if error.starts_with("A dialog opened")
+                        && let Some(pending) = super::dialog::current()
+                    {
+                        let _ = super::dialog::answer(app, pending.tab, false, "");
+                    }
+                    if !step.optional {
+                        return Err(error);
+                    }
+                }
+            }
+            replayed += 1;
+            if !matches!(step.kind.as_str(), "wait" | "notify" | "assert") {
+                driver::wait_load(app, context.tab, Duration::from_secs(10));
+                thread::sleep(Duration::from_millis(250));
+            }
+        }
+        Ok(replayed)
+    })();
+
+    for watched in &context.driving.tabs {
+        tabs::set_automated(app, *watched, false);
+    }
+    res
+}
+
 fn execute(
     app: &AppHandle,
     run: u32,
@@ -1037,7 +1314,13 @@ fn execute(
     trigger: &str,
     extra: BTreeMap<String, String>,
 ) {
-    let (status, output, dataset) = match run_tab(app, &flow, tab, options.here) {
+    let mode = if options.mode.trim().is_empty() {
+        "run".to_string()
+    } else {
+        options.mode.trim().to_string()
+    };
+    let dry_run = mode == "dryRun";
+    let (status, output, dataset, verifications, digest) = match run_tab(app, &flow, tab, options.here) {
         Ok((tab, hidden)) => {
             runtime_lock().tabs.insert(run, tab);
             tabs::set_automated(app, tab, true);
@@ -1050,6 +1333,8 @@ fn execute(
                 tab,
                 from: options.from_step,
                 to: options.to_step,
+                mode: mode.clone(),
+                break_on_risk: options.break_on_risk,
                 auto: settings::get(app).automation_with_blocks(),
                 vars: flow.variables.clone(),
                 rows: Vec::new(),
@@ -1059,8 +1344,41 @@ fn execute(
             };
             context.vars.insert("date".into(), today());
             context.vars.extend(extra);
-            let status = drive(&mut context);
-            let dataset = if context.rows.is_empty() {
+            context.vars.extend(options.vars);
+            let mut status = drive(&mut context);
+            let mut verifications = Vec::new();
+            if !dry_run && status == "done" && !flow.assertions.is_empty() {
+                let joined_output = context.output.join("\n");
+                let eval_ctx = super::assert::EvalContext {
+                    app,
+                    tab,
+                    output: &joined_output,
+                    rows: &context.rows,
+                };
+                let filled_specs: Vec<super::assert::AssertionSpec> = flow
+                    .assertions
+                    .iter()
+                    .map(|spec| fill_assertion_vars(spec, &context.vars))
+                    .collect();
+                verifications = super::assert::evaluate_all(&eval_ctx, &filled_specs);
+                if !super::assert::all_hard_passed(&verifications) {
+                    status = "failed";
+                    let failed_msgs: Vec<String> = verifications
+                        .iter()
+                        .filter(|result| !result.passed && !result.soft)
+                        .map(|result| format!("{}: {}", result.label, result.detail))
+                        .collect();
+                    context
+                        .output
+                        .push(format!("Assertions failed: {}", failed_msgs.join("; ")));
+                }
+            }
+            let digest = if dry_run {
+                (String::new(), String::new())
+            } else {
+                rows_digest(&context.rows)
+            };
+            let dataset = if dry_run || context.rows.is_empty() {
                 String::new()
             } else {
                 let source = tabs::tab_info(app, tab)
@@ -1081,18 +1399,44 @@ fn execute(
                     }
                 }
             };
-            let healed = std::mem::take(&mut context.healed);
+            let healed = if dry_run {
+                Vec::new()
+            } else {
+                std::mem::take(&mut context.healed)
+            };
             let output = context.output.join("\n");
             tabs::set_automated(app, tab, false);
             if hidden {
                 let _ = tabs::close_tab(app, tab);
             }
             apply_healed(app, &flow.id, healed);
-            (status, output, dataset)
+            (status, output, dataset, verifications, digest)
         }
-        Err(error) => ("failed", error, String::new()),
+        Err(error) => (
+            "failed",
+            error,
+            String::new(),
+            Vec::new(),
+            (String::new(), String::new()),
+        ),
     };
     let finished = now_ms();
+    // Compare with the previous finished run, so schedules can notify only on changes.
+    let (changed, diff_summary) = if dry_run || status != "done" {
+        (false, String::new())
+    } else {
+        let output_norm = normalize_output(&output);
+        let output_hash = sha256_hex(&output_norm);
+        with_store(app, |store| {
+            let state = store.schedule.entry(flow.id.clone()).or_default();
+            let found = describe_changes(state, &output_hash, &output_norm, &digest.0, &digest.1);
+            state.last_output_hash = output_hash;
+            state.last_output = clip(&output_norm, DIFF_OUTPUT_CHARS);
+            state.last_dataset_hash = digest.0.clone();
+            state.last_dataset_preview = digest.1.clone();
+            found
+        })
+    };
     with_store(app, |store| {
         if let Some(item) = store.runs.iter_mut().find(|item| item.id == run) {
             item.status = status.into();
@@ -1101,8 +1445,14 @@ fn execute(
             item.dataset_id = dataset.clone();
             item.current = None;
             item.current_label.clear();
+            item.pending_breakpoint = None;
+            item.verifications = verifications;
+            item.changed = changed;
+            item.diff_summary = diff_summary.clone();
         }
-        if let Some(saved) = store.flows.iter_mut().find(|item| item.id == flow.id) {
+        if !dry_run
+            && let Some(saved) = store.flows.iter_mut().find(|item| item.id == flow.id)
+        {
             saved.last_run = finished;
             saved.last_status = status.into();
         }
@@ -1112,6 +1462,8 @@ fn execute(
         let mut runtime = runtime_lock();
         runtime.stops.remove(&run);
         runtime.tabs.remove(&run);
+        runtime.controls.remove(&run);
+        runtime.breakpoints.remove(&run);
     }
     runtime().1.notify_all();
     emit(app);
@@ -1122,17 +1474,140 @@ fn execute(
         status,
         &format!("{} ({trigger})", flow.name),
     );
-    if flow.notify && status != "stopped" {
+    let notify_now = flow.notify
+        && status != "stopped"
+        && match flow.notify_mode.as_str() {
+            "onChange" => changed,
+            "onFail" => status == "failed",
+            _ => true,
+        };
+    if notify_now {
         let first = output
             .lines()
             .find(|line| !line.trim().is_empty())
             .unwrap_or("");
         let title = match status {
+            "done" if changed => format!("{} changed", flow.name),
             "done" => format!("{} finished", flow.name),
             _ => format!("{} failed", flow.name),
         };
-        system::toast(&title, &clip(first, 200), "");
+        let body = if changed && !diff_summary.is_empty() {
+            diff_summary.as_str()
+        } else {
+            first
+        };
+        system::toast(&title, &clip(body, 200), "");
     }
+}
+
+/// Lines of a run's output and rows kept to describe what changed in the next run.
+const DIFF_OUTPUT_CHARS: usize = 8000;
+const DIFF_PREVIEW_ROWS: usize = 50;
+const DIFF_PREVIEW_CHARS: usize = 8000;
+
+pub fn sha256_hex(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Output with whitespace collapsed and blank lines dropped, so spacing never counts as a change.
+fn normalize_output(text: &str) -> String {
+    text.lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A hash of every extracted row, and a preview (`N rows`, then the first rows as JSON lines)
+/// for describing changes later. Both are empty without rows.
+fn rows_digest(rows: &[Map<String, Value>]) -> (String, String) {
+    if rows.is_empty() {
+        return (String::new(), String::new());
+    }
+    let lines: Vec<String> = rows
+        .iter()
+        .map(|row| serde_json::to_string(row).unwrap_or_default())
+        .collect();
+    let hash = sha256_hex(&lines.join("\n"));
+    let mut preview = format!("{} rows", rows.len());
+    for line in lines.iter().take(DIFF_PREVIEW_ROWS) {
+        if preview.len() + line.len() + 1 > DIFF_PREVIEW_CHARS {
+            break;
+        }
+        preview.push('\n');
+        preview.push_str(line);
+    }
+    (hash, preview)
+}
+
+fn split_preview(preview: &str) -> (usize, Vec<&str>) {
+    let mut lines = preview.lines();
+    let count = lines
+        .next()
+        .and_then(|head| head.split_whitespace().next())
+        .and_then(|number| number.parse().ok())
+        .unwrap_or(0);
+    (count, lines.collect())
+}
+
+/// Whether a finished run differs from the last one recorded in `state`, and a short sentence
+/// saying how. The first run only sets the baseline, so it never counts as a change.
+fn describe_changes(
+    state: &ScheduleState,
+    output_hash: &str,
+    output: &str,
+    dataset_hash: &str,
+    dataset_preview: &str,
+) -> (bool, String) {
+    if state.last_output_hash.is_empty() {
+        return (false, "First run. Saved as the baseline.".into());
+    }
+    let mut parts = Vec::new();
+    if state.last_dataset_hash != dataset_hash {
+        let (old_count, old_rows) = split_preview(&state.last_dataset_preview);
+        let (new_count, new_rows) = split_preview(dataset_preview);
+        let old_set: HashSet<&str> = old_rows.iter().copied().collect();
+        let new_set: HashSet<&str> = new_rows.iter().copied().collect();
+        let added = new_rows.iter().filter(|row| !old_set.contains(*row)).count();
+        let removed = old_rows.iter().filter(|row| !new_set.contains(*row)).count();
+        let mut text = if old_count == new_count {
+            format!("Data changed ({new_count} rows")
+        } else {
+            format!("Data went from {old_count} to {new_count} rows (")
+        };
+        if old_count == new_count {
+            text.push_str(&format!(", {added} new, {removed} removed)"));
+        } else {
+            text.push_str(&format!("{added} new, {removed} removed)"));
+        }
+        parts.push(text);
+    }
+    if state.last_output_hash != output_hash {
+        let old_lines: HashSet<&str> = state.last_output.lines().collect();
+        let new_lines: HashSet<&str> = output.lines().collect();
+        let added: Vec<&str> = output
+            .lines()
+            .filter(|line| !old_lines.contains(line))
+            .collect();
+        let removed = state
+            .last_output
+            .lines()
+            .filter(|line| !new_lines.contains(line))
+            .count();
+        let mut text = format!("Output changed: {} new lines, {removed} removed", added.len());
+        if let Some(first) = added.first() {
+            text.push_str(&format!(" (new: \"{}\")", clip(first, 100)));
+        }
+        parts.push(text);
+    }
+    if parts.is_empty() {
+        return (false, "No change since the last run.".into());
+    }
+    (true, clip(&parts.join(". "), 400))
 }
 
 fn apply_healed(app: &AppHandle, flow_id: &str, healed: Vec<(String, FlowTarget)>) {
@@ -1170,9 +1645,543 @@ fn set_current(app: &AppHandle, run: u32, current: Option<(usize, String)>) {
     emit(app);
 }
 
+fn set_pause_state(
+    app: &AppHandle,
+    run: u32,
+    index: usize,
+    label: &str,
+    bp: Option<FlowBreakpoint>,
+) {
+    with_store(app, |store| {
+        if let Some(item) = store.runs.iter_mut().find(|item| item.id == run) {
+            if let Some(bp) = bp {
+                item.status = "paused".into();
+                item.current = Some(index);
+                item.current_label = clip(label, 200);
+                item.pending_breakpoint = Some(bp);
+            } else {
+                item.status = "running".into();
+                item.pending_breakpoint = None;
+            }
+        }
+    });
+    emit(app);
+}
+
+fn wait_step_command(app: &AppHandle, run: u32, tab: u32) -> FlowStepCommand {
+    let (mutex, condvar) = runtime();
+    let mut rt = mutex.lock().expect("runtime lock");
+    loop {
+        if rt.stops.contains(&run) {
+            return FlowStepCommand::Abort;
+        }
+        if let Some(cmd) = rt.controls.remove(&run) {
+            return cmd;
+        }
+        drop(rt);
+        if tabs::tab_info(app, tab).is_none() {
+            return FlowStepCommand::Abort;
+        }
+        rt = mutex.lock().expect("runtime lock");
+        if rt.stops.contains(&run) {
+            return FlowStepCommand::Abort;
+        }
+        if let Some(cmd) = rt.controls.remove(&run) {
+            return cmd;
+        }
+        rt = condvar
+            .wait_timeout(rt, Duration::from_millis(250))
+            .expect("runtime lock")
+            .0;
+    }
+}
+
+fn risk_name(risk: policy::Risk) -> &'static str {
+    match risk {
+        policy::Risk::Open => "open",
+        policy::Risk::Send => "send",
+        policy::Risk::Destructive => "destructive",
+        policy::Risk::Payment => "payment",
+        policy::Risk::Upload => "upload",
+        policy::Risk::Script => "script",
+        policy::Risk::Desktop => "desktop",
+    }
+}
+
+struct StepAssessment {
+    risk: String,
+    reason: String,
+    blocked: bool,
+    missing: bool,
+    locator_by: String,
+    dry_ok: bool,
+}
+
+fn assess_target(
+    context: &Context,
+    target: &FlowTarget,
+    flash: bool,
+) -> Result<Option<(u32, String, driver::ElementInfo)>, String> {
+    let val = serde_json::to_value(target).map_err(|e| e.to_string())?;
+    let Some((elem, by)) = driver::locate(context.app, context.tab, &val)? else {
+        return Ok(None);
+    };
+    if flash {
+        let _ = driver::flash(context.app, context.tab, elem);
+    }
+    let info = driver::element_info(context.app, context.tab, elem)?;
+    Ok(Some((elem, by, info)))
+}
+
+fn assess_step(context: &Context, step: &FlowStep, flash: bool) -> StepAssessment {
+    let app = context.app;
+    let tab = context.tab;
+    let desktop = matches!(
+        step.kind.as_str(),
+        "desktopClick" | "desktopDrag" | "desktopType"
+    );
+    if desktop {
+        if !context.auto.desktop_control {
+            return StepAssessment {
+                risk: "desktop".into(),
+                reason: "Desktop control is off. Turn it on in Settings, under Automation.".into(),
+                blocked: true,
+                missing: false,
+                locator_by: String::new(),
+                dry_ok: false,
+            };
+        }
+        return StepAssessment {
+            risk: "desktop".into(),
+            reason: "Desktop input acts outside the browser.".into(),
+            blocked: false,
+            missing: false,
+            locator_by: String::new(),
+            dry_ok: true,
+        };
+    }
+
+    let page_free = matches!(step.kind.as_str(), "navigate" | "wait" | "notify" | "back");
+    if !page_free {
+        let url = tabs::tab_info(app, tab)
+            .map(|info| info.url)
+            .unwrap_or_default();
+        if let Verdict::Block(reason) = policy::page(&context.auto, &url) {
+            return StepAssessment {
+                risk: String::new(),
+                reason,
+                blocked: true,
+                missing: false,
+                locator_by: String::new(),
+                dry_ok: false,
+            };
+        }
+    }
+
+    match step.kind.as_str() {
+        "navigate" => {
+            let address = fill_vars(&step.url, &context.vars);
+            let url = tabs::resolve(app, &address);
+            match policy::open(&context.auto, url.as_str()) {
+                Verdict::Block(reason) => StepAssessment {
+                    risk: String::new(),
+                    reason,
+                    blocked: true,
+                    missing: false,
+                    locator_by: String::new(),
+                    dry_ok: false,
+                },
+                Verdict::Ask { prompt, risk } => StepAssessment {
+                    risk: risk_name(risk).into(),
+                    reason: prompt,
+                    blocked: false,
+                    missing: false,
+                    locator_by: String::new(),
+                    dry_ok: true,
+                },
+                Verdict::Allow => StepAssessment {
+                    risk: String::new(),
+                    reason: "URL allowed.".into(),
+                    blocked: false,
+                    missing: false,
+                    locator_by: String::new(),
+                    dry_ok: true,
+                },
+            }
+        }
+        "click" => {
+            if step.target.is_none() && step.x.is_some() && step.y.is_some() {
+                return StepAssessment {
+                    risk: String::new(),
+                    reason: "Coordinate click ready.".into(),
+                    blocked: false,
+                    missing: false,
+                    locator_by: "point".into(),
+                    dry_ok: true,
+                };
+            }
+            let Some(target) = &step.target else {
+                return StepAssessment {
+                    risk: String::new(),
+                    reason: "This step has no element target.".into(),
+                    blocked: false,
+                    missing: true,
+                    locator_by: String::new(),
+                    dry_ok: false,
+                };
+            };
+            match assess_target(context, target, flash) {
+                Ok(Some((_elem, by, info))) => match policy::click(&context.auto, &info) {
+                    Verdict::Block(reason) => StepAssessment {
+                        risk: String::new(),
+                        reason,
+                        blocked: true,
+                        missing: false,
+                        locator_by: by,
+                        dry_ok: false,
+                    },
+                    Verdict::Ask { prompt, risk } => StepAssessment {
+                        risk: risk_name(risk).into(),
+                        reason: prompt,
+                        blocked: false,
+                        missing: false,
+                        locator_by: by,
+                        dry_ok: true,
+                    },
+                    Verdict::Allow => StepAssessment {
+                        risk: String::new(),
+                        reason: format!("Located via {by}."),
+                        blocked: false,
+                        missing: false,
+                        locator_by: by,
+                        dry_ok: true,
+                    },
+                },
+                Ok(None) | Err(_) => {
+                    let (risk, reason) = policy::sensitive_risk(&target.name)
+                        .map(|(word, r)| {
+                            (
+                                risk_name(r).to_string(),
+                                format!("Sensitive target label (\"{word}\")."),
+                            )
+                        })
+                        .unwrap_or_else(|| {
+                            (
+                                String::new(),
+                                format!("Couldn't locate {}.", target.describe()),
+                            )
+                        });
+                    StepAssessment {
+                        risk,
+                        reason,
+                        blocked: false,
+                        missing: true,
+                        locator_by: String::new(),
+                        dry_ok: false,
+                    }
+                }
+            }
+        }
+        "type" => {
+            let raw = fill_vars(&step.text, &context.vars);
+            let secret = raw.contains("{{secret:");
+            let Some(target) = &step.target else {
+                if let Ok(Some(focused)) = driver::focused_info(app, tab)
+                    && let Verdict::Ask { prompt, risk } =
+                        policy::typing(&context.auto, &focused, secret)
+                {
+                    return StepAssessment {
+                        risk: risk_name(risk).into(),
+                        reason: prompt,
+                        blocked: false,
+                        missing: false,
+                        locator_by: "focused".into(),
+                        dry_ok: true,
+                    };
+                }
+                return StepAssessment {
+                    risk: String::new(),
+                    reason: "Types into focused element.".into(),
+                    blocked: false,
+                    missing: false,
+                    locator_by: "focused".into(),
+                    dry_ok: true,
+                };
+            };
+            match assess_target(context, target, flash) {
+                Ok(Some((_elem, by, info))) => match policy::typing(&context.auto, &info, secret) {
+                    Verdict::Block(reason) => StepAssessment {
+                        risk: String::new(),
+                        reason,
+                        blocked: true,
+                        missing: false,
+                        locator_by: by,
+                        dry_ok: false,
+                    },
+                    Verdict::Ask { prompt, risk } => StepAssessment {
+                        risk: risk_name(risk).into(),
+                        reason: prompt,
+                        blocked: false,
+                        missing: false,
+                        locator_by: by,
+                        dry_ok: true,
+                    },
+                    Verdict::Allow => StepAssessment {
+                        risk: String::new(),
+                        reason: format!("Located via {by}."),
+                        blocked: false,
+                        missing: false,
+                        locator_by: by,
+                        dry_ok: true,
+                    },
+                },
+                Ok(None) | Err(_) => StepAssessment {
+                    risk: String::new(),
+                    reason: format!("Couldn't locate {}.", target.describe()),
+                    blocked: false,
+                    missing: true,
+                    locator_by: String::new(),
+                    dry_ok: false,
+                },
+            }
+        }
+        "press" => {
+            if step.keys.eq_ignore_ascii_case("enter") || step.keys.eq_ignore_ascii_case("return")
+            {
+                let focused = driver::focused_info(app, tab).ok().flatten();
+                if let Verdict::Ask { prompt, risk } =
+                    policy::submit(&context.auto, focused.as_ref())
+                {
+                    return StepAssessment {
+                        risk: risk_name(risk).into(),
+                        reason: prompt,
+                        blocked: false,
+                        missing: false,
+                        locator_by: String::new(),
+                        dry_ok: true,
+                    };
+                }
+            }
+            let missing = step.keys.trim().is_empty();
+            StepAssessment {
+                risk: String::new(),
+                reason: if missing {
+                    "No key specified.".into()
+                } else {
+                    "Key press ready.".into()
+                },
+                blocked: false,
+                missing,
+                locator_by: String::new(),
+                dry_ok: !missing,
+            }
+        }
+        "select" | "hover" => {
+            let Some(target) = &step.target else {
+                return StepAssessment {
+                    risk: String::new(),
+                    reason: "This step has no element target.".into(),
+                    blocked: false,
+                    missing: true,
+                    locator_by: String::new(),
+                    dry_ok: false,
+                };
+            };
+            match assess_target(context, target, flash) {
+                Ok(Some((_elem, by, _info))) => StepAssessment {
+                    risk: String::new(),
+                    reason: format!("Located via {by}."),
+                    blocked: false,
+                    missing: false,
+                    locator_by: by,
+                    dry_ok: true,
+                },
+                Ok(None) | Err(_) => StepAssessment {
+                    risk: String::new(),
+                    reason: format!("Couldn't locate {}.", target.describe()),
+                    blocked: false,
+                    missing: true,
+                    locator_by: String::new(),
+                    dry_ok: false,
+                },
+            }
+        }
+        "scroll" => {
+            if let Some(target) = &step.target {
+                match assess_target(context, target, flash) {
+                    Ok(Some((_elem, by, _))) => StepAssessment {
+                        risk: String::new(),
+                        reason: format!("Located via {by}."),
+                        blocked: false,
+                        missing: false,
+                        locator_by: by,
+                        dry_ok: true,
+                    },
+                    Ok(None) | Err(_) => StepAssessment {
+                        risk: String::new(),
+                        reason: format!("Couldn't locate {}.", target.describe()),
+                        blocked: false,
+                        missing: true,
+                        locator_by: String::new(),
+                        dry_ok: false,
+                    },
+                }
+            } else {
+                StepAssessment {
+                    risk: String::new(),
+                    reason: "Page scroll ready.".into(),
+                    blocked: false,
+                    missing: false,
+                    locator_by: String::new(),
+                    dry_ok: true,
+                }
+            }
+        }
+        "drag" => {
+            let mut missing = false;
+            let mut by = String::new();
+            if let Some(target) = &step.target {
+                match assess_target(context, target, flash) {
+                    Ok(Some((_e, b, _))) => by = b,
+                    _ => missing = true,
+                }
+            } else if step.x.is_none() || step.y.is_none() {
+                missing = true;
+            }
+            if let Some(to) = &step.to {
+                if !matches!(assess_target(context, to, flash), Ok(Some(_))) {
+                    missing = true;
+                }
+            } else if step.to_x.is_none() || step.to_y.is_none() {
+                missing = true;
+            }
+            StepAssessment {
+                risk: String::new(),
+                reason: if missing {
+                    "Drag start or end target is missing.".into()
+                } else {
+                    "Drag targets located.".into()
+                },
+                blocked: false,
+                missing,
+                locator_by: by,
+                dry_ok: !missing,
+            }
+        }
+        "upload" => {
+            let paths: Vec<String> = step
+                .values
+                .iter()
+                .map(|value| fill_vars(value, &context.vars))
+                .collect();
+            let files_missing = paths.is_empty()
+                || paths
+                    .iter()
+                    .any(|p| p.trim().is_empty() || !std::path::Path::new(p).is_file());
+            let (located_by, target_missing) = match &step.target {
+                Some(target) => match assess_target(context, target, flash) {
+                    Ok(Some((_e, by, _info))) => (by, false),
+                    _ => (String::new(), true),
+                },
+                None => (String::new(), true),
+            };
+            let missing = files_missing || target_missing;
+            StepAssessment {
+                risk: "upload".into(),
+                reason: if target_missing {
+                    "File input element not found.".into()
+                } else if files_missing {
+                    "One or more upload file paths are missing on disk.".into()
+                } else {
+                    "Uploads local files to the page.".into()
+                },
+                blocked: false,
+                missing,
+                locator_by: located_by,
+                dry_ok: !missing,
+            }
+        }
+        "autofillPassword" => {
+            if !context.flow.allow_password_autofill {
+                return StepAssessment {
+                    risk: "autofill".into(),
+                    reason: "Password autofill is disabled for this flow.".into(),
+                    blocked: true,
+                    missing: false,
+                    locator_by: String::new(),
+                    dry_ok: false,
+                };
+            }
+            let (by, missing) = match &step.target {
+                Some(target) => match assess_target(context, target, flash) {
+                    Ok(Some((_e, by, _))) => (by, false),
+                    _ => (String::new(), true),
+                },
+                None => (String::new(), false),
+            };
+            StepAssessment {
+                risk: "autofill".into(),
+                reason: if missing {
+                    "Password autofill target not found.".into()
+                } else {
+                    "Triggers browser password autofill.".into()
+                },
+                blocked: false,
+                missing,
+                locator_by: by,
+                dry_ok: !missing,
+            }
+        }
+        "ai" => StepAssessment {
+            risk: "ai".into(),
+            reason: format!("Runs AI sub-agent: {}", clip(&step.prompt, 80)),
+            blocked: false,
+            missing: step.prompt.trim().is_empty(),
+            locator_by: String::new(),
+            dry_ok: !step.prompt.trim().is_empty(),
+        },
+        _ => StepAssessment {
+            risk: String::new(),
+            reason: "Ready.".into(),
+            blocked: false,
+            missing: false,
+            locator_by: String::new(),
+            dry_ok: true,
+        },
+    }
+}
+
+/// Validates a step without clicking, typing, or mutating the page.
+/// Records `"dry-ok" | "dry-risk" | "dry-missing" | "dry-blocked"`.
+fn run_step_dry(context: &Context, step: &FlowStep) -> StepOutcome {
+    let label = step_label(step, &context.vars);
+    let assessment = assess_step(context, step, true);
+    let status = if assessment.blocked {
+        "dry-blocked"
+    } else if assessment.missing {
+        "dry-missing"
+    } else if !assessment.risk.is_empty() {
+        "dry-risk"
+    } else {
+        "dry-ok"
+    };
+    let detail = if assessment.locator_by.is_empty() {
+        assessment.reason
+    } else {
+        format!("{} (locator: {})", assessment.reason, assessment.locator_by)
+    };
+    StepOutcome {
+        status,
+        label,
+        detail,
+    }
+}
+
 fn drive(context: &mut Context) -> &'static str {
     let steps = context.flow.steps.clone();
     let last = context.to.unwrap_or(usize::MAX);
+    let dry_run = context.mode == "dryRun";
+    let mut step_once = context.mode == "step";
     for (index, step) in steps.iter().enumerate() {
         if index < context.from || index > last {
             continue;
@@ -1199,10 +2208,100 @@ fn drive(context: &mut Context) -> &'static str {
             );
             continue;
         }
+        let label_text = step_label(step, &context.vars);
+        if dry_run {
+            set_current(context.app, context.run, Some((index, label_text)));
+            let outcome = run_step_dry(context, step);
+            record(
+                context.app,
+                context.run,
+                FlowRunStep {
+                    index,
+                    kind: step.kind.clone(),
+                    label: clip(&outcome.label, 200),
+                    status: outcome.status.into(),
+                    detail: clip(&outcome.detail, 600),
+                    shot: false,
+                },
+            );
+            continue;
+        }
+
+        let bp_hit = runtime_lock()
+            .breakpoints
+            .get(&context.run)
+            .is_some_and(|set| set.contains(&index));
+        let need_pre_assess = step_once || bp_hit || context.break_on_risk;
+        let assessment = if need_pre_assess {
+            Some(assess_step(context, step, false))
+        } else {
+            None
+        };
+        let risky = assessment
+            .as_ref()
+            .is_some_and(|item| !item.risk.is_empty());
+
+        if step_once || bp_hit || (context.break_on_risk && risky) {
+            let (reason, risk, locator_by, dry_ok) = match assessment {
+                Some(item) => {
+                    let reason = if !item.reason.is_empty() {
+                        item.reason
+                    } else if bp_hit {
+                        "Breakpoint".into()
+                    } else {
+                        "Step mode".into()
+                    };
+                    (reason, item.risk, item.locator_by, item.dry_ok)
+                }
+                None => (
+                    if bp_hit {
+                        "Breakpoint".into()
+                    } else {
+                        "Step mode".into()
+                    },
+                    String::new(),
+                    String::new(),
+                    true,
+                ),
+            };
+            let bp = FlowBreakpoint {
+                index,
+                kind: step.kind.clone(),
+                label: clip(&label_text, 200),
+                reason,
+                risk,
+                locator_by,
+                dry_ok,
+            };
+            set_pause_state(context.app, context.run, index, &label_text, Some(bp));
+            let cmd = wait_step_command(context.app, context.run, context.tab);
+            set_pause_state(context.app, context.run, index, &label_text, None);
+            match cmd {
+                FlowStepCommand::Abort => return "stopped",
+                FlowStepCommand::Skip => {
+                    record(
+                        context.app,
+                        context.run,
+                        FlowRunStep {
+                            index,
+                            kind: step.kind.clone(),
+                            label: clip(&label_text, 200),
+                            status: "skipped".into(),
+                            detail: "Skipped at breakpoint.".into(),
+                            shot: false,
+                        },
+                    );
+                    continue;
+                }
+                FlowStepCommand::Next => step_once = true,
+                FlowStepCommand::Continue => step_once = false,
+            }
+        }
+
         set_current(
             context.app,
             context.run,
-            Some((index, step_label(step, &context.vars))),
+            Some((index, label_text)),
         );
         let result = run_step(context, step);
         let (status, label, detail) = match &result {
@@ -1300,7 +2399,10 @@ pub fn step_label(step: &FlowStep, vars: &BTreeMap<String, String>) -> String {
         "back" => "Go back".into(),
         "extract" => "Extract data".into(),
         "ai" => format!("AI: {}", clip(&step.prompt, 80)),
-        "assert" => format!("Check the page shows \"{}\"", clip(&step.text, 60)),
+        "assert" => match &step.assertion {
+            Some(spec) => super::assert::default_label(spec),
+            None => format!("Check the page shows \"{}\"", clip(&step.text, 60)),
+        },
         "notify" => format!("Notify: {}", clip(&step.text, 60)),
         "upload" => format!("Upload {}", step.values.join(", ")),
         "drag" => drag_label(step),
@@ -1319,6 +2421,7 @@ pub fn step_label(step: &FlowStep, vars: &BTreeMap<String, String>) -> String {
         ),
         "desktopDrag" => "Desktop drag".into(),
         "desktopType" => format!("Desktop type \"{}\"", clip(&step.text, 60)),
+        "autofillPassword" => format!("Autofill password on {target}"),
         other => format!("Unknown step \"{other}\""),
     }
 }
@@ -1575,26 +2678,48 @@ fn run_step(context: &mut Context, step: &FlowStep) -> Result<StepOutcome, Strin
             if prompt.trim().is_empty() {
                 return Err("Describe what the AI should do.".into());
             }
-            let result = run_agent(context, &prompt, &step.autonomy)?;
+            let result = run_agent(context, &prompt, step)?;
             context.vars.insert("output".into(), result.clone());
             context.output.push(result.clone());
             ok(label, clip(&result, 600))
         }
         "assert" => {
-            let text = fill_vars(&step.text, &context.vars);
-            let limit = if step.seconds > 0.0 {
-                step.seconds.min(120.0)
+            if let Some(spec) = &step.assertion {
+                let filled = fill_assertion_vars(spec, &context.vars);
+                let joined_output = context.output.join("\n");
+                let eval_ctx = super::assert::EvalContext {
+                    app,
+                    tab,
+                    output: &joined_output,
+                    rows: &context.rows,
+                };
+                let result = super::assert::evaluate_one(&eval_ctx, &filled);
+                if result.passed {
+                    ok(label, result.detail)
+                } else if result.soft {
+                    ok(
+                        label,
+                        format!("Soft assertion failed (ignored): {}", result.detail),
+                    )
+                } else {
+                    Err(result.detail)
+                }
             } else {
-                5.0
-            };
-            let query = WaitQuery {
-                text: text.clone(),
-                ..WaitQuery::default()
-            };
-            if driver::wait_for(app, tab, &query, Duration::from_secs_f64(limit))? {
-                ok(label, "Found.")
-            } else {
-                Err(format!("The page doesn't show \"{}\".", clip(&text, 80)))
+                let text = fill_vars(&step.text, &context.vars);
+                let limit = if step.seconds > 0.0 {
+                    step.seconds.min(120.0)
+                } else {
+                    5.0
+                };
+                let query = WaitQuery {
+                    text: text.clone(),
+                    ..WaitQuery::default()
+                };
+                if driver::wait_for(app, tab, &query, Duration::from_secs_f64(limit))? {
+                    ok(label, "Found.")
+                } else {
+                    Err(format!("The page doesn't show \"{}\".", clip(&text, 80)))
+                }
             }
         }
         "notify" => {
@@ -1612,6 +2737,37 @@ fn run_step(context: &mut Context, step: &FlowStep) -> Result<StepOutcome, Strin
                 .collect();
             driver::upload(app, tab, element, &paths)?;
             outcome(healed, label, "Files attached.")
+        }
+        "autofillPassword" => {
+            if !context.flow.allow_password_autofill {
+                return Err(
+                    "Password autofill is disabled for this flow. Enable \"Allow password autofill\" on the flow to run this step."
+                        .into(),
+                );
+            }
+            let located = match &step.target {
+                Some(target) => Some(find_at(context, step, target)?),
+                None => None,
+            };
+            let element = located.map(|(elem, _)| elem);
+            let healed = located.is_some_and(|(_, healed)| healed);
+            let result =
+                crate::automation::agent::tools::browser::trigger_password_autofill(
+                    app, tab, element,
+                )?;
+            if result.filled {
+                outcome(healed, label, result.detail)
+            } else if result.menu_open {
+                if context.flow.background {
+                    return Err(format!(
+                        "Password autofill opened an interactive menu in a background flow: {}",
+                        result.detail
+                    ));
+                }
+                outcome(healed, label, result.detail)
+            } else {
+                Err(result.detail)
+            }
         }
         _ => Ok(StepOutcome {
             status: "skipped",
@@ -1676,7 +2832,9 @@ fn finish_action(
         if let Some(tab) = effect.tab {
             context.tab = tab;
             context.driving.watch(tab);
-            runtime_lock().tabs.insert(context.run, tab);
+            if context.run != 0 {
+                runtime_lock().tabs.insert(context.run, tab);
+            }
             tabs::set_automated(context.app, tab, true);
             detail.push_str(&format!(" Continued in tab {tab}."));
         } else if !effect.window.is_empty() {
@@ -1725,6 +2883,7 @@ fn find_at(
     step: &FlowStep,
     target: &FlowTarget,
 ) -> Result<(u32, bool), String> {
+    let strict = step.heal_mode == "strict";
     let value = serde_json::to_value(&target).map_err(|error| error.to_string())?;
     let start = Instant::now();
     loop {
@@ -1733,15 +2892,21 @@ fn find_at(
         }
         if let Some((element, by)) = driver::locate(context.app, context.tab, &value)? {
             let healed = matches!(by.as_str(), "text" | "xpath");
-            if healed {
+            if healed && !strict {
                 remember(context, step, target, element);
             }
-            return Ok((element, healed));
+            return Ok((element, healed && !strict));
         }
         if start.elapsed() >= FIND_TIMEOUT {
             break;
         }
         thread::sleep(Duration::from_millis(400));
+    }
+    if strict {
+        return Err(format!(
+            "Couldn't find {} on the page (strict heal mode).",
+            target.describe()
+        ));
     }
     let element = heal_with_ai(context, target)?;
     remember(context, step, target, element);
@@ -1796,14 +2961,18 @@ fn heal_with_ai(context: &Context, target: &FlowTarget) -> Result<u32, String> {
     Ok(element)
 }
 
-/// Hands one step to the agent in the run's tab and waits for its answer.
-fn run_agent(context: &Context, prompt: &str, autonomy: &str) -> Result<String, String> {
+/// Hands one step to the agent in the run's tab and waits for its answer. The step's own
+/// autonomy, model, token budget and access override the defaults.
+fn run_agent(context: &Context, prompt: &str, step: &FlowStep) -> Result<String, String> {
     let id = agent::start_with(
         context.app,
         context.tab,
         prompt,
         agent::StartOptions {
-            autonomy: autonomy.to_string(),
+            autonomy: step.autonomy.clone(),
+            model: step.model.trim().to_string(),
+            budget: step.budget,
+            access: step.access.clone(),
             background: context.flow.background,
             ..agent::StartOptions::default()
         },
@@ -1866,72 +3035,303 @@ fn js_string(text: &str) -> String {
     serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into())
 }
 
+fn playwright_frame_root(target: &FlowTarget) -> String {
+    let frame = target.frame.trim();
+    if frame.is_empty() {
+        "page".to_string()
+    } else {
+        format!(
+            "page.frameLocator({})",
+            js_string(&format!("iframe[src*={}]", js_string(frame)))
+        )
+    }
+}
+
 fn playwright_locator(target: &FlowTarget) -> String {
+    let root = playwright_frame_root(target);
     if let Some((attribute, value)) = target.test_id.split_once('=') {
         if attribute == "data-testid" {
-            return format!("page.getByTestId({})", js_string(value));
+            return format!("{root}.getByTestId({})", js_string(value));
         }
         return format!(
-            "page.locator({})",
+            "{root}.locator({})",
             js_string(&format!("[{attribute}={}]", js_string(value)))
         );
     }
     if target.css.starts_with('#') {
-        return format!("page.locator({})", js_string(&target.css));
+        return format!("{root}.locator({})", js_string(&target.css));
     }
     if ARIA_ROLES.contains(&target.role.as_str()) && !target.name.trim().is_empty() {
         return format!(
-            "page.getByRole({}, {{ name: {}, exact: true }})",
+            "{root}.getByRole({}, {{ name: {}, exact: true }})",
             js_string(&target.role),
             js_string(target.name.trim())
         );
     }
     if !target.css.is_empty() {
-        return format!("page.locator({})", js_string(&target.css));
+        return format!("{root}.locator({})", js_string(&target.css));
     }
     if !target.text.trim().is_empty() {
         return format!(
-            "page.getByText({}, {{ exact: true }})",
+            "{root}.getByText({}, {{ exact: true }})",
             js_string(target.text.trim())
         );
     }
     format!(
-        "page.locator({})",
+        "{root}.locator({})",
         js_string(&format!("xpath={}", target.xpath))
     )
 }
 
-/// `{{secret:name}}` becomes `process.env.NAME` so the export holds no secrets.
-fn playwright_text(text: &str, vars: &BTreeMap<String, String>) -> String {
-    let filled = fill_vars(text, vars);
-    let mut parts: Vec<String> = Vec::new();
-    let mut rest = filled.as_str();
-    while let Some(start) = rest.find("{{secret:") {
-        if start > 0 {
-            parts.push(js_string(&rest[..start]));
+fn env_var_name(raw: &str) -> String {
+    let out: String = raw
+        .trim()
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() {
+                character.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if out.is_empty() {
+        "PARAM".to_string()
+    } else if out.starts_with(|c: char| c.is_ascii_digit()) {
+        format!("V_{out}")
+    } else {
+        out
+    }
+}
+
+fn js_prop_access(obj: &str, key: &str) -> String {
+    let valid_ident = !key.is_empty()
+        && key
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '$')
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$');
+    if valid_ident {
+        format!("{obj}.{key}")
+    } else {
+        format!("{obj}[{}]", js_string(key))
+    }
+}
+
+fn collect_playwright_params(flow: &Flow) -> BTreeMap<String, (String, bool)> {
+    let mut params = BTreeMap::new();
+    for spec in &flow.variable_specs {
+        let name = spec.name.trim();
+        if name.is_empty() || name.starts_with("secret:") {
+            continue;
         }
-        let after = &rest[start + 9..];
+        let default = flow
+            .variables
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| spec.default_value.clone());
+        params.insert(name.to_string(), (default, spec.kind == "secret"));
+    }
+    for (name, val) in &flow.variables {
+        let trimmed = name.trim();
+        if trimmed.is_empty() || trimmed.starts_with("secret:") || params.contains_key(trimmed) {
+            continue;
+        }
+        params.insert(trimmed.to_string(), (val.clone(), false));
+    }
+    params
+}
+
+/// `{{secret:name}}` becomes `process.env.NAME`, and declared flow variables become `PARAMS.name`.
+fn playwright_expr(text: &str, params: &BTreeMap<String, (String, bool)>) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut literal = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("{{") {
+        literal.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
         let Some(end) = after.find("}}") else {
+            literal.push_str(&rest[start..]);
+            rest = "";
             break;
         };
-        let env: String = after[..end]
-            .trim()
-            .chars()
-            .map(|character| {
-                if character.is_ascii_alphanumeric() {
-                    character.to_ascii_uppercase()
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        parts.push(format!("(process.env.{env} ?? \"\")"));
+        let key = after[..end].trim();
+        if let Some(secret_name) = key.strip_prefix("secret:") {
+            if !literal.is_empty() {
+                parts.push(js_string(&literal));
+                literal.clear();
+            }
+            let env = env_var_name(secret_name);
+            parts.push(format!("(process.env.{env} ?? \"\")"));
+        } else if params.contains_key(key) {
+            if !literal.is_empty() {
+                parts.push(js_string(&literal));
+                literal.clear();
+            }
+            parts.push(format!("({} ?? \"\")", js_prop_access("PARAMS", key)));
+        } else {
+            literal.push_str(&rest[start..start + 2 + end + 2]);
+        }
         rest = &after[end + 2..];
     }
-    if !rest.is_empty() || parts.is_empty() {
-        parts.push(js_string(rest));
+    literal.push_str(rest);
+    if !literal.is_empty() || parts.is_empty() {
+        parts.push(js_string(&literal));
     }
     parts.join(" + ")
+}
+
+fn playwright_regex_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if matches!(
+            ch,
+            '\\' | '^' | '$' | '.' | '|' | '?' | '*' | '+' | '(' | ')' | '[' | ']' | '{' | '}'
+        ) {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn playwright_assertion(
+    spec: &crate::automation::assert::AssertionSpec,
+    params: &BTreeMap<String, (String, bool)>,
+) -> Vec<String> {
+    let first_non_empty = |candidates: &[&str]| -> String {
+        candidates
+            .iter()
+            .map(|s| s.trim())
+            .find(|s| !s.is_empty())
+            .unwrap_or("")
+            .to_string()
+    };
+    let expect_prefix = if spec.soft { "expect.soft" } else { "expect" };
+    match spec.kind.as_str() {
+        "urlMatch" => {
+            let pat = first_non_empty(&[&spec.pattern, &spec.expected, &spec.text]);
+            if pat.is_empty() {
+                return vec!["// URL assertion skipped (empty pattern)".into()];
+            }
+            if spec.mode.trim() == "exact" && !pat.contains("{{") {
+                vec![format!(
+                    "await {expect_prefix}(page).toHaveURL({});",
+                    js_string(&pat)
+                )]
+            } else if spec.mode.trim() == "contains" || !pat.contains('*') {
+                let re = playwright_regex_escape(&pat);
+                vec![format!(
+                    "await {expect_prefix}(page).toHaveURL(new RegExp({}, \"i\"));",
+                    js_string(&re)
+                )]
+            } else {
+                let re = pat
+                    .split('*')
+                    .map(playwright_regex_escape)
+                    .collect::<Vec<_>>()
+                    .join(".*");
+                vec![format!(
+                    "await {expect_prefix}(page).toHaveURL(new RegExp({}, \"i\"));",
+                    js_string(&format!("^{re}$"))
+                )]
+            }
+        }
+        "textPresent" => {
+            let text = first_non_empty(&[&spec.text, &spec.expected, &spec.pattern]);
+            vec![format!(
+                "await {expect_prefix}(page.getByText({}).first()).toBeVisible();",
+                playwright_expr(&text, params)
+            )]
+        }
+        "textAbsent" => {
+            let text = first_non_empty(&[&spec.text, &spec.expected, &spec.pattern]);
+            vec![format!(
+                "await {expect_prefix}(page.getByText({})).toHaveCount(0);",
+                playwright_expr(&text, params)
+            )]
+        }
+        "selectorCount" => {
+            let sel = first_non_empty(&[&spec.selector, &spec.pattern]);
+            if sel.is_empty() {
+                return vec!["// Selector count assertion skipped (empty selector)".into()];
+            }
+            let min = spec.min.unwrap_or(if spec.max.is_some() { 0 } else { 1 });
+            match spec.max {
+                Some(max) if min == max => vec![format!(
+                    "await {expect_prefix}(page.locator({})).toHaveCount({min});",
+                    js_string(&sel)
+                )],
+                Some(max) => vec![
+                    format!(
+                        "{expect_prefix}(await page.locator({}).count()).toBeGreaterThanOrEqual({min});",
+                        js_string(&sel)
+                    ),
+                    format!(
+                        "{expect_prefix}(await page.locator({}).count()).toBeLessThanOrEqual({max});",
+                        js_string(&sel)
+                    ),
+                ],
+                None => vec![format!(
+                    "{expect_prefix}(await page.locator({}).count()).toBeGreaterThanOrEqual({min});",
+                    js_string(&sel)
+                )],
+            }
+        }
+        "elementState" => {
+            let loc = if let Some(target) = &spec.target {
+                playwright_locator(target)
+            } else if !spec.selector.trim().is_empty() {
+                format!("page.locator({})", js_string(spec.selector.trim()))
+            } else {
+                return vec!["// Element state assertion skipped (no target)".into()];
+            };
+            let attr = spec.attr.trim();
+            let expected = playwright_expr(spec.expected.trim(), params);
+            match attr.to_ascii_lowercase().as_str() {
+                "visible" | "exists" => {
+                    if spec.expected.trim().eq_ignore_ascii_case("false") {
+                        vec![format!("await {expect_prefix}({loc}).toBeHidden();")]
+                    } else {
+                        vec![format!("await {expect_prefix}({loc}).toBeVisible();")]
+                    }
+                }
+                "checked" => vec![format!(
+                    "await {expect_prefix}({loc}).toBeChecked({{ checked: {} }});",
+                    !spec.expected.trim().eq_ignore_ascii_case("false")
+                )],
+                "disabled" => {
+                    if spec.expected.trim().eq_ignore_ascii_case("false") {
+                        vec![format!("await {expect_prefix}({loc}).toBeEnabled();")]
+                    } else {
+                        vec![format!("await {expect_prefix}({loc}).toBeDisabled();")]
+                    }
+                }
+                "value" => vec![format!("await {expect_prefix}({loc}).toHaveValue({expected});")],
+                "" | "text" => {
+                    if spec.mode.trim() == "exact" {
+                        vec![format!("await {expect_prefix}({loc}).toHaveText({expected});")]
+                    } else if spec.expected.trim().is_empty() {
+                        vec![format!("await {expect_prefix}({loc}).not.toBeEmpty();")]
+                    } else {
+                        vec![format!(
+                            "await {expect_prefix}({loc}).toContainText({expected});"
+                        )]
+                    }
+                }
+                _ => vec![format!(
+                    "await {expect_prefix}({loc}).toHaveAttribute({}, {expected});",
+                    js_string(attr)
+                )],
+            }
+        }
+        _ => vec![format!(
+            "// {} (evaluated in ce-browser)",
+            crate::automation::assert::default_label(spec)
+        )],
+    }
 }
 
 pub fn playwright(app: &AppHandle, id: &str) -> Result<String, String> {
@@ -1991,17 +3391,38 @@ fn playwright_dialog(step: &FlowStep, vars: &BTreeMap<String, String>) -> String
     }
 }
 
-fn playwright_script(flow: &Flow) -> String {
+pub fn playwright_script(flow: &Flow) -> String {
     let vars = &flow.variables;
+    let params = collect_playwright_params(flow);
     let mut lines = vec![
         "import { test, expect } from \"@playwright/test\";".to_string(),
         String::new(),
-        format!("test({}, async ({{ page }}) => {{", js_string(&flow.name)),
     ];
+    if !params.is_empty() {
+        lines.push("const PARAMS = {".to_string());
+        for (name, (default_val, is_secret)) in &params {
+            let key_lit = js_string(name);
+            let env = env_var_name(name);
+            if *is_secret {
+                lines.push(format!("  {key_lit}: process.env.{env} ?? \"\","));
+            } else {
+                lines.push(format!(
+                    "  {key_lit}: process.env.{env} ?? {},",
+                    js_string(default_val)
+                ));
+            }
+        }
+        lines.push("};".to_string());
+        lines.push(String::new());
+    }
+    lines.push(format!(
+        "test({}, async ({{ page }}) => {{",
+        js_string(&flow.name)
+    ));
     if !flow.start_url.is_empty() {
         lines.push(format!(
             "  await page.goto({});",
-            js_string(&fill_vars(&flow.start_url, vars))
+            playwright_expr(&flow.start_url, &params)
         ));
     }
     let steps: Vec<&FlowStep> = flow.steps.iter().filter(|step| !step.disabled).collect();
@@ -2023,26 +3444,26 @@ fn playwright_script(flow: &Flow) -> String {
             .as_ref()
             .map(playwright_locator)
             .unwrap_or_else(|| "page.locator(\":focus\")".into());
-        let line = match step.kind.as_str() {
-            "navigate" => format!(
+        let step_lines: Vec<String> = match step.kind.as_str() {
+            "navigate" => vec![format!(
                 "await page.goto({});",
-                js_string(&fill_vars(&step.url, vars))
-            ),
-            "click" => playwright_click(step, &locator),
-            "drag" => playwright_drag(step),
-            "type" => format!(
+                playwright_expr(&step.url, &params)
+            )],
+            "click" => vec![playwright_click(step, &locator)],
+            "drag" => vec![playwright_drag(step)],
+            "type" => vec![format!(
                 "await {locator}.fill({});",
-                playwright_text(&step.text, vars)
-            ),
-            "press" => format!("await page.keyboard.press({});", js_string(&step.keys)),
-            "select" => format!(
+                playwright_expr(&step.text, &params)
+            )],
+            "press" => vec![format!("await page.keyboard.press({});", js_string(&step.keys))],
+            "select" => vec![format!(
                 "await {locator}.selectOption([{}]);",
                 step.values
                     .iter()
-                    .map(|value| format!("{{ label: {} }}", js_string(&fill_vars(value, vars))))
+                    .map(|value| format!("{{ label: {} }}", playwright_expr(value, &params)))
                     .collect::<Vec<_>>()
                     .join(", ")
-            ),
+            )],
             "scroll" => {
                 let screens = if step.seconds > 0.0 {
                     step.seconds
@@ -2055,19 +3476,19 @@ fn playwright_script(flow: &Flow) -> String {
                     1.0
                 };
                 if matches!(step.text.as_str(), "left" | "right") {
-                    format!(
+                    vec![format!(
                         "await page.mouse.wheel({}, 0);",
                         (sign * screens * 800.0).round()
-                    )
+                    )]
                 } else {
-                    format!(
+                    vec![format!(
                         "await page.mouse.wheel(0, {});",
                         (sign * screens * 800.0).round()
-                    )
+                    )]
                 }
             }
-            "hover" => format!("await {locator}.hover();"),
-            "wait" => format!(
+            "hover" => vec![format!("await {locator}.hover();")],
+            "wait" => vec![format!(
                 "await page.waitForTimeout({});",
                 ((if step.seconds > 0.0 {
                     step.seconds
@@ -2075,34 +3496,172 @@ fn playwright_script(flow: &Flow) -> String {
                     1.0
                 }) * 1000.0)
                     .round()
-            ),
-            "waitFor" => format!(
+            )],
+            "waitFor" => vec![format!(
                 "await page.getByText({}).first().waitFor();",
-                js_string(&step.text)
-            ),
-            "back" => "await page.goBack();".into(),
-            "assert" => format!(
-                "await expect(page.getByText({}).first()).toBeVisible();",
-                js_string(&fill_vars(&step.text, vars))
-            ),
-            "upload" => format!(
+                playwright_expr(&step.text, &params)
+            )],
+            "back" => vec!["await page.goBack();".into()],
+            "assert" => {
+                if let Some(spec) = &step.assertion {
+                    playwright_assertion(spec, &params)
+                } else {
+                    vec![format!(
+                        "await expect(page.getByText({}).first()).toBeVisible();",
+                        playwright_expr(&step.text, &params)
+                    )]
+                }
+            }
+            "upload" => vec![format!(
                 "await {locator}.setInputFiles([{}]);",
                 step.values
                     .iter()
-                    .map(|value| js_string(value))
+                    .map(|value| playwright_expr(value, &params))
                     .collect::<Vec<_>>()
                     .join(", ")
-            ),
+            )],
+            "autofillPassword" => vec![
+                "// Autofill password (runs only in ce-browser): provide credentials via env vars in Playwright".into(),
+                "const autofillUser = process.env.AUTOFILL_USERNAME ?? \"\";".into(),
+                "const autofillPass = process.env.AUTOFILL_PASSWORD ?? \"\";".into(),
+                "void autofillUser; void autofillPass;".into(),
+            ],
             "extract" | "ai" | "notify" | "desktopClick" | "desktopDrag" | "desktopType" => {
-                format!("// {} (runs only in ce-browser)", step_label(step, vars))
+                vec![format!("// {} (runs only in ce-browser)", step_label(step, vars))]
             }
-            other => format!("// Unknown step \"{other}\""),
+            other => vec![format!("// Unknown step \"{other}\"")],
         };
-        lines.push(format!("  {line}"));
+        for line in step_lines {
+            lines.push(format!("  {line}"));
+        }
+    }
+    for assertion in &flow.assertions {
+        for line in playwright_assertion(assertion, &params) {
+            lines.push(format!("  {line}"));
+        }
     }
     lines.push("});".into());
     lines.push(String::new());
     lines.join("\n")
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SchedulePromotionRequest {
+    pub name: String,
+    pub mode: String,
+    pub trigger_kind: String,
+    pub minutes: u32,
+    pub time: String,
+    pub days: Vec<u8>,
+    pub cron: String,
+    pub notify_mode: String,
+    pub monitor_prompt: String,
+    pub background: bool,
+}
+
+/// Promotes an agent run's goal, steps, and verification assertions into a saved scheduled Flow.
+pub fn promote_schedule_from_parts(
+    app: &AppHandle,
+    goal: &str,
+    start_url: &str,
+    steps: Vec<FlowStep>,
+    assertions: Vec<crate::automation::assert::AssertionSpec>,
+    model: String,
+    budget: u64,
+    access: Option<crate::automation::agent::AgentAccess>,
+    request: SchedulePromotionRequest,
+) -> Result<Flow, String> {
+    let trigger_kind = match request.trigger_kind.trim() {
+        "" => "daily",
+        kind @ ("interval" | "daily" | "weekly" | "cron" | "pageChange") => kind,
+        other => return Err(format!("Unsupported schedule trigger \"{other}\".")),
+    };
+    if trigger_kind == "cron" {
+        scheduler::CronSchedule::parse(&request.cron)?;
+    }
+    let trigger = FlowTrigger {
+        kind: trigger_kind.to_string(),
+        enabled: true,
+        minutes: if request.minutes == 0 {
+            60
+        } else {
+            request.minutes
+        },
+        time: if request.time.trim().is_empty() {
+            "09:00".into()
+        } else {
+            request.time.clone()
+        },
+        days: request.days.clone(),
+        cron: request.cron.clone(),
+        ..FlowTrigger::default()
+    };
+    let notify_mode = match request.notify_mode.trim() {
+        "" => "onChange".to_string(),
+        mode @ ("always" | "onChange" | "onFail") => mode.to_string(),
+        _ => "onChange".to_string(),
+    };
+
+    let use_steps = request.mode.trim() != "ai" && !steps.is_empty();
+    let mut flow = if use_steps {
+        let draft =
+            crate::automation::playbook::build_draft(0, goal, start_url, &steps, &assertions);
+        Flow {
+            name: draft.name,
+            description: draft.description,
+            start_url: draft.start_url,
+            steps: draft.steps,
+            variables: draft.variables,
+            variable_specs: draft.variable_specs,
+            assertions: draft.assertions,
+            allow_password_autofill: draft.allow_password_autofill,
+            ..Flow::default()
+        }
+    } else {
+        let prompt = goal.trim();
+        if prompt.is_empty() {
+            return Err("Describe what the scheduled agent should do.".into());
+        }
+        let allow_password_autofill = access.as_ref().is_some_and(|a| a.password_autofill);
+        let ai_step = FlowStep {
+            kind: "ai".into(),
+            prompt: prompt.to_string(),
+            autonomy: "auto".into(),
+            model: clip(model.trim(), 120),
+            budget,
+            access,
+            ..new_step()
+        };
+        Flow {
+            name: clip(
+                prompt
+                    .lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                    .unwrap_or("Scheduled task"),
+                80,
+            ),
+            description: clip(prompt, 500),
+            start_url: start_url.trim().to_string(),
+            steps: vec![ai_step],
+            assertions,
+            allow_password_autofill,
+            ..Flow::default()
+        }
+    };
+
+    if !request.name.trim().is_empty() {
+        flow.name = request.name.trim().to_string();
+    }
+    flow.triggers = vec![trigger];
+    flow.notify = true;
+    flow.notify_mode = notify_mode;
+    flow.monitor_prompt = clip(request.monitor_prompt.trim(), 1000);
+    flow.background = request.background;
+    flow.paused = false;
+
+    save(app, flow)
 }
 
 #[cfg(test)]
@@ -2303,5 +3862,220 @@ mod tests {
         assert_eq!(clean_time("7:5"), "07:05");
         assert_eq!(clean_time("25:00"), "09:00");
         assert_eq!(clean_time(""), "09:00");
+    }
+
+    #[test]
+    fn flow_autofill_and_run_options_vars_round_trip() {
+        let legacy_flow: Flow = serde_json::from_str(r#"{"id":"f1","steps":[]}"#).unwrap();
+        assert!(!legacy_flow.allow_password_autofill);
+
+        let flow = Flow {
+            id: "f2".into(),
+            name: "Login".into(),
+            allow_password_autofill: true,
+            steps: vec![FlowStep {
+                kind: "autofillPassword".into(),
+                ..FlowStep::default()
+            }],
+            ..Flow::default()
+        };
+        let json = serde_json::to_value(&flow).unwrap();
+        assert_eq!(json["allowPasswordAutofill"], true);
+        assert!(playwright_script(&flow).contains("Autofill password"));
+        assert!(playwright_script(&flow).contains("AUTOFILL_PASSWORD"));
+
+        let opts: RunOptions =
+            serde_json::from_str(r#"{"here":true,"vars":{"env":"staging"}}"#).unwrap();
+        assert!(opts.here);
+        assert_eq!(opts.vars.get("env").map(String::as_str), Some("staging"));
+
+        let default_opts: RunOptions = serde_json::from_str("{}").unwrap();
+        assert!(default_opts.vars.is_empty());
+    }
+
+    #[test]
+    fn phase2_serde_compat_for_steps_flows_runs_and_options() {
+        let legacy_step: FlowStep = serde_json::from_str(r#"{"kind":"click"}"#).unwrap();
+        assert!(legacy_step.heal_mode.is_empty());
+        assert!(legacy_step.assertion.is_none());
+
+        let step = FlowStep {
+            kind: "assert".into(),
+            heal_mode: "strict".into(),
+            assertion: Some(crate::automation::assert::AssertionSpec {
+                id: "a1".into(),
+                label: "URL check".into(),
+                kind: "urlMatch".into(),
+                pattern: "https://example.com/*".into(),
+                ..Default::default()
+            }),
+            ..FlowStep::default()
+        };
+        let step_val = serde_json::to_value(&step).unwrap();
+        assert_eq!(step_val["healMode"], "strict");
+        assert_eq!(step_val["assertion"]["kind"], "urlMatch");
+        let step_back: FlowStep = serde_json::from_value(step_val).unwrap();
+        assert_eq!(step_back, step);
+
+        let opts: RunOptions = serde_json::from_str(
+            r#"{"mode":"step","breakpoints":[1,3],"breakOnRisk":true}"#,
+        )
+        .unwrap();
+        assert_eq!(opts.mode, "step");
+        assert_eq!(opts.breakpoints, vec![1, 3]);
+        assert!(opts.break_on_risk);
+
+        let run = FlowRun {
+            id: 9,
+            status: "paused".into(),
+            mode: "step".into(),
+            pending_breakpoint: Some(FlowBreakpoint {
+                index: 1,
+                kind: "click".into(),
+                label: "Click Buy".into(),
+                reason: "Payment risk".into(),
+                risk: "payment".into(),
+                locator_by: "role".into(),
+                dry_ok: true,
+            }),
+            verifications: vec![crate::automation::assert::AssertionResult {
+                id: "a1".into(),
+                passed: true,
+                ..Default::default()
+            }],
+            ..FlowRun::default()
+        };
+        let run_val = serde_json::to_value(&run).unwrap();
+        assert_eq!(run_val["pendingBreakpoint"]["locatorBy"], "role");
+        assert_eq!(run_val["pendingBreakpoint"]["dryOk"], true);
+        let run_back: FlowRun = serde_json::from_value(run_val).unwrap();
+        assert_eq!(run_back, run);
+    }
+
+    #[test]
+    fn runtime_breakpoints_and_step_control_commands() {
+        assert_eq!(parse_step_command("next").unwrap(), FlowStepCommand::Next);
+        assert_eq!(
+            parse_step_command("continue").unwrap(),
+            FlowStepCommand::Continue
+        );
+        assert_eq!(parse_step_command("skip").unwrap(), FlowStepCommand::Skip);
+        assert_eq!(parse_step_command("abort").unwrap(), FlowStepCommand::Abort);
+        assert!(parse_step_command("bogus").is_err());
+
+        let test_run_id = 999_001;
+        set_breakpoints(test_run_id, vec![2, 5]);
+        {
+            let rt = runtime_lock();
+            let bps = rt.breakpoints.get(&test_run_id).unwrap();
+            assert!(bps.contains(&2));
+            assert!(bps.contains(&5));
+            assert!(!bps.contains(&3));
+        }
+        set_breakpoints(test_run_id, vec![3]);
+        {
+            let mut rt = runtime_lock();
+            let bps = rt.breakpoints.get(&test_run_id).unwrap();
+            assert!(!bps.contains(&2));
+            assert!(bps.contains(&3));
+
+            rt.controls.insert(test_run_id, FlowStepCommand::Skip);
+            assert_eq!(rt.controls.remove(&test_run_id), Some(FlowStepCommand::Skip));
+
+            rt.breakpoints.remove(&test_run_id);
+        }
+    }
+
+    #[test]
+    fn phase4_playwright_params_frames_assertions_and_serde_compat() {
+        let legacy_step: FlowStep = serde_json::from_str(r#"{"kind":"ai"}"#).unwrap();
+        assert!(legacy_step.model.is_empty());
+        assert_eq!(legacy_step.budget, 0);
+        assert!(legacy_step.access.is_none());
+
+        let legacy_flow: Flow = serde_json::from_str(r#"{"id":"f1","steps":[]}"#).unwrap();
+        assert!(legacy_flow.notify_mode.is_empty());
+        let legacy_trigger: FlowTrigger = serde_json::from_str(r#"{"kind":"cron"}"#).unwrap();
+        assert!(legacy_trigger.cron.is_empty());
+
+        let rich_step = FlowStep {
+            kind: "ai".into(),
+            prompt: "Summarize".into(),
+            model: "gpt-4o".into(),
+            budget: 12_000,
+            access: Some(crate::automation::agent::AgentAccess {
+                read_only: true,
+                ..Default::default()
+            }),
+            ..FlowStep::default()
+        };
+        let step_json = serde_json::to_value(&rich_step).unwrap();
+        assert_eq!(step_json["model"], "gpt-4o");
+        assert_eq!(step_json["budget"], 12_000);
+        assert_eq!(step_json["access"]["readOnly"], true);
+        let step_back: FlowStep = serde_json::from_value(step_json).unwrap();
+        assert_eq!(step_back, rich_step);
+
+        let flow = Flow {
+            name: "Iframe Search".into(),
+            notify_mode: "onChange".into(),
+            triggers: vec![FlowTrigger {
+                kind: "cron".into(),
+                cron: "0 9 * * 1-5".into(),
+                ..FlowTrigger::default()
+            }],
+            variables: BTreeMap::from([("query".into(), "rust".into())]),
+            variable_specs: vec![crate::automation::playbook::VariableSpec {
+                name: "query".into(),
+                label: "Query".into(),
+                kind: "text".into(),
+                default_value: "rust".into(),
+                required: true,
+                description: "Search term".into(),
+            }],
+            start_url: "https://example.com".into(),
+            steps: vec![
+                FlowStep {
+                    kind: "type".into(),
+                    target: Some(FlowTarget {
+                        css: "#search".into(),
+                        frame: "https://widgets.example".into(),
+                        ..FlowTarget::default()
+                    }),
+                    text: "{{query}}".into(),
+                    ..FlowStep::default()
+                },
+                FlowStep {
+                    kind: "assert".into(),
+                    assertion: Some(crate::automation::assert::AssertionSpec {
+                        kind: "textPresent".into(),
+                        text: "Results".into(),
+                        ..Default::default()
+                    }),
+                    ..FlowStep::default()
+                },
+                FlowStep {
+                    kind: "autofillPassword".into(),
+                    ..FlowStep::default()
+                },
+            ],
+            assertions: vec![crate::automation::assert::AssertionSpec {
+                kind: "urlMatch".into(),
+                pattern: "https://example.com/search*".into(),
+                ..Default::default()
+            }],
+            ..Flow::default()
+        };
+        let flow_json = serde_json::to_value(&flow).unwrap();
+        assert_eq!(flow_json["notifyMode"], "onChange");
+        assert_eq!(flow_json["triggers"][0]["cron"], "0 9 * * 1-5");
+
+        let script = playwright_script(&flow);
+        assert!(script.contains("const PARAMS = {"));
+        assert!(script.contains("\"query\": process.env.QUERY ?? \"rust\""));
+        assert!(script.contains("page.frameLocator(\"iframe[src*=\\\"https://widgets.example\\\"]\").locator(\"#search\").fill((PARAMS.query ?? \"\"))"));
+        assert!(script.contains("await expect(page.getByText(\"Results\").first()).toBeVisible();"));
+        assert!(script.contains("await expect(page).toHaveURL(new RegExp(\"^https://example\\\\.com/search.*$\", \"i\"));"));
+        assert!(script.contains("process.env.AUTOFILL_PASSWORD"));
     }
 }

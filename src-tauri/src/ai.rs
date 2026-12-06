@@ -1592,8 +1592,63 @@ fn read_anthropic_stream(
     })
 }
 
+/// A provider, model, and thinking effort to run one request against. Blank fields keep the saved setting.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ModelTarget {
+    pub provider: String,
+    pub model: String,
+    pub thinking: String,
+}
+
+/// A copy of `current` aimed at `target`. Nothing is saved and `current` is untouched.
+pub fn settings_with_target(
+    current: &settings::BrowserSettings,
+    target: &ModelTarget,
+) -> settings::BrowserSettings {
+    let mut next = current.clone();
+    let provider = target.provider.trim();
+    if !provider.is_empty() {
+        next.ai_provider = provider.to_string();
+    }
+    let model = target.model.trim();
+    let thinking = target.thinking.trim();
+    if model.is_empty() && thinking.is_empty() {
+        return next;
+    }
+    let slot = match provider_id(&next) {
+        "openai" => &mut next.ai_providers.openai,
+        "claude" => &mut next.ai_providers.claude,
+        "custom" => &mut next.ai_providers.custom,
+        _ => &mut next.ai_providers.local,
+    };
+    if !model.is_empty() {
+        slot.model = model.to_string();
+    }
+    if !thinking.is_empty() {
+        slot.thinking = thinking.to_string();
+    }
+    next
+}
+
 pub fn list_models(app: &AppHandle) -> Result<Vec<String>, String> {
-    let current = settings::get(app);
+    list_models_with(app, &settings::get(app))
+}
+
+/// Models offered by `provider` (blank means the saved provider), using that provider's saved endpoint and key.
+pub fn list_models_for_provider(app: &AppHandle, provider: &str) -> Result<Vec<String>, String> {
+    let target = ModelTarget {
+        provider: provider.to_string(),
+        ..ModelTarget::default()
+    };
+    list_models_with(app, &settings_with_target(&settings::get(app), &target))
+}
+
+fn list_models_with(
+    app: &AppHandle,
+    current: &settings::BrowserSettings,
+) -> Result<Vec<String>, String> {
+    let current = current.clone();
     let provider = provider_id(&current);
     let endpoint = endpoint_of(&current);
     if endpoint.is_empty() {
@@ -1798,13 +1853,14 @@ fn read_body(response: ureq::Response) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ChatMessage, ChatPart, ToolCall, ToolSpec, Usage, anthropic_body, anthropic_text,
-        anthropic_tool_reply, anthropic_tools_body, apply_output_limit, attach_thinking,
-        attach_tool_thinking, chat_tokens, chat_tools_require_reasoning_none, chat_url,
-        claude_models_url, fit_messages, fit_prompt, general_text_model, http_error, messages_url,
-        model_accepts_thinking, model_ids, model_page, models_url, openai_body, openai_text,
-        openai_tool_reply, openai_tools_body, read_anthropic_stream, read_openai_stream,
-        recent_text_models, text_chat_model, text_tokens, transport_error,
+        ChatMessage, ChatPart, ModelTarget, ToolCall, ToolSpec, Usage, anthropic_body,
+        anthropic_text, anthropic_tool_reply, anthropic_tools_body, apply_output_limit,
+        attach_thinking, attach_tool_thinking, chat_tokens, chat_tools_require_reasoning_none,
+        chat_url, claude_models_url, fit_messages, fit_prompt, general_text_model, http_error,
+        messages_url, model_accepts_thinking, model_ids, model_page, models_url, openai_body,
+        openai_text, openai_tool_reply, openai_tools_body, read_anthropic_stream,
+        read_openai_stream, recent_text_models, settings, settings_with_target, text_chat_model,
+        text_tokens, transport_error,
     };
 
     fn tool_history() -> (Vec<ChatMessage>, Vec<ToolSpec>) {
@@ -2270,6 +2326,35 @@ data: {\"type\":\"message_stop\"}\n";
                 output: 7
             }
         );
+    }
+
+    #[test]
+    fn settings_with_target_overrides_provider_without_mutating_source() {
+        let mut source = settings::BrowserSettings::default();
+        source.ai_provider = "openai".into();
+        let before = source.clone();
+        let target = ModelTarget {
+            provider: "claude".into(),
+            model: "claude-test".into(),
+            thinking: "high".into(),
+        };
+        let next = settings_with_target(&source, &target);
+        assert_eq!(next.ai_provider, "claude");
+        assert_eq!(next.ai_providers.claude.model, "claude-test");
+        assert_eq!(next.ai_providers.claude.thinking, "high");
+        assert_eq!(next.ai_providers.openai, before.ai_providers.openai);
+        assert_eq!(source, before);
+        let blank = settings_with_target(&source, &ModelTarget::default());
+        assert_eq!(blank, source);
+        let model_only = settings_with_target(
+            &source,
+            &ModelTarget {
+                model: "gpt-x".into(),
+                ..ModelTarget::default()
+            },
+        );
+        assert_eq!(model_only.ai_provider, "openai");
+        assert_eq!(model_only.ai_providers.openai.model, "gpt-x");
     }
 
     #[test]

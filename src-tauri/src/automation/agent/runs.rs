@@ -26,6 +26,30 @@ const MAX_STEPS_KEPT: usize = 400;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
+pub struct StepFeedback {
+    pub rating: i8,
+    pub note: String,
+    pub at: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentArtifact {
+    pub kind: String,
+    pub title: String,
+    pub dataset_id: String,
+    pub columns: Vec<String>,
+    pub rows_preview: Vec<serde_json::Map<String, serde_json::Value>>,
+    pub total_rows: usize,
+    pub path: String,
+    pub name: String,
+    pub mime: String,
+    pub preview: String,
+    pub data: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct AgentStep {
     /// `think`, `action`, `tool`, `approved`, `blocked`, `error`, `user` or `answer`.
     pub kind: String,
@@ -41,6 +65,13 @@ pub struct AgentStep {
     /// Model messages that existed before this user message, so an edit can rewind to it.
     /// Missing on older runs; those are found in the transcript instead.
     pub transcript_at: Option<u32>,
+    pub url: String,
+    pub tool_name: String,
+    pub flow_step_start: Option<u32>,
+    pub flow_step_end: Option<u32>,
+    pub turn_id: Option<u32>,
+    pub feedback: Option<StepFeedback>,
+    pub artifact: Option<AgentArtifact>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -77,6 +108,9 @@ fn default_page_navigation() -> bool {
     true
 }
 
+/// Most tabs one run may be limited to.
+const MAX_ALLOWED_TABS: usize = 64;
+
 /// What a run may reach. Tools outside it are not offered to the model.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
@@ -105,6 +139,13 @@ pub struct AgentAccess {
     pub notifications: bool,
     /// Use the mouse and keyboard outside the browser, when Settings also allows it.
     pub desktop: bool,
+    /// Trigger password manager autofill (such as Bitwarden) without reading passwords.
+    pub password_autofill: bool,
+    /// Restrict the run to read-only inspection and extraction tools.
+    pub read_only: bool,
+    /// When not empty, the only other tabs the run may switch to, read or list. Its own tab
+    /// and tabs it opens itself always stay reachable. Empty means every tab in the window.
+    pub allowed_tabs: Vec<u32>,
 }
 
 impl Default for AgentAccess {
@@ -122,6 +163,9 @@ impl Default for AgentAccess {
             scripts: false,
             notifications: true,
             desktop: false,
+            password_autofill: false,
+            read_only: false,
+            allowed_tabs: Vec::new(),
         }
     }
 }
@@ -133,6 +177,9 @@ impl AgentAccess {
             self.site.clear();
         }
         self.site = clip(self.site.trim(), 200);
+        let mut seen = std::collections::HashSet::new();
+        self.allowed_tabs.retain(|tab| *tab != 0 && seen.insert(*tab));
+        self.allowed_tabs.truncate(MAX_ALLOWED_TABS);
         self
     }
 
@@ -150,11 +197,50 @@ impl AgentAccess {
         self.memory &= parent.memory;
         self.scripts &= parent.scripts;
         self.notifications &= parent.notifications;
+        self.read_only |= parent.read_only;
+        if !parent.allowed_tabs.is_empty() {
+            self.allowed_tabs = parent.allowed_tabs.clone();
+        }
         self.helpers = false;
         self.desktop = false;
+        self.password_autofill = false;
         self
     }
 }
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ForkOrigin {
+    pub run_id: u32,
+    pub step_index: u32,
+    pub at_url: String,
+    pub mode: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ForkOptions {
+    pub prompt_override: Option<String>,
+    pub model: Option<String>,
+    pub autonomy: Option<String>,
+    pub access: Option<AgentAccess>,
+    pub tab_mode: String,
+    pub assertions: Option<Vec<crate::automation::assert::AssertionSpec>>,
+}
+
+/// One note on a parent run's message bus: a dispatch to a helper, a helper's result, or a steer.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct HelperMessage {
+    pub from_id: u32,
+    pub to_id: u32,
+    /// `dispatch`, `result`, `failed` or `steer`.
+    pub kind: String,
+    pub text: String,
+    pub at: u64,
+}
+
+const MAX_HELPER_MESSAGES: usize = 200;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -206,6 +292,32 @@ pub struct AgentRun {
     pub allowed_risks: Vec<String>,
     /// Sources the run cited while researching (URLs).
     pub sources: Vec<String>,
+    pub profile_id: String,
+    pub gold: bool,
+    pub rating: i8,
+    pub tags: Vec<String>,
+    pub injected_memory_ids: Vec<String>,
+    pub hard_stop: bool,
+    pub max_cost_usd: f64,
+    pub assertions: Vec<crate::automation::assert::AssertionSpec>,
+    pub verifications: Vec<crate::automation::assert::AssertionResult>,
+    pub promoted_flow_id: Option<String>,
+    #[serde(default)]
+    pub forked_from: Option<ForkOrigin>,
+    /// Provider override for this run (`openai`, `claude`, `custom`, `local`). Blank uses Settings.
+    #[serde(default)]
+    pub provider: String,
+    /// Thinking effort override (`low`, `medium`, `high`). Blank uses the provider's setting.
+    #[serde(default)]
+    pub thinking: String,
+    /// Set when this run is one lane of a model or tab comparison.
+    #[serde(default)]
+    pub arena_id: Option<String>,
+    #[serde(default)]
+    pub arena_label: Option<String>,
+    /// Dispatches, results and steers between this run and its helpers.
+    #[serde(default)]
+    pub messages: Vec<HelperMessage>,
 }
 
 impl AgentRun {
@@ -230,6 +342,21 @@ pub struct StartOptions {
     pub access: Option<AgentAccess>,
     /// Images and text files included with the opening message.
     pub attachments: Vec<AgentAttachment>,
+    pub max_steps: Option<u32>,
+    pub max_cost_usd: f64,
+    pub hard_stop: bool,
+    pub profile_id: String,
+    pub pinned_targets: Vec<crate::automation::driver::AgentPickedTarget>,
+    pub assertions: Vec<crate::automation::assert::AssertionSpec>,
+    pub max_verify_retries: u8,
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub thinking: String,
+    #[serde(default)]
+    pub arena_id: Option<String>,
+    #[serde(default)]
+    pub arena_label: Option<String>,
     #[serde(skip)]
     pub parent: Option<u32>,
 }
@@ -278,6 +405,14 @@ pub(super) struct RunState {
     rewind: Option<Edit>,
     /// Bumps when an edit restarts the run, so the old thread cannot finish over it.
     pub(super) epoch: u64,
+    pub pinned_targets: Vec<crate::automation::driver::AgentPickedTarget>,
+    pub current_turn: u32,
+    pub max_verify_retries: u8,
+    pub ephemeral_tab: bool,
+    pub turn_records: Vec<super::training::TurnRecord>,
+    pub pending_rejected_turn: Option<u32>,
+    /// The arena opened this run's tab, so picking a winner may close it.
+    pub arena_owns_tab: bool,
 }
 
 /// A submitted edit: replace this user message and drop everything after it.
@@ -314,6 +449,13 @@ impl RunState {
             page_left: false,
             rewind: None,
             epoch: 0,
+            pinned_targets: Vec::new(),
+            current_turn: 0,
+            max_verify_retries: 1,
+            ephemeral_tab: false,
+            turn_records: Vec::new(),
+            pending_rejected_turn: None,
+            arena_owns_tab: false,
         }
     }
 }
@@ -469,7 +611,18 @@ pub fn start_with(
         goal
     };
     let current = settings::get(app);
-    check_ready(app, &current)?;
+    let provider = clip(options.provider.trim(), 20);
+    let thinking = clip(options.thinking.trim(), 20);
+    check_ready(
+        app,
+        &ai::settings_with_target(
+            &current,
+            &ai::ModelTarget {
+                provider: provider.clone(),
+                ..ai::ModelTarget::default()
+            },
+        ),
+    )?;
     let info = tabs::tab_info(app, tab).ok_or("That tab is closed.")?;
     if current.ai_blocked(&info.url) {
         return Err(settings::AI_SITE_BLOCKED.into());
@@ -483,21 +636,32 @@ pub fn start_with(
         &options.autonomy
     });
     let mut model = clip(options.model.trim(), 120);
+    let mut provider = provider;
+    let mut thinking = thinking;
     let mut access = options.access.clone().unwrap_or_default().normalize();
     if access.sites == "site" && access.site.is_empty() {
         access.site = sleep_site_key(&info.url);
     }
     if let Some(parent) = options.parent
-        && let Some((level, parent_model, parent_access)) = with_run(parent, |state| {
-            (
-                state.run.autonomy.clone(),
-                state.run.model.clone(),
-                state.run.access.clone(),
-            )
-        })
+        && let Some((level, parent_model, parent_access, parent_provider, parent_thinking)) =
+            with_run(parent, |state| {
+                (
+                    state.run.autonomy.clone(),
+                    state.run.model.clone(),
+                    state.run.access.clone(),
+                    state.run.provider.clone(),
+                    state.run.thinking.clone(),
+                )
+            })
     {
         autonomy = policy::lower_autonomy(autonomy, &level);
-        if model.is_empty() {
+        if provider.is_empty() {
+            provider = parent_provider;
+            thinking = parent_thinking;
+            if model.is_empty() {
+                model = parent_model;
+            }
+        } else if model.is_empty() && provider == parent_provider {
             model = parent_model;
         }
         access = access.within(&parent_access);
@@ -516,6 +680,16 @@ pub fn start_with(
         })
         .take(6)
         .collect();
+    let max_steps = options
+        .max_steps
+        .map(|steps| steps.clamp(1, settings::MAX_AGENT_STEPS))
+        .unwrap_or(current.automation.max_steps);
+    let max_cost_usd = if options.max_cost_usd.is_finite() && options.max_cost_usd > 0.0 {
+        options.max_cost_usd
+    } else {
+        0.0
+    };
+    let profile_id = clip(options.profile_id.trim(), 80);
     let id = {
         let mut agents = lock();
         agents.next_run += 1;
@@ -528,7 +702,7 @@ pub fn start_with(
             goal: clip(goal, input_chars(&current)),
             status: "running".into(),
             started: now_ms(),
-            max_steps: current.automation.max_steps,
+            max_steps,
             autonomy: autonomy.into(),
             model,
             budget: options.budget,
@@ -541,12 +715,27 @@ pub fn start_with(
                 Vec::new()
             },
             access,
+            profile_id,
+            hard_stop: options.hard_stop,
+            max_cost_usd,
+            assertions: options.assertions,
+            provider,
+            thinking,
+            arena_id: options.arena_id.clone(),
+            arena_label: options.arena_label.clone(),
             ..AgentRun::default()
         });
         state.context_tabs = context_tabs;
         state.nav_domain = nav_domain;
         state.instructions = clip(options.instructions.trim(), input_chars(&current));
         state.opening_parts = prepared.parts.clone();
+        state.pinned_targets = options.pinned_targets;
+        state.max_verify_retries = if options.max_verify_retries > 0 {
+            options.max_verify_retries
+        } else {
+            1
+        };
+        state.ephemeral_tab = tabs::tab_info(app, tab).is_some_and(|t| t.ephemeral);
         state.working = true;
         let goal_text = state.run.goal.clone();
         let suffix = attach::step_suffix(&prepared);
@@ -644,12 +833,16 @@ pub fn continue_run(
         state.run.status = "running".into();
         state.run.finished = 0;
         state.run.approval = None;
+        state.run.verifications.clear();
         state.run.tab_id = tab;
-        state.run.max_steps = current.automation.max_steps;
+        if state.run.max_steps == 0 {
+            state.run.max_steps = current.automation.max_steps;
+        }
         state.stop = false;
         state.paused = false;
         state.answer = None;
         state.notes.clear();
+        state.ephemeral_tab = tabs::tab_info(app, tab).is_some_and(|t| t.ephemeral);
         // The result card unmounts once the run is active again. Keep that text in the chat
         // when no step already shows it, then record the follow-up under it.
         keep_result_visible(
@@ -794,7 +987,11 @@ pub fn end_idle_sessions(app: &AppHandle, idle_ms: u64) {
 
 fn trim_runs(agents: &mut Agents) {
     while agents.runs.len() > MAX_RUNS {
-        let Some(index) = agents.runs.iter().position(|state| !state.run.active()) else {
+        let Some(index) = agents
+            .runs
+            .iter()
+            .position(|state| !state.run.active() && !state.run.gold)
+        else {
             break;
         };
         agents.runs.remove(index);
@@ -828,6 +1025,77 @@ pub(super) fn active_children(id: u32) -> Vec<(u32, String)> {
         .filter(|state| state.run.parent == Some(id) && state.run.active())
         .map(|state| (state.run.id, state.run.goal.clone()))
         .collect()
+}
+
+/// Adds a message to a run, keeping the newest.
+fn push_message(run: &mut AgentRun, message: HelperMessage) {
+    run.messages.push(message);
+    if run.messages.len() > MAX_HELPER_MESSAGES {
+        let excess = run.messages.len() - MAX_HELPER_MESSAGES;
+        run.messages.drain(0..excess);
+    }
+}
+
+/// Records a dispatch, result or steer on a run's message bus.
+pub fn push_helper_message(app: &AppHandle, run_id: u32, mut msg: HelperMessage) {
+    if msg.at == 0 {
+        msg.at = now_ms();
+    }
+    msg.text = clip(&msg.text, 3000);
+    if with_run(run_id, |state| push_message(&mut state.run, msg)).is_some() {
+        emit(app);
+    }
+}
+
+/// Stops every active helper a run started. Returns how many were stopped.
+pub fn stop_children(app: &AppHandle, parent_id: u32) -> usize {
+    let ids = children(parent_id);
+    for id in &ids {
+        stop(app, *id);
+    }
+    ids.len()
+}
+
+/// Sends the user's note to every active helper of a run. Returns how many received it.
+pub fn steer_helpers(app: &AppHandle, parent_id: u32, text: &str) -> usize {
+    let text = clip(text.trim(), 3000);
+    if text.is_empty() {
+        return 0;
+    }
+    let ids = children(parent_id);
+    let mut sent = Vec::new();
+    for id in ids {
+        let delivered = with_run(id, |state| {
+            if !state.run.active() {
+                return false;
+            }
+            state.notes.push(format!("Message from the user: {text}"));
+            true
+        })
+        .unwrap_or(false);
+        if delivered {
+            sent.push(id);
+        }
+    }
+    if !sent.is_empty() {
+        with_run(parent_id, |state| {
+            for id in &sent {
+                push_message(
+                    &mut state.run,
+                    HelperMessage {
+                        from_id: parent_id,
+                        to_id: *id,
+                        kind: "steer".into(),
+                        text: text.clone(),
+                        at: now_ms(),
+                    },
+                );
+            }
+        });
+        wake();
+        emit(app);
+    }
+    sent.len()
 }
 
 pub fn stop(app: &AppHandle, id: u32) {
@@ -874,18 +1142,42 @@ fn stop_window(app: &AppHandle, window: &str) -> bool {
 }
 
 pub fn answer(app: &AppHandle, id: u32, approval: u32, allow: bool) {
-    with_run(id, |state| {
+    let rejected = with_run(id, |state| {
         if state
             .run
             .approval
             .as_ref()
             .is_some_and(|item| item.id == approval)
         {
+            let prompt = state
+                .run
+                .approval
+                .as_ref()
+                .map(|item| item.prompt.clone())
+                .unwrap_or_default();
             state.answer = Some((approval, Answer::Allow(allow)));
+            if !allow && !state.ephemeral_tab {
+                let turn_id = state
+                    .turn_records
+                    .last()
+                    .map(|r| r.turn_id)
+                    .unwrap_or_else(|| state.current_turn.max(1));
+                state.pending_rejected_turn = Some(turn_id);
+                return Some(snapshot_from_state(
+                    state,
+                    turn_id,
+                    "approval_denied",
+                    &prompt,
+                    "",
+                ));
+            }
         }
-    });
+        None
+    })
+    .flatten();
     wake();
     emit(app);
+    flush_rejected(app, rejected);
 }
 
 /// Answers the agent's question, or adds an instruction to a running agent.
@@ -967,7 +1259,7 @@ pub fn edit_message(
     for child in children(id) {
         stop(app, child);
     }
-    let (deferred, tab) = with_run(id, |state| {
+    let (deferred, tab, rejected) = with_run(id, |state| {
         if state.run.source != "agent" {
             return Err("MCP sessions can't be edited.".to_string());
         }
@@ -981,15 +1273,16 @@ pub fn edit_message(
         if state.working {
             state.rewind = Some(edit);
             state.stop = true;
-            return Ok((true, tab));
+            return Ok((true, tab, None));
         }
         let mut messages = std::mem::take(&mut state.transcript);
-        restart_from_edit(state, &mut messages, edit)?;
+        let rejected = restart_from_edit(state, &mut messages, edit)?;
         state.transcript = messages;
         state.working = true;
-        Ok((false, tab))
+        Ok((false, tab, rejected))
     })
     .ok_or("That run was removed.")??;
+    flush_rejected(app, rejected);
     if deferred {
         wake();
         emit_delta(app, id, "", "");
@@ -1013,29 +1306,133 @@ pub(super) enum TurnEnd {
 
 /// Stores the transcript and ends the turn, unless an edit is waiting. One lock, so an edit
 /// cannot land between "keep going" and "this run is idle".
-pub(super) fn end_turn(id: u32, messages: Vec<ChatMessage>) -> TurnEnd {
-    with_run(id, |state| {
+pub(super) fn end_turn(app: &AppHandle, id: u32, messages: Vec<ChatMessage>) -> TurnEnd {
+    let (outcome, rejected) = with_run(id, |state| {
         let mut messages = messages;
         if let Some(edit) = state.rewind.take()
-            && restart_from_edit(state, &mut messages, edit).is_ok()
+            && let Ok(rejected) = restart_from_edit(state, &mut messages, edit)
         {
             state.transcript = messages;
             state.working = true;
-            return TurnEnd::Resume;
+            return (TurnEnd::Resume, rejected);
         }
         state.transcript = messages;
         state.follow_up = None;
         state.working = false;
+        (
+            TurnEnd::Done {
+                already_finished: state.run.finished != 0,
+            },
+            None,
+        )
+    })
+    .unwrap_or((
         TurnEnd::Done {
-            already_finished: state.run.finished != 0,
-        }
-    })
-    .unwrap_or(TurnEnd::Done {
-        already_finished: true,
-    })
+            already_finished: true,
+        },
+        None,
+    ));
+    flush_rejected(app, rejected);
+    outcome
 }
 
-fn restart_from_edit(state: &mut RunState, messages: &mut Vec<ChatMessage>, edit: Edit) -> Result<(), String> {
+struct RejectedSnapshot {
+    run_id: u32,
+    turn_id: u32,
+    reason: &'static str,
+    url: String,
+    prompt_summary: String,
+    rejected_text: String,
+    rejected_calls: Vec<super::training::ToolCallRecord>,
+    note: String,
+}
+
+fn snapshot_from_state(
+    state: &RunState,
+    turn_id: u32,
+    reason: &'static str,
+    prompt_override: &str,
+    note: &str,
+) -> RejectedSnapshot {
+    let rec = state
+        .turn_records
+        .iter()
+        .rev()
+        .find(|r| r.turn_id == turn_id)
+        .or_else(|| state.turn_records.last());
+    let url = rec
+        .map(|r| r.url.clone())
+        .filter(|u| !u.is_empty())
+        .or_else(|| {
+            state
+                .run
+                .steps
+                .iter()
+                .rev()
+                .find(|s| !s.url.is_empty())
+                .map(|s| s.url.clone())
+        })
+        .unwrap_or_else(|| state.run.start_url.clone());
+    let prompt_summary = if !prompt_override.trim().is_empty() {
+        clip(prompt_override.trim(), 500)
+    } else if let Some(r) = rec
+        && !r.compact_observation.trim().is_empty()
+    {
+        clip(&r.compact_observation, 500)
+    } else {
+        clip(&state.run.goal, 500)
+    };
+    let rejected_text = rec
+        .map(|r| r.assistant_text.clone())
+        .filter(|t| !t.trim().is_empty())
+        .or_else(|| {
+            state
+                .run
+                .steps
+                .iter()
+                .rev()
+                .find(|s| {
+                    matches!(s.kind.as_str(), "think" | "answer" | "action" | "error")
+                        && !s.text.is_empty()
+                })
+                .map(|s| s.text.clone())
+        })
+        .unwrap_or_default();
+    let rejected_calls = rec.map(|r| r.tool_calls.clone()).unwrap_or_default();
+    RejectedSnapshot {
+        run_id: state.run.id,
+        turn_id,
+        reason,
+        url,
+        prompt_summary,
+        rejected_text,
+        rejected_calls,
+        note: note.to_string(),
+    }
+}
+
+fn flush_rejected(app: &AppHandle, snap: Option<RejectedSnapshot>) {
+    let Some(snap) = snap else {
+        return;
+    };
+    super::training::record_rejected_branch(
+        app,
+        snap.run_id,
+        snap.turn_id,
+        snap.reason,
+        &snap.url,
+        &snap.prompt_summary,
+        &snap.rejected_text,
+        snap.rejected_calls,
+        &snap.note,
+    );
+}
+
+fn restart_from_edit(
+    state: &mut RunState,
+    messages: &mut Vec<ChatMessage>,
+    edit: Edit,
+) -> Result<Option<RejectedSnapshot>, String> {
     let first = match edit.index {
         None => true,
         Some(index) => {
@@ -1068,6 +1465,35 @@ fn restart_from_edit(state: &mut RunState, messages: &mut Vec<ChatMessage>, edit
             .count(),
         None => state.run.steps.iter().filter(|step| step.kind == "action").count(),
     };
+    let min_flow_start = match edit.index {
+        Some(index) => state.run.steps[index + 1..]
+            .iter()
+            .filter_map(|step| step.flow_step_start)
+            .min(),
+        None => Some(0),
+    };
+    let rejected = if !state.ephemeral_tab {
+        let tail_steps = match edit.index {
+            Some(index) => state.run.steps.get(index + 1..).unwrap_or(&[]),
+            None => &state.run.steps[..],
+        };
+        if !tail_steps.is_empty() || !state.turn_records.is_empty() {
+            let turn_id = tail_steps
+                .iter()
+                .find_map(|s| s.turn_id)
+                .filter(|&t| t > 0)
+                .or_else(|| state.turn_records.last().map(|r| r.turn_id))
+                .unwrap_or_else(|| state.current_turn.max(1));
+            state.pending_rejected_turn = Some(turn_id);
+            let snap = snapshot_from_state(state, turn_id, "user_edit", &edit.text, "");
+            state.turn_records.retain(|r| r.turn_id < turn_id);
+            Some(snap)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     if let Some(index) = edit.index {
         state.run.steps.truncate(index + 1);
         state.run.steps[index].text = edit.text.clone();
@@ -1079,6 +1505,8 @@ fn restart_from_edit(state: &mut RunState, messages: &mut Vec<ChatMessage>, edit
     }
     if edit.index.is_none() {
         state.flow_steps.clear();
+    } else if let Some(flow_cut) = min_flow_start {
+        state.flow_steps.truncate(flow_cut as usize);
     } else if removed_actions > 0 {
         let keep = state.flow_steps.len().saturating_sub(removed_actions);
         state.flow_steps.truncate(keep);
@@ -1099,6 +1527,7 @@ fn restart_from_edit(state: &mut RunState, messages: &mut Vec<ChatMessage>, edit
     state.run.download = None;
     state.run.opened_tab = None;
     state.run.screen = None;
+    state.run.verifications.clear();
     state.run.finished = 0;
     state.run.status = "running".into();
     state.stop = false;
@@ -1109,7 +1538,7 @@ fn restart_from_edit(state: &mut RunState, messages: &mut Vec<ChatMessage>, edit
     state.pending_user_parts.clear();
     state.opening_parts.clear();
     state.epoch = state.epoch.wrapping_add(1);
-    Ok(())
+    Ok(rejected)
 }
 
 /// Drops model messages from this user turn onward. Earlier notes that shared its
@@ -1349,7 +1778,22 @@ pub fn cockpit(app: &AppHandle, id: u32, action: &str) -> Result<(), String> {
         }
         _ => return Err("Unknown cockpit action.".into()),
     };
-    let active = with_run(id, |state| state.run.active()).ok_or("That run was removed.")?;
+    let (active, rejected) = with_run(id, |state| {
+        let rejected = if action.trim() == "retry" && !state.ephemeral_tab {
+            let turn_id = state
+                .turn_records
+                .last()
+                .map(|r| r.turn_id)
+                .unwrap_or_else(|| state.current_turn.max(1));
+            state.pending_rejected_turn = Some(turn_id);
+            Some(snapshot_from_state(state, turn_id, "cockpit_retry", "", ""))
+        } else {
+            None
+        };
+        (state.run.active(), rejected)
+    })
+    .ok_or("That run was removed.")?;
+    flush_rejected(app, rejected);
     if active {
         reply(app, id, note, &[])
     } else {
@@ -1492,6 +1936,29 @@ pub(super) fn site_allowed(id: u32, url: &str) -> Result<(), String> {
     .unwrap_or(Ok(()))
 }
 
+/// Whether run `id` may use `tab`. An empty `allowed_tabs` list allows every tab. The run's
+/// current tab and tabs it opened itself are always allowed.
+pub(super) fn tab_allowed(id: u32, tab: u32) -> bool {
+    with_run(id, |state| {
+        let allowed = &state.run.access.allowed_tabs;
+        allowed.is_empty()
+            || allowed.contains(&tab)
+            || state.run.tab_id == tab
+            || state.opened.contains(&tab)
+    })
+    .unwrap_or(false)
+}
+
+/// Keeps `tab` reachable for a run limited to chosen tabs, such as the tab it is leaving.
+pub(super) fn keep_tab_allowed(id: u32, tab: u32) {
+    with_run(id, |state| {
+        let allowed = &mut state.run.access.allowed_tabs;
+        if !allowed.is_empty() && tab != 0 && !allowed.contains(&tab) {
+            allowed.push(tab);
+        }
+    });
+}
+
 /// Pauses the agent before its next action so the user can use the page.
 pub fn take_over(app: &AppHandle, id: u32) {
     with_run(id, |state| {
@@ -1627,16 +2094,782 @@ fn keep_result_visible(run: &mut AgentRun, result: &str, failed: bool, limit: us
 }
 
 pub(super) fn push_step(app: &AppHandle, id: u32, kind: &str, text: &str, detail: &str) {
+    push_step_meta(app, id, kind, text, detail, "", "", None, None);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn push_step_meta(
+    app: &AppHandle,
+    id: u32,
+    kind: &str,
+    text: &str,
+    detail: &str,
+    url: &str,
+    tool_name: &str,
+    flow_range: Option<(u32, u32)>,
+    transcript_at: Option<u32>,
+) {
     let settings = settings::get(app);
     let limit = match kind {
         "user" => input_chars(&settings),
         "think" | "answer" => output_chars(&settings),
         _ => 4_000,
     };
+    let mut item = step_within(kind, text, detail, limit);
+    item.url = clip(url.trim(), 500);
+    item.tool_name = clip(tool_name.trim(), 80);
+    if let Some((start, end)) = flow_range {
+        item.flow_step_start = Some(start);
+        item.flow_step_end = Some(end);
+    }
+    item.transcript_at = transcript_at;
     with_run(id, |state| {
-        add_step(&mut state.run, step_within(kind, text, detail, limit))
+        item.turn_id = Some(state.current_turn);
+        add_step(&mut state.run, item);
     });
     emit(app);
+}
+
+pub fn rate_step(
+    app: &AppHandle,
+    run_id: u32,
+    step_index: usize,
+    rating: i8,
+    note: String,
+    save_correction: bool,
+) -> Result<AgentRun, String> {
+    let rating = rating.clamp(-1, 1);
+    let note = clip(note.trim(), 800);
+    let (run, step_kind, step_text, step_url, injected_ids, rejected, turns_to_flush) =
+        with_run(run_id, |state| {
+            let Some(step) = state.run.steps.get_mut(step_index) else {
+                return Err("That step doesn't exist.".to_string());
+            };
+            if rating == 0 && note.is_empty() {
+                step.feedback = None;
+            } else {
+                step.feedback = Some(StepFeedback {
+                    rating,
+                    note: note.clone(),
+                    at: now_ms(),
+                });
+            }
+            let step_kind = step.kind.clone();
+            let step_text = step.text.clone();
+            let step_url = if step.url.is_empty() {
+                state.run.start_url.clone()
+            } else {
+                step.url.clone()
+            };
+            let step_turn_id = step.turn_id;
+            if step_kind == "answer" {
+                state.run.rating = rating;
+            }
+            let injected_ids = state.run.injected_memory_ids.clone();
+            let rejected = if rating == -1 && !state.ephemeral_tab {
+                let turn_id = step_turn_id
+                    .filter(|&t| t > 0)
+                    .or_else(|| state.turn_records.last().map(|r| r.turn_id))
+                    .unwrap_or_else(|| state.current_turn.max(1));
+                let mut snap =
+                    snapshot_from_state(state, turn_id, "thumbs_down", "", &note);
+                if !step_url.is_empty() {
+                    snap.url = step_url.clone();
+                }
+                if snap.rejected_text.is_empty() && !step_text.is_empty() {
+                    snap.rejected_text = step_text.clone();
+                }
+                Some(snap)
+            } else {
+                None
+            };
+            let turns_to_flush = if !state.ephemeral_tab && !state.turn_records.is_empty() {
+                Some(state.turn_records.clone())
+            } else {
+                None
+            };
+            Ok((
+                listed(state, true),
+                step_kind,
+                step_text,
+                step_url,
+                injected_ids,
+                rejected,
+                turns_to_flush,
+            ))
+        })
+        .ok_or("That run was removed.")??;
+    save(app);
+    emit(app);
+    flush_rejected(app, rejected);
+    if let Some(turns) = turns_to_flush {
+        let _ = super::training::save_trajectory(
+            app,
+            run_id,
+            &run.goal,
+            &run.start_url,
+            &run.source,
+            run.gold,
+            &turns,
+        );
+    }
+    if save_correction && !note.is_empty() {
+        let correction_text = if step_text.trim().is_empty() {
+            note.clone()
+        } else {
+            format!("Instead of \"{}\": {}", clip(step_text.trim(), 180), note)
+        };
+        let site = sleep_site_key(&step_url);
+        let _ = super::memory::save(
+            app,
+            super::memory::MemoryItem {
+                text: correction_text,
+                site,
+                category: "correction".into(),
+                source_url: step_url,
+                source_run: run_id,
+                source: "feedback".into(),
+                rating: if rating < 0 { 1 } else { i32::from(rating) },
+                ..super::memory::MemoryItem::default()
+            },
+        );
+    }
+    if step_kind == "answer" && rating != 0 && !injected_ids.is_empty() {
+        super::memory::record_outcome(app, &injected_ids, rating > 0);
+    }
+    Ok(run)
+}
+
+pub fn set_run_gold(app: &AppHandle, run_id: u32, gold: bool) -> Result<AgentRun, String> {
+    let (run, turns_to_flush) = with_run(run_id, |state| {
+        state.run.gold = gold;
+        let turns = if gold && !state.ephemeral_tab && !state.turn_records.is_empty() {
+            Some(state.turn_records.clone())
+        } else {
+            None
+        };
+        (listed(state, true), turns)
+    })
+    .ok_or("That run was removed.")?;
+    save(app);
+    emit(app);
+    if let Some(turns) = turns_to_flush {
+        let _ = super::training::save_trajectory(
+            app,
+            run_id,
+            &run.goal,
+            &run.start_url,
+            &run.source,
+            true,
+            &turns,
+        );
+    }
+    Ok(run)
+}
+
+/// Truncates a cloned transcript prefix to at most `limit` messages while ensuring no
+/// `Assistant { calls }` is left without its matching `ToolResult`s and no dangling `ToolResult`
+/// exists without its preceding `Assistant` call.
+pub(crate) fn snap_transcript_boundary(messages: &[ChatMessage], limit: usize) -> Vec<ChatMessage> {
+    let mut out: Vec<ChatMessage> = messages.iter().take(limit).cloned().collect();
+    loop {
+        let mut incomplete_at = None;
+        for (idx, msg) in out.iter().enumerate() {
+            let ChatMessage::Assistant { calls, .. } = msg else {
+                continue;
+            };
+            if calls.is_empty() {
+                continue;
+            }
+            let mut results_after = std::collections::HashSet::new();
+            for next in &out[idx + 1..] {
+                match next {
+                    ChatMessage::ToolResult { call_id, .. } => {
+                        results_after.insert(call_id.as_str());
+                    }
+                    ChatMessage::Assistant { .. } => break,
+                    ChatMessage::User(_) => {}
+                }
+            }
+            if !calls.iter().all(|c| results_after.contains(c.id.as_str())) {
+                incomplete_at = Some(idx);
+                break;
+            }
+        }
+        if let Some(cut) = incomplete_at {
+            out.truncate(cut);
+        } else {
+            break;
+        }
+    }
+    let mut active_calls = std::collections::HashSet::new();
+    let mut cleaned = Vec::with_capacity(out.len());
+    for msg in out {
+        match &msg {
+            ChatMessage::Assistant { calls, .. } => {
+                active_calls.clear();
+                for c in calls {
+                    active_calls.insert(c.id.clone());
+                }
+                cleaned.push(msg);
+            }
+            ChatMessage::ToolResult { call_id, .. } => {
+                if active_calls.remove(call_id) {
+                    cleaned.push(msg);
+                }
+            }
+            ChatMessage::User(_) => {
+                cleaned.push(msg);
+            }
+        }
+    }
+    cleaned
+}
+
+fn transcript_limit_for_step(
+    steps: &[AgentStep],
+    transcript: &[ChatMessage],
+    clamped_idx: usize,
+) -> usize {
+    if steps.is_empty() || transcript.is_empty() {
+        return 0;
+    }
+    let target = &steps[clamped_idx];
+    if target.kind == "user"
+        && let Some(at) = target.transcript_at
+    {
+        return (at as usize).min(transcript.len());
+    }
+    let max_turn = steps[..=clamped_idx]
+        .iter()
+        .filter_map(|s| s.turn_id)
+        .filter(|&t| t > 0)
+        .max();
+    let Some(t) = max_turn else {
+        if steps[..=clamped_idx].iter().all(|s| s.kind == "user") {
+            return 0;
+        }
+        return (transcript.len() * (clamped_idx + 1)) / steps.len().max(1);
+    };
+    let mut later_turns = std::collections::BTreeSet::new();
+    for s in &steps[clamped_idx + 1..] {
+        if let Some(tid) = s.turn_id
+            && tid > t
+        {
+            later_turns.insert(tid);
+        }
+    }
+    if later_turns.is_empty() {
+        return transcript.len();
+    }
+    let assistant_indices: Vec<usize> = transcript
+        .iter()
+        .enumerate()
+        .filter_map(|(i, m)| matches!(m, ChatMessage::Assistant { .. }).then_some(i))
+        .collect();
+    if assistant_indices.len() <= later_turns.len() {
+        return 0;
+    }
+    let mut cut = assistant_indices[assistant_indices.len() - later_turns.len()];
+    while cut > 1 && matches!(transcript[cut - 1], ChatMessage::User(_)) {
+        cut -= 1;
+    }
+    cut
+}
+
+/// Forks an existing run from `step_index`, creating a new independent run without mutating the source.
+pub fn fork_at(
+    app: &AppHandle,
+    run_id: u32,
+    step_index: usize,
+    options: ForkOptions,
+) -> Result<u32, String> {
+    let current = settings::get(app);
+    check_ready(app, &current)?;
+
+    struct ForkSource {
+        tab_id: u32,
+        window: String,
+        goal: String,
+        start_url: String,
+        autonomy: String,
+        model: String,
+        access: AgentAccess,
+        assertions: Vec<crate::automation::assert::AssertionSpec>,
+        budget: u64,
+        max_steps: u32,
+        max_cost_usd: f64,
+        hard_stop: bool,
+        profile_id: String,
+        instructions: String,
+        max_verify_retries: u8,
+        clamped_idx: usize,
+        at_url: String,
+        cloned_steps: Vec<AgentStep>,
+        cloned_flow_steps: Vec<FlowStep>,
+        snapped_transcript: Vec<ChatMessage>,
+    }
+
+    let src = with_run(run_id, |state| {
+        let clamped_idx = if state.run.steps.is_empty() {
+            0
+        } else {
+            step_index.min(state.run.steps.len() - 1)
+        };
+        let cloned_steps = if state.run.steps.is_empty() {
+            Vec::new()
+        } else {
+            state.run.steps[..=clamped_idx].to_vec()
+        };
+        let flow_end = cloned_steps
+            .iter()
+            .filter_map(|s| s.flow_step_end.or(s.flow_step_start))
+            .max()
+            .map(|end| (end as usize).min(state.flow_steps.len()))
+            .unwrap_or(0);
+        let cloned_flow_steps = state.flow_steps[..flow_end].to_vec();
+        let limit = transcript_limit_for_step(&state.run.steps, &state.transcript, clamped_idx);
+        let snapped_transcript = snap_transcript_boundary(&state.transcript, limit);
+        let at_url = cloned_steps
+            .iter()
+            .rev()
+            .find(|s| !s.url.trim().is_empty())
+            .map(|s| s.url.trim().to_string())
+            .unwrap_or_else(|| state.run.start_url.clone());
+        ForkSource {
+            tab_id: state.run.tab_id,
+            window: state.run.window.clone(),
+            goal: state.run.goal.clone(),
+            start_url: state.run.start_url.clone(),
+            autonomy: state.run.autonomy.clone(),
+            model: state.run.model.clone(),
+            access: state.run.access.clone(),
+            assertions: state.run.assertions.clone(),
+            budget: state.run.budget,
+            max_steps: state.run.max_steps,
+            max_cost_usd: state.run.max_cost_usd,
+            hard_stop: state.run.hard_stop,
+            profile_id: state.run.profile_id.clone(),
+            instructions: state.instructions.clone(),
+            max_verify_retries: state.max_verify_retries,
+            clamped_idx,
+            at_url,
+            cloned_steps,
+            cloned_flow_steps,
+            snapped_transcript,
+        }
+    })
+    .ok_or("That run was removed.")?;
+
+    let tab_mode = match options.tab_mode.trim() {
+        "current_tab" => "current_tab",
+        "replay_prefix" => "replay_prefix",
+        _ => "new_tab_at_url",
+    };
+
+    let autonomy = options
+        .autonomy
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(policy::autonomy)
+        .map(str::to_string)
+        .unwrap_or_else(|| src.autonomy.clone());
+    let model = options
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| clip(s, 120))
+        .unwrap_or_else(|| src.model.clone());
+    let mut access = options
+        .access
+        .map(AgentAccess::normalize)
+        .unwrap_or_else(|| src.access.clone());
+    let assertions = options.assertions.unwrap_or_else(|| src.assertions.clone());
+
+    let source_ephemeral = tabs::tab_info(app, src.tab_id).is_some_and(|t| t.ephemeral);
+    let target_window = if src.window.is_empty() {
+        tabs::focused_window(app)
+    } else {
+        src.window.clone()
+    };
+
+    let target_tab = match tab_mode {
+        "current_tab" => {
+            let info = tabs::tab_info(app, src.tab_id)
+                .ok_or("The source run's tab is closed.")?;
+            if run_for_tab(src.tab_id).is_some() {
+                return Err("An agent is already working in this tab.".into());
+            }
+            if current.ai_blocked(&info.url) {
+                return Err(settings::AI_SITE_BLOCKED.into());
+            }
+            src.tab_id
+        }
+        "replay_prefix" => {
+            if !src.start_url.trim().is_empty() && current.ai_blocked(&src.start_url) {
+                return Err(settings::AI_SITE_BLOCKED.into());
+            }
+            let open_url = if src.start_url.trim().is_empty() {
+                tabs::resolve(app, "about:blank")
+            } else {
+                tabs::resolve(app, src.start_url.trim())
+            };
+            let new_tab = tabs::open(
+                app,
+                tabs::OpenTab {
+                    window: target_window.clone(),
+                    ephemeral: source_ephemeral,
+                    ..tabs::OpenTab::new(open_url)
+                },
+            )?;
+            crate::automation::driver::wait_load(app, new_tab, Duration::from_secs(15));
+            crate::automation::flows::run_ephemeral_steps(
+                app,
+                new_tab,
+                &src.start_url,
+                &src.cloned_flow_steps,
+                access.password_autofill,
+            )?;
+            if let Some(info) = tabs::tab_info(app, new_tab)
+                && current.ai_blocked(&info.url)
+            {
+                return Err(settings::AI_SITE_BLOCKED.into());
+            }
+            new_tab
+        }
+        _ => {
+            if !src.at_url.trim().is_empty() && current.ai_blocked(&src.at_url) {
+                return Err(settings::AI_SITE_BLOCKED.into());
+            }
+            let open_url = if src.at_url.trim().is_empty() {
+                tabs::resolve(app, crate::paths::NEW_TAB)
+            } else {
+                tabs::resolve(app, src.at_url.trim())
+            };
+            let new_tab = tabs::open(
+                app,
+                tabs::OpenTab {
+                    window: target_window.clone(),
+                    ephemeral: source_ephemeral,
+                    ..tabs::OpenTab::new(open_url)
+                },
+            )?;
+            crate::automation::driver::wait_load(app, new_tab, Duration::from_secs(15));
+            new_tab
+        }
+    };
+
+    let tab_info = tabs::tab_info(app, target_tab).ok_or("That tab is closed.")?;
+    if current.ai_blocked(&tab_info.url) {
+        return Err(settings::AI_SITE_BLOCKED.into());
+    }
+    if run_for_tab(target_tab).is_some() {
+        return Err("An agent is already working in this tab.".into());
+    }
+    if access.sites == "site" && access.site.is_empty() {
+        access.site = sleep_site_key(&tab_info.url);
+    }
+    let nav_domain = if access.page_navigation {
+        String::new()
+    } else {
+        crate::paths::site_of(&tab_info.url)
+    };
+
+    let prompt_override = options
+        .prompt_override
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| clip(s, input_chars(&current)));
+
+    let mut cloned_steps = src.cloned_steps;
+    let mut goal = src.goal;
+    let follow_up = match (prompt_override, src.snapped_transcript.is_empty()) {
+        (Some(text), true) => {
+            goal = text.clone();
+            if let Some(first) = cloned_steps.first_mut()
+                && first.kind == "user"
+            {
+                first.text = text;
+            } else {
+                let mut user = step_within("user", &text, "", input_chars(&current));
+                user.transcript_at = Some(0);
+                cloned_steps.insert(0, user);
+            }
+            None
+        }
+        (Some(text), false) => {
+            let mut user = step_within("user", &text, "", input_chars(&current));
+            user.transcript_at = Some(src.snapped_transcript.len() as u32);
+            user.url = clip(&tab_info.url, 500);
+            cloned_steps.push(user);
+            Some(text)
+        }
+        (None, false) => Some(
+            "Continue from this forked checkpoint based on the current page state.".to_string(),
+        ),
+        (None, true) => None,
+    };
+
+    let mut sources = Vec::new();
+    for step in &cloned_steps {
+        let u = step.url.trim();
+        if (u.starts_with("http://") || u.starts_with("https://"))
+            && !sources.iter().any(|item: &String| item.eq_ignore_ascii_case(u))
+        {
+            sources.push(clip(u, 500));
+        }
+    }
+    if (tab_info.url.starts_with("http://") || tab_info.url.starts_with("https://"))
+        && !sources
+            .iter()
+            .any(|item| item.eq_ignore_ascii_case(&tab_info.url))
+    {
+        sources.push(clip(&tab_info.url, 500));
+    }
+
+    let actions_count = cloned_steps
+        .iter()
+        .filter(|s| s.kind == "action")
+        .count() as u32;
+    let start_url = if tab_info.url.is_empty() {
+        src.start_url
+    } else {
+        tab_info.url.clone()
+    };
+
+    let new_id = {
+        let mut agents = lock();
+        agents.next_run += 1;
+        let id = agents.next_run;
+        let mut state = RunState::new(AgentRun {
+            id,
+            source: "agent".into(),
+            tab_id: target_tab,
+            window: tab_info.window,
+            goal,
+            status: "running".into(),
+            steps: cloned_steps,
+            started: now_ms(),
+            actions: actions_count,
+            max_steps: if src.max_steps > 0 {
+                src.max_steps
+            } else {
+                current.automation.max_steps
+            },
+            autonomy,
+            model,
+            budget: src.budget,
+            flow_steps: src.cloned_flow_steps.len() as u32,
+            start_url,
+            access,
+            sources,
+            profile_id: src.profile_id,
+            hard_stop: src.hard_stop,
+            max_cost_usd: src.max_cost_usd,
+            assertions,
+            forked_from: Some(ForkOrigin {
+                run_id,
+                step_index: src.clamped_idx as u32,
+                at_url: src.at_url,
+                mode: tab_mode.to_string(),
+            }),
+            ..AgentRun::default()
+        });
+        state.transcript = src.snapped_transcript;
+        state.flow_steps = src.cloned_flow_steps;
+        state.instructions = src.instructions;
+        state.follow_up = follow_up;
+        state.nav_domain = nav_domain;
+        state.max_verify_retries = src.max_verify_retries;
+        state.ephemeral_tab = tab_info.ephemeral;
+        state.working = true;
+        agents.runs.push(state);
+        trim_runs(&mut agents);
+        id
+    };
+
+    tabs::set_automated(app, target_tab, true);
+    emit(app);
+    save(app);
+    run_loop::spawn(app, new_id);
+    Ok(new_id)
+}
+
+pub fn set_last_artifact(id: u32, artifact: AgentArtifact) {
+    with_run(id, |state| {
+        if let Some(last) = state.run.steps.last_mut() {
+            last.artifact = Some(artifact);
+        }
+    });
+}
+
+pub fn set_assertions(
+    app: &AppHandle,
+    run_id: u32,
+    assertions: Vec<crate::automation::assert::AssertionSpec>,
+) -> Result<AgentRun, String> {
+    let run = with_run(run_id, |state| {
+        state.run.assertions = assertions;
+        listed(state, true)
+    })
+    .ok_or("That run was removed.")?;
+    save(app);
+    emit(app);
+    Ok(run)
+}
+
+pub fn set_verifications(
+    app: &AppHandle,
+    run_id: u32,
+    results: Vec<crate::automation::assert::AssertionResult>,
+) {
+    let updated = with_run(run_id, |state| {
+        state.run.verifications = results;
+    })
+    .is_some();
+    if updated {
+        save(app);
+        emit(app);
+    }
+}
+
+pub fn set_promoted_flow(app: &AppHandle, run_id: u32, flow_id: String) {
+    let updated = with_run(run_id, |state| {
+        state.run.promoted_flow_id = Some(flow_id);
+    })
+    .is_some();
+    if updated {
+        save(app);
+        emit(app);
+    }
+}
+
+fn slice_flow_from_state(
+    state: &RunState,
+    step_indices: Option<&[usize]>,
+) -> (
+    String,
+    String,
+    Vec<FlowStep>,
+    Vec<crate::automation::assert::AssertionSpec>,
+) {
+    let steps = match step_indices {
+        None => state.flow_steps.clone(),
+        Some(indices) => {
+            let mut sorted = indices.to_vec();
+            sorted.sort_unstable();
+            sorted.dedup();
+            let mut out = Vec::new();
+            for index in sorted {
+                let Some(step) = state.run.steps.get(index) else {
+                    continue;
+                };
+                if let (Some(start), Some(end)) = (step.flow_step_start, step.flow_step_end) {
+                    let start = (start as usize).min(state.flow_steps.len());
+                    let end = (end as usize).min(state.flow_steps.len());
+                    if end > start {
+                        out.extend(state.flow_steps[start..end].iter().cloned());
+                    }
+                }
+            }
+            out
+        }
+    };
+    (
+        state.run.goal.clone(),
+        state.run.start_url.clone(),
+        steps,
+        state.run.assertions.clone(),
+    )
+}
+
+pub fn slice_flow_steps(
+    run_id: u32,
+    step_indices: Option<&[usize]>,
+) -> Result<
+    (
+        String,
+        String,
+        Vec<FlowStep>,
+        Vec<crate::automation::assert::AssertionSpec>,
+    ),
+    String,
+> {
+    with_run(run_id, |state| slice_flow_from_state(state, step_indices))
+        .ok_or_else(|| "That run was removed.".to_string())
+}
+
+pub(super) fn latest_dataset_rows(
+    app: &AppHandle,
+    steps: &[AgentStep],
+) -> Vec<serde_json::Map<String, serde_json::Value>> {
+    let dataset_id = steps.iter().rev().find_map(|step| {
+        step.artifact
+            .as_ref()
+            .filter(|artifact| !artifact.dataset_id.is_empty())
+            .map(|artifact| artifact.dataset_id.clone())
+    });
+    let Some(id) = dataset_id else {
+        return Vec::new();
+    };
+    let Ok(dataset) = crate::automation::extract::get(app, &id) else {
+        return Vec::new();
+    };
+    dataset
+        .data
+        .into_iter()
+        .map(|row| {
+            row.into_iter()
+                .map(|(key, value)| (key, serde_json::Value::String(value)))
+                .collect()
+        })
+        .collect()
+}
+
+pub fn run_assertions(
+    app: &AppHandle,
+    run_id: u32,
+    one: Option<crate::automation::assert::AssertionSpec>,
+) -> Result<Vec<crate::automation::assert::AssertionResult>, String> {
+    let (tab, output, steps, assertions) = with_run(run_id, |state| {
+        let output = if !state.run.result.is_empty() {
+            state.run.result.clone()
+        } else {
+            state
+                .run
+                .steps
+                .iter()
+                .rev()
+                .find(|step| matches!(step.kind.as_str(), "answer" | "think") && !step.text.is_empty())
+                .map(|step| step.text.clone())
+                .unwrap_or_default()
+        };
+        (
+            state.run.tab_id,
+            output,
+            state.run.steps.clone(),
+            state.run.assertions.clone(),
+        )
+    })
+    .ok_or_else(|| "That run was removed.".to_string())?;
+    let rows = latest_dataset_rows(app, &steps);
+    let ctx = crate::automation::assert::EvalContext {
+        app,
+        tab,
+        output: &output,
+        rows: &rows,
+    };
+    let results = match &one {
+        Some(spec) => vec![crate::automation::assert::evaluate_one(&ctx, spec)],
+        None => crate::automation::assert::evaluate_all(&ctx, &assertions),
+    };
+    if one.is_none() {
+        set_verifications(app, run_id, results.clone());
+    }
+    Ok(results)
 }
 
 pub(super) fn set_last_thumb(id: u32, thumb: String) {
@@ -1798,6 +3031,37 @@ pub(super) fn halted(id: u32) -> bool {
         state.stop || state.run.finished != 0 || !state.run.active()
     })
     .unwrap_or(true)
+}
+
+pub(super) fn wait_for_finish(
+    app: &AppHandle,
+    id: u32,
+    stop_flag: &std::sync::atomic::AtomicBool,
+    timeout: Duration,
+) -> Option<AgentRun> {
+    let deadline = std::time::Instant::now() + timeout;
+    let mut guard = lock();
+    loop {
+        if let Some(state) = guard.runs.iter().find(|s| s.run.id == id)
+            && !state.run.active()
+        {
+            return Some(listed(state, true));
+        }
+        if stop_flag.load(std::sync::atomic::Ordering::Relaxed) {
+            drop(guard);
+            stop(app, id);
+            return run_detail(id);
+        }
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            drop(guard);
+            stop(app, id);
+            return run_detail(id);
+        }
+        let wait = (deadline - now).min(Duration::from_millis(500));
+        let (next, _) = shared().1.wait_timeout(guard, wait).expect("agents lock");
+        guard = next;
+    }
 }
 
 pub(super) fn halt(id: u32) -> Result<(), String> {
@@ -2017,6 +3281,16 @@ fn finish_at(app: &AppHandle, id: u32, epoch: Option<u64>, status: &str, result:
                 clip(&goal, 120),
                 clip(&result, 3000)
             ));
+            push_message(
+                &mut state.run,
+                HelperMessage {
+                    from_id: id,
+                    to_id: parent,
+                    kind: if status == "done" { "result" } else { "failed" }.into(),
+                    text: clip(&result, 3000),
+                    at: now_ms(),
+                },
+            );
         });
     }
     if source == "agent"
@@ -2042,6 +3316,210 @@ fn finish_at(app: &AppHandle, id: u32, epoch: Option<u64>, status: &str, result:
     if source == "agent" {
         save(app);
     }
+}
+
+/// One lane of an arena: a model (or a tab) to run the same prompt against.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ArenaEntry {
+    pub label: String,
+    pub provider: String,
+    pub model: String,
+    pub thinking: String,
+    /// The tab a `tabs` arena lane works in.
+    pub tab_id: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArenaSession {
+    pub arena_id: String,
+    pub mode: String,
+    pub run_ids: Vec<u32>,
+}
+
+const MAX_ARENA_LANES: usize = 4;
+
+fn new_arena_id() -> String {
+    static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let count = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("arena-{}-{count}", now_ms())
+}
+
+/// Runs one prompt in several lanes at once. `models` mode opens a background copy of `tab_id`'s
+/// page per lane, so no two runs share a tab. `tabs` mode runs each lane in its own `tab_id`.
+pub fn start_arena(
+    app: &AppHandle,
+    tab_id: u32,
+    goal: &str,
+    entries: Vec<ArenaEntry>,
+    mode: &str,
+    options: Option<StartOptions>,
+) -> Result<ArenaSession, String> {
+    let mode = if mode.trim() == "tabs" { "tabs" } else { "models" };
+    if entries.len() < 2 || entries.len() > MAX_ARENA_LANES {
+        return Err(format!("Pick 2 to {MAX_ARENA_LANES} lanes to compare."));
+    }
+    if goal.trim().is_empty() {
+        return Err("Describe what the agents should do.".into());
+    }
+    let base = options.unwrap_or_default();
+    // Where each lane works, and whether the arena opened the tab.
+    let mut lanes: Vec<(u32, bool)> = Vec::new();
+    let mut opened: Vec<u32> = Vec::new();
+    let undo = |opened: &[u32], started: &[u32]| {
+        for run in started {
+            stop(app, *run);
+        }
+        for tab in opened {
+            let _ = tabs::close_tab(app, *tab);
+        }
+    };
+    if mode == "tabs" {
+        for entry in &entries {
+            let tab = entry.tab_id.ok_or("Pick a tab for every lane.")?;
+            if lanes.iter().any(|(other, _)| *other == tab) {
+                return Err("Each lane needs its own tab.".into());
+            }
+            if tabs::tab_info(app, tab).is_none() {
+                return Err("One of the chosen tabs is closed.".into());
+            }
+            if run_for_tab(tab).is_some() {
+                return Err("An agent is already working in one of the chosen tabs.".into());
+            }
+            lanes.push((tab, false));
+        }
+    } else {
+        let info = tabs::tab_info(app, tab_id).ok_or("That tab is closed.")?;
+        let web = info.url.starts_with("http://") || info.url.starts_with("https://");
+        for _ in &entries {
+            match tabs::create_tab_on(
+                app,
+                &info.window,
+                if web { Some(info.url.clone()) } else { None },
+                true,
+                None,
+            ) {
+                Ok(tab) => {
+                    opened.push(tab);
+                    lanes.push((tab, true));
+                }
+                Err(error) => {
+                    undo(&opened, &[]);
+                    return Err(error);
+                }
+            }
+        }
+    }
+    let arena_id = new_arena_id();
+    let mut run_ids: Vec<u32> = Vec::new();
+    for (entry, (tab, owned)) in entries.iter().zip(lanes.iter()) {
+        let label = if entry.label.trim().is_empty() {
+            if entry.model.trim().is_empty() {
+                format!("Lane {}", run_ids.len() + 1)
+            } else {
+                entry.model.trim().to_string()
+            }
+        } else {
+            clip(entry.label.trim(), 60)
+        };
+        let lane = StartOptions {
+            provider: entry.provider.trim().to_string(),
+            model: entry.model.trim().to_string(),
+            thinking: entry.thinking.trim().to_string(),
+            arena_id: Some(arena_id.clone()),
+            arena_label: Some(label),
+            background: base.background || *owned,
+            parent: None,
+            ..base.clone()
+        };
+        match start_with(app, *tab, goal, lane) {
+            Ok(id) => {
+                with_run(id, |state| state.arena_owns_tab = *owned);
+                run_ids.push(id);
+            }
+            Err(error) => {
+                undo(&opened, &run_ids);
+                return Err(error);
+            }
+        }
+    }
+    emit(app);
+    Ok(ArenaSession {
+        arena_id,
+        mode: mode.into(),
+        run_ids,
+    })
+}
+
+fn arena_runs(arena_id: &str) -> Vec<AgentRun> {
+    lock()
+        .runs
+        .iter()
+        .filter(|state| state.run.arena_id.as_deref() == Some(arena_id))
+        .map(|state| state.run.clone())
+        .collect()
+}
+
+/// Stops every active lane of an arena. Returns how many were stopped.
+pub fn stop_arena(app: &AppHandle, arena_id: &str) -> usize {
+    let ids: Vec<u32> = arena_runs(arena_id)
+        .into_iter()
+        .filter(AgentRun::active)
+        .map(|run| run.id)
+        .collect();
+    for id in &ids {
+        stop(app, *id);
+    }
+    ids.len()
+}
+
+/// Marks one lane as the winner. Each other lane becomes a rejected example paired with the
+/// winner's answer for training. `close_losers` also stops them and closes tabs the arena opened.
+pub fn pick_arena_winner(
+    app: &AppHandle,
+    arena_id: &str,
+    winner_run_id: u32,
+    close_losers: bool,
+) -> Result<(), String> {
+    let lanes = arena_runs(arena_id);
+    let winner = lanes
+        .iter()
+        .find(|run| run.id == winner_run_id)
+        .ok_or("That run isn't part of this arena.")?;
+    let label = winner.arena_label.clone().unwrap_or_default();
+    for loser in lanes.iter().filter(|run| run.id != winner_run_id) {
+        let note = format!(
+            "Arena: lane {} ({}) was preferred over {} ({}).",
+            label,
+            if winner.model.is_empty() { &winner.provider } else { &winner.model },
+            loser.arena_label.clone().unwrap_or_default(),
+            if loser.model.is_empty() { &loser.provider } else { &loser.model },
+        );
+        super::training::record_rejected_branch(
+            app,
+            loser.id,
+            0,
+            "arena_loss",
+            &loser.start_url,
+            &loser.goal,
+            &loser.result,
+            Vec::new(),
+            &note,
+        );
+        super::training::complete_preference_pair(app, loser.id, 0, &winner.result, Vec::new());
+    }
+    if close_losers {
+        for loser in lanes.iter().filter(|run| run.id != winner_run_id) {
+            stop(app, loser.id);
+            let owned = with_run(loser.id, |state| state.arena_owns_tab).unwrap_or(false);
+            if owned && tabs::tab_info(app, loser.tab_id).is_some() {
+                let _ = tabs::close_tab(app, loser.tab_id);
+            }
+        }
+    }
+    emit(app);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2101,9 +3579,17 @@ mod tests {
     fn missing_page_navigation_stays_allowed() {
         let access: AgentAccess = serde_json::from_str("{}").expect("parse");
         assert!(access.page_navigation);
+        assert!(!access.password_autofill);
         let denied: AgentAccess =
-            serde_json::from_str(r#"{"pageNavigation":false}"#).expect("parse");
+            serde_json::from_str(r#"{"pageNavigation":false,"passwordAutofill":true}"#).expect("parse");
         assert!(!denied.page_navigation);
+        assert!(denied.password_autofill);
+        let child = AgentAccess {
+            password_autofill: true,
+            ..AgentAccess::default()
+        }
+        .within(&denied);
+        assert!(!child.password_autofill);
     }
 
     #[test]
@@ -2257,6 +3743,308 @@ mod tests {
         assert_eq!(message_keep(&steps, &messages, 0), 0);
         assert_eq!(message_keep(&steps, &messages, 1), 2);
         assert_eq!(message_keep(&steps, &messages, 2), 3);
+    }
+
+    #[test]
+    fn read_only_access_defaults_false_and_propagates_to_helpers() {
+        let access: AgentAccess = serde_json::from_str("{}").expect("parse");
+        assert!(!access.read_only);
+        let ro = AgentAccess {
+            read_only: true,
+            ..AgentAccess::default()
+        };
+        let child = AgentAccess::default().within(&ro);
+        assert!(child.read_only);
+    }
+
+    #[test]
+    fn helper_messages_and_arena_ids_stay_compatible_with_old_runs() {
+        let old: AgentRun = serde_json::from_str(r#"{"id":7,"goal":"g"}"#).expect("parse");
+        assert!(old.messages.is_empty());
+        assert_eq!(old.arena_id, None);
+        assert_eq!(old.arena_label, None);
+        assert!(old.provider.is_empty());
+        let mut run = AgentRun {
+            id: 8,
+            provider: "claude".into(),
+            arena_id: Some("arena-1".into()),
+            arena_label: Some("Claude".into()),
+            ..AgentRun::default()
+        };
+        push_message(
+            &mut run,
+            HelperMessage {
+                from_id: 9,
+                to_id: 8,
+                kind: "result".into(),
+                text: "done".into(),
+                at: 5,
+            },
+        );
+        let json = serde_json::to_value(&run).expect("serialize");
+        assert_eq!(json["arenaId"], "arena-1");
+        assert_eq!(json["messages"][0]["fromId"], 9);
+        assert_eq!(json["messages"][0]["kind"], "result");
+        let back: AgentRun = serde_json::from_value(json).expect("roundtrip");
+        assert_eq!(back.messages.len(), 1);
+        assert_eq!(back.messages[0].to_id, 8);
+        assert_eq!(back.arena_id.as_deref(), Some("arena-1"));
+        let options: StartOptions =
+            serde_json::from_str(r#"{"provider":"local","arenaId":"a"}"#).expect("options");
+        assert_eq!(options.provider, "local");
+        assert_eq!(options.arena_id.as_deref(), Some("a"));
+        let entry: ArenaEntry = serde_json::from_str(r#"{"label":"x","tabId":3}"#).expect("entry");
+        assert_eq!(entry.tab_id, Some(3));
+        assert!(entry.model.is_empty());
+    }
+
+    #[test]
+    fn helper_messages_keep_only_the_newest() {
+        let mut run = AgentRun::default();
+        for index in 0..(MAX_HELPER_MESSAGES as u64 + 20) {
+            push_message(
+                &mut run,
+                HelperMessage {
+                    at: index,
+                    ..HelperMessage::default()
+                },
+            );
+        }
+        assert_eq!(run.messages.len(), MAX_HELPER_MESSAGES);
+        assert_eq!(run.messages[0].at, 20);
+    }
+
+    #[test]
+    fn restart_from_edit_truncates_flow_steps_by_flow_range() {
+        use crate::automation::flows::{self, FlowStep};
+        let mut run = AgentRun::default();
+        run.goal = "old".into();
+        add_step(&mut run, stamped("old", 0));
+        let mut s1 = step("action", "Type and submit", "");
+        s1.flow_step_start = Some(0);
+        s1.flow_step_end = Some(2);
+        add_step(&mut run, s1);
+        add_step(&mut run, stamped("next", 2));
+        let mut s3 = step("tool", "Extract 5 rows", "");
+        s3.flow_step_start = Some(2);
+        s3.flow_step_end = Some(3);
+        add_step(&mut run, s3);
+
+        let mut state = RunState::new(run);
+        state.flow_steps = vec![
+            FlowStep { kind: "type".into(), ..flows::new_step() },
+            FlowStep { kind: "press".into(), ..flows::new_step() },
+            FlowStep { kind: "extract".into(), ..flows::new_step() },
+        ];
+        let mut messages = vec![
+            user_msg("Task: old"),
+            assistant("step1"),
+            user_msg("Follow-up from the user: next"),
+            assistant("step3"),
+        ];
+        restart_from_edit(
+            &mut state,
+            &mut messages,
+            Edit {
+                index: Some(2),
+                text: "changed".into(),
+            },
+        )
+        .expect("edit");
+        assert_eq!(state.flow_steps.len(), 2);
+    }
+
+    #[test]
+    fn trim_runs_keeps_gold_runs() {
+        let mut agents = Agents::default();
+        let mut gold_run = AgentRun {
+            id: 1,
+            status: "done".into(),
+            gold: true,
+            ..AgentRun::default()
+        };
+        gold_run.finished = 1;
+        agents.runs.push(RunState::new(gold_run));
+        for id in 2..=(MAX_RUNS as u32 + 5) {
+            let mut run = AgentRun {
+                id,
+                status: "done".into(),
+                ..AgentRun::default()
+            };
+            run.finished = 1;
+            agents.runs.push(RunState::new(run));
+        }
+        trim_runs(&mut agents);
+        assert_eq!(agents.runs.len(), MAX_RUNS);
+        assert!(agents.runs.iter().any(|state| state.run.id == 1 && state.run.gold));
+    }
+
+    #[test]
+    fn slice_flow_steps_respects_step_indices_and_order() {
+        use crate::automation::flows::{self, FlowStep};
+        let mut run = AgentRun::default();
+        run.goal = "Extract prices".into();
+        run.start_url = "https://shop.test".into();
+        let mut s0 = step("action", "Click search", "");
+        s0.flow_step_start = Some(0);
+        s0.flow_step_end = Some(2);
+        let mut s1 = step("think", "Thinking", "");
+        let mut s2 = step("tool", "Extract rows", "");
+        s2.flow_step_start = Some(2);
+        s2.flow_step_end = Some(3);
+        s1.url = "https://shop.test".into();
+        add_step(&mut run, s0);
+        add_step(&mut run, s1);
+        add_step(&mut run, s2);
+
+        let mut state = RunState::new(run);
+        state.flow_steps = vec![
+            FlowStep { kind: "click".into(), ..flows::new_step() },
+            FlowStep { kind: "type".into(), ..flows::new_step() },
+            FlowStep { kind: "extract".into(), ..flows::new_step() },
+        ];
+
+        let (goal, start_url, all_steps, _) = slice_flow_from_state(&state, None);
+        assert_eq!(goal, "Extract prices");
+        assert_eq!(start_url, "https://shop.test");
+        assert_eq!(all_steps.len(), 3);
+
+        let (_, _, subset, _) = slice_flow_from_state(&state, Some(&[2, 0, 2, 99]));
+        assert_eq!(subset.len(), 3);
+        assert_eq!(subset[0].kind, "click");
+        assert_eq!(subset[1].kind, "type");
+        assert_eq!(subset[2].kind, "extract");
+
+        let (_, _, only_extract, _) = slice_flow_from_state(&state, Some(&[2]));
+        assert_eq!(only_extract.len(), 1);
+        assert_eq!(only_extract[0].kind, "extract");
+    }
+
+    #[test]
+    fn snap_transcript_boundary_preserves_tool_call_pairs() {
+        use crate::ai::ToolCall;
+
+        let make_call = |id: &str| ToolCall {
+            id: id.into(),
+            name: "click".into(),
+            arguments: serde_json::json!({"ref": 1}),
+        };
+        let make_result = |id: &str| ChatMessage::ToolResult {
+            call_id: id.into(),
+            parts: vec![ChatPart::Text(format!("res {id}"))],
+        };
+
+        let messages = vec![
+            user_msg("Task: start"),
+            ChatMessage::Assistant {
+                text: "calling two".into(),
+                calls: vec![make_call("c1"), make_call("c2")],
+            },
+            make_result("c1"),
+            make_result("c2"),
+            ChatMessage::Assistant {
+                text: "calling one".into(),
+                calls: vec![make_call("c3")],
+            },
+            make_result("c3"),
+        ];
+
+        assert!(snap_transcript_boundary(&messages, 0).is_empty());
+        assert_eq!(snap_transcript_boundary(&messages, 1).len(), 1);
+        // Limit 2 or 3 cuts inside the [Assistant(c1,c2), c1, c2] group -> snaps back to len 1.
+        assert_eq!(snap_transcript_boundary(&messages, 2).len(), 1);
+        assert_eq!(snap_transcript_boundary(&messages, 3).len(), 1);
+        // Limit 4 includes the full [Assistant(c1,c2), c1, c2] group.
+        assert_eq!(snap_transcript_boundary(&messages, 4).len(), 4);
+        // Limit 5 cuts after Assistant(c3) without its ToolResult -> snaps back to 4.
+        assert_eq!(snap_transcript_boundary(&messages, 5).len(), 4);
+        // Limit 6 keeps everything.
+        assert_eq!(snap_transcript_boundary(&messages, 6).len(), 6);
+
+        // Dangling ToolResult with no preceding Assistant call is stripped.
+        let with_dangling = vec![make_result("orphan"), user_msg("Task: x")];
+        let snapped = snap_transcript_boundary(&with_dangling, 10);
+        assert_eq!(snapped.len(), 1);
+        assert!(matches!(snapped[0], ChatMessage::User(_)));
+    }
+
+    #[test]
+    fn fork_origin_serde_roundtrip() {
+        let origin = ForkOrigin {
+            run_id: 42,
+            step_index: 7,
+            at_url: "https://example.com/cart".into(),
+            mode: "replay_prefix".into(),
+        };
+        let val = serde_json::to_value(&origin).unwrap();
+        assert_eq!(val["runId"], 42);
+        assert_eq!(val["stepIndex"], 7);
+        assert_eq!(val["atUrl"], "https://example.com/cart");
+        assert_eq!(val["mode"], "replay_prefix");
+        let back: ForkOrigin = serde_json::from_value(val).unwrap();
+        assert_eq!(back, origin);
+
+        let legacy_run: AgentRun = serde_json::from_str(r#"{"id":1,"goal":"test"}"#).unwrap();
+        assert!(legacy_run.forked_from.is_none());
+
+        let forked_run = AgentRun {
+            id: 2,
+            forked_from: Some(origin.clone()),
+            ..AgentRun::default()
+        };
+        let run_val = serde_json::to_value(&forked_run).unwrap();
+        let run_back: AgentRun = serde_json::from_value(run_val).unwrap();
+        assert_eq!(run_back.forked_from, Some(origin));
+
+        let opts: ForkOptions = serde_json::from_str(
+            r#"{"promptOverride":"Try other tab","tabMode":"current_tab","model":"gpt-4o"}"#,
+        )
+        .unwrap();
+        assert_eq!(opts.prompt_override.as_deref(), Some("Try other tab"));
+        assert_eq!(opts.tab_mode, "current_tab");
+        assert_eq!(opts.model.as_deref(), Some("gpt-4o"));
+    }
+
+    #[test]
+    fn transcript_limit_for_step_tracks_turns_and_user_stamps() {
+        use crate::ai::ToolCall;
+
+        let call = |id: &str| ToolCall {
+            id: id.into(),
+            name: "click".into(),
+            arguments: serde_json::json!({}),
+        };
+        let mut s0 = stamped("open", 0);
+        s0.turn_id = Some(0);
+        let mut s1 = step("think", "t1", "");
+        s1.turn_id = Some(1);
+        let mut s2 = step("action", "a1", "");
+        s2.turn_id = Some(1);
+        let mut s3 = step("think", "t2", "");
+        s3.turn_id = Some(2);
+        let mut s4 = step("answer", "done", "");
+        s4.turn_id = Some(2);
+        let steps = vec![s0, s1, s2, s3, s4];
+
+        let transcript = vec![
+            user_msg("Task: open"),
+            ChatMessage::Assistant {
+                text: "t1".into(),
+                calls: vec![call("c1")],
+            },
+            ChatMessage::ToolResult {
+                call_id: "c1".into(),
+                parts: vec![ChatPart::Text("ok".into())],
+            },
+            assistant("done"),
+        ];
+
+        assert_eq!(transcript_limit_for_step(&steps, &transcript, 0), 0);
+        let mid_limit = transcript_limit_for_step(&steps, &transcript, 2);
+        assert_eq!(mid_limit, 3);
+        let snapped_mid = snap_transcript_boundary(&transcript, mid_limit);
+        assert_eq!(snapped_mid.len(), 3);
+        assert_eq!(transcript_limit_for_step(&steps, &transcript, 4), 4);
     }
 }
 

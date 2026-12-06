@@ -747,11 +747,7 @@ fn show_host_panel(app: &AppHandle, window: &str, loaded: &Loaded) -> Result<(),
     );
     reveal_panel_document(app, &label, &url);
     post_panel_chrome(app, &label, &layout);
-    if tabs::dock_expanded(app, window, &tabs::extension_panel_id(id))
-        && let Some(view) = app.get_webview(&label)
-    {
-        let _ = view.set_focus();
-    }
+    tabs::request_panel_view_focus(app, window, &tabs::extension_panel_id(id));
     Ok(())
 }
 
@@ -774,7 +770,7 @@ pub fn reopen_extension_panel(
         return show_host_panel(app, window, &loaded);
     }
     let url = crate::extensions::store_panel_url(app, id)?;
-    open_store_panel(app, window, id, url, edge, Some(width))
+    open_store_panel(app, window, id, url, edge, Some(width), false)
 }
 
 /// Creates the extension panel webview when this window does not have one yet.
@@ -807,6 +803,7 @@ pub fn reveal_panel_if_needed(app: &AppHandle, window: &str, extension_id: &str)
         .map(|current| current.to_string())
         .unwrap_or_default();
     if panel_document_ready(&current, &wanted) {
+        tabs::mark_panel_view_ready(app, &label);
         return;
     }
     if panel_loads()
@@ -1307,13 +1304,22 @@ fn ensure_child(app: &AppHandle, window: &str, label: &str, url: Url) -> Result<
     let host = app
         .get_window(window)
         .ok_or("The browser window is missing.")?;
-    let (r, g, b) = settings::popup_surface(app);
+    let is_panel = label.starts_with("cext-panel-");
+    if is_panel {
+        tabs::set_panel_view_loaded(label, false);
+    }
+    let surface = if is_panel {
+        settings::page_color(app)
+    } else {
+        let (r, g, b) = settings::popup_surface(app);
+        Color(r, g, b, 255)
+    };
     // The real page is a virtual host. Mapping that host has to exist before the navigation,
     // or WebView2 treats `*.ce-ext.localhost` as a refused connection and the document stays
     // on the error page.
     let blank = Url::parse("about:blank").map_err(|error| error.to_string())?;
     let mut builder = tabs::base_builder(app, label, WebviewUrl::External(blank))
-        .background_color(Color(r, g, b, 255))
+        .background_color(surface)
         .focused(false);
     if label.starts_with("cext-panel-") {
         // A store panel is a child webview, so WebView2 denies `chrome.windows.create` unless
@@ -1402,6 +1408,9 @@ struct PanelLoad {
     retries: u8,
     logged_content: bool,
     waiting: bool,
+    /// The user just opened this panel. Focus it once the extension document is showing,
+    /// the way a toolbar popup is focused after it loads.
+    focus_when_ready: bool,
 }
 
 fn panel_loads() -> &'static Mutex<HashMap<String, PanelLoad>> {
@@ -1457,6 +1466,9 @@ fn remember_panel_target(label: &str, url: &str, fresh: bool) {
     if let Some(load) = loads.get_mut(label) {
         let same = load.url == url;
         load.url = url.to_string();
+        if !same {
+            tabs::set_panel_view_loaded(label, false);
+        }
         if fresh || !same {
             load.retries = 0;
             load.logged_content = false;
@@ -1471,9 +1483,150 @@ fn remember_panel_target(label: &str, url: &str, fresh: bool) {
             retries: 0,
             logged_content: false,
             waiting: false,
+            focus_when_ready: false,
         },
     );
 }
+
+/// A store panel the user just opened should take the keyboard, same as its toolbar popup.
+fn request_panel_focus(label: &str) {
+    let mut loads = panel_loads().lock().expect("panel loads");
+    if let Some(load) = loads.get_mut(label) {
+        load.focus_when_ready = true;
+    }
+}
+
+/// Moves the keyboard into a store panel that was just opened.
+///
+/// The extension focuses its own field (Bitwarden does this without leaving an `autofocus`
+/// attribute). That caret only appears once this webview owns the keyboard. The toolbar click
+/// that opened the panel focuses the UI again as the command returns, so the handoff is
+/// repeated once that click has finished.
+fn focus_ready_panel(app: &AppHandle, label: &str) {
+    let wants = panel_loads()
+        .lock()
+        .expect("panel loads")
+        .get(label)
+        .is_some_and(|load| load.focus_when_ready);
+    if !wants || !panel_column_open(app, label) {
+        return;
+    }
+    let Some(view) = app.get_webview(label) else {
+        return;
+    };
+    let current = view.url().map(|url| url.to_string()).unwrap_or_default();
+    let ready =
+        panel_target_url(label).is_some_and(|wanted| panel_document_ready(&current, &wanted));
+    if !ready {
+        webview2::focus_child(&view);
+        return;
+    }
+    if let Some(load) = panel_loads().lock().expect("panel loads").get_mut(label) {
+        load.focus_when_ready = false;
+    }
+    handoff_panel_focus(app, label);
+    let app = app.clone();
+    let label = label.to_string();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(120));
+        let later = app.clone();
+        let _ = app.run_on_main_thread(move || handoff_panel_focus(&later, &label));
+    });
+}
+
+fn handoff_panel_focus(app: &AppHandle, label: &str) {
+    if !panel_column_open(app, label) {
+        return;
+    }
+    let Some(view) = app.get_webview(label) else {
+        return;
+    };
+    eprintln!("panel: focus {label}");
+    webview2::focus_child(&view);
+    let _ = view.eval(EXTENSION_PANEL_AUTOFOCUS_JS);
+}
+
+/// Puts the caret back on the control the extension already focused, or on one it marked.
+/// Retries while the page is still drawing that field. A newer handoff cancels the older timers.
+const EXTENSION_PANEL_AUTOFOCUS_JS: &str = r#"(function () {
+  var selector = "input:not([type=hidden]):not([disabled]), textarea:not([disabled]), select:not([disabled]), [contenteditable='true']";
+  var marker = "[autofocus], [appAutofocus], [bitAutofocus], [appautofocus], [bitautofocus]";
+  var gen = (window.__cePanelFocusGen || 0) + 1;
+  window.__cePanelFocusGen = gen;
+  function editable(el) {
+    return !!(el && el.matches && el.matches(selector));
+  }
+  function deep(node) {
+    var el = node;
+    while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
+    return el;
+  }
+  function shown(el) {
+    if (!el || el.disabled) return false;
+    var node = el;
+    while (node && node.nodeType === 1) {
+      var style = window.getComputedStyle(node);
+      if (style.display === "none" || style.visibility === "hidden") return false;
+      if (node.parentElement) node = node.parentElement;
+      else {
+        var root = node.getRootNode && node.getRootNode();
+        node = root && root.host ? root.host : null;
+      }
+    }
+    return !!(el.offsetWidth || el.offsetHeight || (el.getClientRects && el.getClientRects().length));
+  }
+  function marked(node) {
+    if (!node || !node.getAttribute) return false;
+    var names = ["autofocus", "appAutofocus", "bitAutofocus", "appautofocus", "bitautofocus"];
+    for (var i = 0; i < names.length; i++) {
+      var value = node.getAttribute(names[i]);
+      if (value == null) continue;
+      if (value === "false" || value === "0") return false;
+      return true;
+    }
+    return false;
+  }
+  function from(root) {
+    if (!root) return null;
+    if (editable(root)) return root;
+    if (root.querySelector) {
+      var inner = root.querySelector(selector);
+      if (inner) return inner;
+    }
+    if (root.shadowRoot) {
+      var hosted = root.shadowRoot.querySelector(selector);
+      if (hosted) return hosted;
+    }
+    var deepNodes = root.querySelectorAll ? root.querySelectorAll("*") : [];
+    for (var i = 0; i < deepNodes.length; i++) {
+      if (!deepNodes[i].shadowRoot) continue;
+      var shadowed = deepNodes[i].shadowRoot.querySelector(selector);
+      if (shadowed) return shadowed;
+    }
+    return null;
+  }
+  function place(el) {
+    if (!shown(el)) return false;
+    try { el.focus(); } catch (error) { return false; }
+    var active = deep(document.activeElement);
+    return active === el || !!(el.contains && el.contains(active));
+  }
+  function attempt() {
+    if (window.__cePanelFocusGen !== gen) return true;
+    var current = deep(document.activeElement);
+    if (editable(current)) return place(current);
+    var nodes = document.querySelectorAll(marker);
+    for (var i = 0; i < nodes.length; i++) {
+      if (!marked(nodes[i])) continue;
+      if (place(from(nodes[i]))) return true;
+    }
+    return false;
+  }
+  if (attempt()) return;
+  [50, 200, 600, 1200].forEach(function (delay) {
+    setTimeout(function () { attempt(); }, delay);
+  });
+})();"#;
 
 fn panel_column_open(app: &AppHandle, label: &str) -> bool {
     let Some((window, id)) = tabs::split_host_panel_label(label) else {
@@ -1510,6 +1663,7 @@ fn reveal_panel_document(app: &AppHandle, label: &str, url: &Url) {
             "panel: {label} already showing {current} at {}",
             panel_bounds(&view)
         );
+        tabs::mark_panel_view_ready(app, label);
         schedule_panel_content(app, label);
         return;
     }
@@ -1565,14 +1719,17 @@ fn check_panel_document(app: &AppHandle, label: &str) {
     let current = view.url().map(|url| url.to_string()).unwrap_or_default();
     let place = panel_bounds(&view);
     eprintln!("panel: check {label} at {place} url={current}");
-    if panel_is_parked(&view)
+    if tabs::panel_view_loaded(label)
+        && panel_is_parked(&view)
         && let Some((window, _)) = tabs::split_host_panel_label(label)
     {
         eprintln!("panel: {label} is off screen while its column is open");
         tabs::layout(app, &window);
     }
     if panel_document_ready(&current, &wanted) {
+        tabs::mark_panel_view_ready(app, label);
         repost_panel_chrome(app, label);
+        focus_ready_panel(app, label);
         schedule_panel_content(app, label);
         return;
     }
@@ -1587,6 +1744,8 @@ fn retry_panel_document(app: &AppHandle, label: &str, wanted: &str, current: &st
         };
         if load.retries >= PANEL_RETRIES {
             eprintln!("panel: gave up on {label} at {current}; wanted {wanted}");
+            drop(loads);
+            tabs::mark_panel_view_ready(app, label);
             return;
         }
         load.retries += 1;
@@ -1780,9 +1939,12 @@ fn settle_panel_navigation(app: &AppHandle, label: &str, success: bool, code: &s
     }
     eprintln!("panel: {label} navigation finished success={success} status={code} url={source}");
     if success && panel_document_ready(source, &wanted) {
+        tabs::mark_panel_view_ready(app, label);
         repost_panel_chrome(app, label);
+        focus_ready_panel(app, label);
         return;
     }
+    focus_ready_panel(app, label);
     if !success && (code == "CANCELED" || code == "CONNECTION_ABORTED") {
         eprintln!("panel: {label} navigation was cancelled");
         return;
@@ -1995,8 +2157,15 @@ fn open_called_side_panel(app: &AppHandle, label: &str) {
         return;
     };
     let window = surface_window(app, label);
-    if let Err(error) = open_store_panel(app, &window, &id, page, store_panel_edge(app, &id), None)
-    {
+    if let Err(error) = open_store_panel(
+        app,
+        &window,
+        &id,
+        page,
+        store_panel_edge(app, &id),
+        None,
+        true,
+    ) {
         eprintln!("panel: {error}");
     }
 }
@@ -3092,7 +3261,7 @@ fn apply_popup_chrome(app: &AppHandle, label: &str, action: &str, side: &str) {
             } else {
                 tabs::PanelEdge::Right
             };
-            if let Err(error) = open_store_panel(app, &window, &id, url, edge, None) {
+            if let Err(error) = open_store_panel(app, &window, &id, url, edge, None, true) {
                 eprintln!("panel: {error}");
             }
             crate::popup::close_level(app, label);
@@ -3202,7 +3371,7 @@ pub fn toggle_store_extension_panel(
         return Ok(false);
     }
     let url = crate::extensions::store_panel_url(app, id)?;
-    open_store_panel(app, window, id, url, store_panel_edge(app, id), None)?;
+    open_store_panel(app, window, id, url, store_panel_edge(app, id), None, true)?;
     Ok(true)
 }
 
@@ -3212,7 +3381,7 @@ pub fn place_store_extension_panel(app: &AppHandle, window: &str, id: &str) -> R
         return Ok(());
     }
     let url = crate::extensions::store_panel_url(app, id)?;
-    open_store_panel(app, window, id, url, store_panel_edge(app, id), None)?;
+    open_store_panel(app, window, id, url, store_panel_edge(app, id), None, false)?;
     Ok(())
 }
 
@@ -3316,6 +3485,7 @@ fn open_store_panel(
     url: Url,
     edge: tabs::PanelEdge,
     width_override: Option<f64>,
+    focus: bool,
 ) -> Result<(), String> {
     let url = store_panel_document(url);
     let label = tabs::host_panel_label(window, id);
@@ -3325,6 +3495,9 @@ fn open_store_panel(
         error
     })?;
     remember_panel_target(&label, url.as_str(), true);
+    if focus {
+        request_panel_focus(&label);
+    }
     let width = width_override
         .filter(|width| width.is_finite() && *width > 0.0)
         .unwrap_or_else(|| store_panel_width(app, id));
@@ -3340,6 +3513,9 @@ fn open_store_panel(
     );
     reveal_panel_document(app, &label, &url);
     post_store_panel_chrome(app, &label, edge, store_panel_resizable(app, id));
+    if focus {
+        focus_ready_panel(app, &label);
+    }
     Ok(())
 }
 
@@ -4089,8 +4265,20 @@ pub fn attach_webview(app: &AppHandle, webview: &Webview) {
     });
 }
 
+/// The browser's own React surface. Extension hosts and content scripts stay off it, so a
+/// failed extension load cannot paint its error page into the toast, the UI, or a menu.
+pub(crate) fn chrome_surface(label: &str) -> bool {
+    label == "ui"
+        || label.starts_with("ui-")
+        || label.starts_with("toast-")
+        || label.starts_with("popup-")
+}
+
 /// Maps package folders and installs `window.ce` on a webview that already has a core.
 pub fn prepare_core(app: &AppHandle, core: &ICoreWebView2, label: &str) {
+    if chrome_surface(label) {
+        return;
+    }
     crate::scripting::map_pyodide(app, core);
     sync_mappings(app, core, label);
     ensure_bridge(core, label);
@@ -4101,6 +4289,9 @@ fn refresh_webviews(app: &AppHandle) {
     let _ = cached_content(app);
     let labels: Vec<String> = app.webviews().keys().cloned().collect();
     for label in labels {
+        if chrome_surface(&label) {
+            continue;
+        }
         let Some(view) = app.get_webview(&label) else {
             continue;
         };
@@ -4283,7 +4474,18 @@ fn content_script(app: &AppHandle) -> String {
         }
     }
     let payload = serde_json::to_string(&entries).unwrap_or_else(|_| "[]".into());
-    format!("{CONTENT_JS_START}{payload}{CONTENT_JS_END}")
+    let origin = serde_json::to_string(&origin_prefix(&paths::app_origin(app)))
+        .unwrap_or_else(|_| "\"\"".into());
+    format!("{CONTENT_JS_START}{payload}; var appOrigin = {origin};\n{CONTENT_JS_END}")
+}
+
+/// `http://localhost:1420` with no path or fragment, so a document can be compared to the app.
+fn origin_prefix(url: &Url) -> String {
+    let host = url.host_str().unwrap_or("");
+    match url.port() {
+        Some(port) => format!("{}://{host}:{port}", url.scheme()),
+        None => format!("{}://{host}", url.scheme()),
+    }
 }
 
 /// Each WebView2 is its own Chromium window. A store popover, side panel, options page, or
@@ -5183,7 +5385,13 @@ const BRIDGE_JS: &str = r#"(function () {
 const CONTENT_JS_START: &str = r#"(function () {
   var scripts = "#;
 
-const CONTENT_JS_END: &str = r#";
+const CONTENT_JS_END: &str = r##"function browserSurface(href) {
+  if (appOrigin && (href === appOrigin || href.indexOf(appOrigin + "/") === 0 || href.indexOf(appOrigin + "?") === 0 || href.indexOf(appOrigin + "#") === 0)) return true;
+  var host = "";
+  try { host = new URL(href).hostname.toLowerCase(); } catch (error) { host = ""; }
+  if (host.endsWith(".ce-ext.localhost")) return true;
+  return href.indexOf("chrome-extension:") === 0 || href.indexOf("chrome-error:") === 0 || href.indexOf("edge-error:") === 0;
+}
   function matches(pattern, href) {
     if (pattern === "<all_urls>" || pattern === "*://*/*") return href.indexOf("http://") === 0 || href.indexOf("https://") === 0;
     var split = pattern.indexOf("://");
@@ -5209,6 +5417,7 @@ const CONTENT_JS_END: &str = r#";
     return url.pathname === path;
   }
   var href = String(location.href || "");
+  if (browserSurface(href)) return;
   for (var index = 0; index < scripts.length; index += 1) {
     var script = scripts[index];
     var patterns = script.matches || [];
@@ -5230,7 +5439,7 @@ const CONTENT_JS_END: &str = r#";
     }
   }
 })();
-"#;
+"##;
 
 #[cfg(test)]
 mod tests {
@@ -5474,6 +5683,17 @@ mod tests {
         assert_eq!(swapped.min_width, 400);
         assert_eq!(swapped.max_width, 400);
         assert_eq!(swapped.default_width, 400);
+    }
+
+    #[test]
+    fn extension_hosts_stay_off_browser_chrome() {
+        assert!(super::chrome_surface("ui"));
+        assert!(super::chrome_surface("ui-2"));
+        assert!(super::chrome_surface("toast-4"));
+        assert!(super::chrome_surface("popup-main-0"));
+        assert!(!super::chrome_surface("extpopup-main"));
+        assert!(!super::chrome_surface("tab-4"));
+        assert!(!super::chrome_surface("cext-panel-main-notes"));
     }
 
     #[test]

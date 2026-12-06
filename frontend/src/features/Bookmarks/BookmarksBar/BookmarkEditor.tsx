@@ -3,7 +3,7 @@ import { PopupFrame } from "@/components/PopupFrame";
 import { bookmarkEditorFrameStyle } from "@/lib/bookmark-size";
 import { findBookmark, addBookmark, updateBookmark, moveBookmark, closePopup, deleteBookmark, saveSettings } from "@/lib/browser-client";
 import { CHROME, CHROME_LIMITS, metric } from "@/lib/chrome-metrics";
-import { findBookmarkParent, findFolder, useBookmarksState, useSettingsState } from "@/lib/use-browser";
+import { bookmarkContains, findBookmarkParent, findFolder, useBookmarksState, useSettingsState } from "@/lib/use-browser";
 import { BookmarkEditorLastPlace, BookmarkNode, BookmarkTree } from "@type/browser";
 import { ChevronsDownUp, ChevronsUpDown, TrashIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
@@ -42,6 +42,27 @@ function placeBesideLast(tree: BookmarkTree | null, last: BookmarkEditorLastPlac
     return { parentId: folder.id, index };
   }
   return { parentId: "bar", index: tree.bar.children?.length ?? 0 };
+}
+
+/** Keeps the chosen slot when another row moves. `index` is the destination in the list from before the move. */
+function shiftPlaceForMove(place: BookmarkPlace, from: { parentId: string; index: number }, parentId: string, index: number): BookmarkPlace {
+  let next = place.index;
+  const inserted = from.parentId === parentId && from.index < index ? index - 1 : index;
+  if (place.parentId === from.parentId && from.index < next) {
+    next -= 1;
+  }
+  if (place.parentId === parentId && inserted <= next) {
+    next += 1;
+  }
+  return { parentId: place.parentId, index: Math.max(0, next) };
+}
+
+function moveLeavesRow(from: { parentId: string; index: number }, parentId: string, index: number) {
+  if (from.parentId !== parentId) {
+    return true;
+  }
+  const inserted = from.index < index ? index - 1 : index;
+  return inserted !== from.index;
 }
 
 /** Index the bookmark occupies after a move to `place`. Moving down in the same folder shifts the index back by one. */
@@ -339,10 +360,13 @@ export function BookmarkEditor({ url, title, batch }: BookmarkEditorProps) {
   cancelRef.current = cancel;
   const overlayOpen = useRef(false);
   overlayOpen.current = menu !== null || compose !== null;
+  /** A row in the place list is being dragged. Escape cancels that drag. */
+  const treeDrag = useRef(false);
+  const movingRow = useRef(false);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || overlayOpen.current) {
+      if (event.key !== "Escape" || event.defaultPrevented || overlayOpen.current || treeDrag.current) {
         return;
       }
       event.preventDefault();
@@ -406,6 +430,39 @@ export function BookmarkEditor({ url, title, batch }: BookmarkEditorProps) {
     } catch (reason) {
       setError(String(reason));
     }
+  };
+
+  const moveNode = (id: string, parentId: string, index: number) => {
+    if (movingRow.current || !tree || id === "bar" || id === "other" || id === bookmark?.id) {
+      return;
+    }
+    const from = findBookmarkParent(tree, id);
+    if (!from || !moveLeavesRow(from, parentId, index) || bookmarkContains(tree, id, parentId)) {
+      return;
+    }
+    const previous = place;
+    const shifted = previous ? shiftPlaceForMove(previous, from, parentId, index) : null;
+    if (shifted) {
+      setPlace(shifted);
+    }
+    movingRow.current = true;
+    void moveBookmark(id, parentId, index)
+      .then(() => setError(null))
+      .catch((reason: unknown) => {
+        setPlace((current) => {
+          if (!previous || !shifted || !current) {
+            return current;
+          }
+          if (current.parentId === shifted.parentId && current.index === shifted.index) {
+            return previous;
+          }
+          return current;
+        });
+        setError(String(reason));
+      })
+      .finally(() => {
+        movingRow.current = false;
+      });
   };
 
   const removeNode = async (node: BookmarkNode, parentId: string, index: number) => {
@@ -523,6 +580,10 @@ export function BookmarkEditor({ url, title, batch }: BookmarkEditorProps) {
               onListHeight={onListHeight}
               onRowMenu={onRowMenu}
               onBlankMenu={onBlankMenu}
+              onMove={moveNode}
+              onDragActive={(active) => {
+                treeDrag.current = active;
+              }}
               expandRequest={expandRequest}
               foldRequest={foldRequest}
               onFoldersOpen={onFoldersOpen}

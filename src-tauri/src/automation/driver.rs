@@ -2,11 +2,13 @@
 //! thread, so run these from a worker thread.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
+use image::GenericImageView;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tauri::{AppHandle, Webview};
@@ -100,6 +102,8 @@ pub struct ElementInfo {
     pub payment: bool,
     pub editable: bool,
     pub file: bool,
+    pub password_reveal: bool,
+    pub autofill_ui: bool,
     pub r#ref: Option<u32>,
 }
 
@@ -375,6 +379,7 @@ pub fn fractions(app: &AppHandle, id: u32, x: f64, y: f64) -> Option<(f64, f64)>
 #[serde(default)]
 pub struct FrameBox {
     pub host: String,
+    pub protocol: String,
     pub x: f64,
     pub y: f64,
     pub width: f64,
@@ -913,6 +918,280 @@ pub fn pick_element(app: &AppHandle, id: u32) -> Result<Option<Value>, String> {
     Ok(if value.is_null() { None } else { Some(value) })
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentPickedTarget {
+    pub id: String,
+    pub mode: String,
+    pub label: String,
+    pub url: String,
+    pub r#ref: Option<u32>,
+    pub target: Option<crate::automation::flows::FlowTarget>,
+    pub html: String,
+    pub thumb: Option<String>,
+    pub extract_spec: Option<crate::automation::extract::ExtractSpec>,
+    pub preview_rows: Vec<serde_json::Map<String, Value>>,
+}
+
+fn next_pick_id() -> String {
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("pick-{}-{seq}", crate::automation::now_ms())
+}
+
+/// Captures a clipped JPEG thumbnail (max width 280px) as a `data:image/jpeg;base64,...` URL.
+/// Coordinates `(x, y, width, height)` are in CSS viewport pixels.
+pub fn capture_clipped_thumb(
+    app: &AppHandle,
+    id: u32,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> Option<String> {
+    if !x.is_finite()
+        || !y.is_finite()
+        || !width.is_finite()
+        || !height.is_finite()
+        || width <= 0.0
+        || height <= 0.0
+    {
+        return None;
+    }
+    let mut cx = x;
+    let mut cy = y;
+    let mut cw = width;
+    let mut ch = height;
+    if cx < 0.0 {
+        cw += cx;
+        cx = 0.0;
+    }
+    if cy < 0.0 {
+        ch += cy;
+        cy = 0.0;
+    }
+    if cw < 2.0 || ch < 2.0 {
+        return None;
+    }
+
+    let (sx, sy, dpr) = evaluate_world(
+        app,
+        id,
+        "({ sx: window.scrollX || 0, sy: window.scrollY || 0, dpr: window.devicePixelRatio || 1 })",
+        CALL_TIMEOUT,
+    )
+    .ok()
+    .map(|v| {
+        (
+            v.get("sx").and_then(Value::as_f64).unwrap_or(0.0).max(0.0),
+            v.get("sy").and_then(Value::as_f64).unwrap_or(0.0).max(0.0),
+            v.get("dpr")
+                .and_then(Value::as_f64)
+                .unwrap_or(1.0)
+                .clamp(0.5, 4.0),
+        )
+    })
+    .unwrap_or((0.0, 0.0, 1.0));
+
+    let params = json!({
+        "format": "jpeg",
+        "quality": 75,
+        "captureBeyondViewport": true,
+        "clip": {
+            "x": cx + sx,
+            "y": cy + sy,
+            "width": cw,
+            "height": ch,
+            "scale": 1.0,
+        }
+    });
+    if let Ok(shot) = cdp(app, id, "Page.captureScreenshot", params)
+        && let Some(data) = shot.get("data").and_then(Value::as_str)
+        && let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data)
+        && let Ok(shrunk) = shrink_jpeg(&bytes, 280, 70)
+    {
+        return Some(crate::automation::jpeg_data_url(&shrunk.bytes));
+    }
+
+    let full = capture(app, id, "jpeg").ok()?;
+    let img = image::load_from_memory(&full).ok()?;
+    let (img_w, img_h) = img.dimensions();
+    if img_w == 0 || img_h == 0 {
+        return None;
+    }
+    let px = ((cx * dpr).round().max(0.0) as u32).min(img_w.saturating_sub(1));
+    let py = ((cy * dpr).round().max(0.0) as u32).min(img_h.saturating_sub(1));
+    let pw = ((cw * dpr).round().max(1.0) as u32).min(img_w.saturating_sub(px));
+    let ph = ((ch * dpr).round().max(1.0) as u32).min(img_h.saturating_sub(py));
+    if pw < 2 || ph < 2 {
+        return None;
+    }
+    let cropped = image::imageops::crop_imm(&img, px, py, pw, ph).to_image();
+    let cropped_img = image::DynamicImage::ImageRgba8(cropped);
+    let resized = if cropped_img.width() > 280 {
+        let h =
+            (cropped_img.height() as f64 * 280.0 / cropped_img.width() as f64).round() as u32;
+        cropped_img.resize(280, h.max(1), image::imageops::FilterType::Triangle)
+    } else {
+        cropped_img
+    };
+    let mut out = Vec::new();
+    let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 70);
+    resized.to_rgb8().write_with_encoder(encoder).ok()?;
+    Some(crate::automation::jpeg_data_url(&out))
+}
+
+/// Interactive element or list picker returning structured metadata and an optional thumbnail.
+pub fn pick_target(
+    app: &AppHandle,
+    id: u32,
+    mode: &str,
+) -> Result<Option<AgentPickedTarget>, String> {
+    let url = tabs::tab_info(app, id)
+        .map(|info| info.url)
+        .unwrap_or_default();
+    match mode {
+        "list" => {
+            let Some(value) = pick(app, id)? else {
+                return Ok(None);
+            };
+            let extract_spec: Option<crate::automation::extract::ExtractSpec> = value
+                .get("spec")
+                .cloned()
+                .and_then(|v| serde_json::from_value(v).ok());
+            let preview_rows: Vec<serde_json::Map<String, Value>> = value
+                .get("preview")
+                .and_then(Value::as_array)
+                .map(|rows| rows.iter().filter_map(|r| r.as_object().cloned()).collect())
+                .unwrap_or_default();
+            let label = extract_spec
+                .as_ref()
+                .map(|spec| {
+                    let fields: Vec<&str> =
+                        spec.fields.iter().map(|f| f.name.as_str()).take(4).collect();
+                    if fields.is_empty() {
+                        "Picked list".to_string()
+                    } else {
+                        format!("List ({})", fields.join(", "))
+                    }
+                })
+                .unwrap_or_else(|| "Picked list".to_string());
+            Ok(Some(AgentPickedTarget {
+                id: next_pick_id(),
+                mode: "list".into(),
+                label,
+                url,
+                r#ref: None,
+                target: None,
+                html: String::new(),
+                thumb: None,
+                extract_spec,
+                preview_rows,
+            }))
+        }
+        "element" => {
+            let Some(value) = pick_element(app, id)? else {
+                return Ok(None);
+            };
+            let elem_ref = value.get("ref").and_then(Value::as_u64).map(|n| n as u32);
+            let target: Option<crate::automation::flows::FlowTarget> = value
+                .get("target")
+                .cloned()
+                .and_then(|v| serde_json::from_value(v).ok());
+            let label = target
+                .as_ref()
+                .and_then(|t| {
+                    let candidates = [t.description.trim(), t.name.trim(), t.text.trim()];
+                    candidates
+                        .into_iter()
+                        .find(|s| !s.is_empty())
+                        .map(|s| crate::automation::clip(s, 80))
+                })
+                .unwrap_or_else(|| "Picked element".to_string());
+
+            let mut html = String::new();
+            let mut thumb = None;
+            if let Some(r) = elem_ref {
+                let snippet = format!(
+                    r#"(function() {{
+                      var node = __ce.element({r});
+                      if (!node) return null;
+                      var isPw = function(n) {{
+                        if (!n || n.nodeType !== 1) return false;
+                        if (n.tagName === "INPUT") {{
+                          var t = (n.getAttribute("type") || "text").toLowerCase();
+                          if (t === "password") return true;
+                          var ac = (n.getAttribute("autocomplete") || "").toLowerCase();
+                          if (/\b(current-password|new-password)\b/.test(ac)) return true;
+                        }}
+                        return false;
+                      }};
+                      var hasPw = isPw(node) || !!(node.querySelector && node.querySelector('input[type="password" i], input[autocomplete*="password" i]'));
+                      var rect = node.getBoundingClientRect();
+                      var ox = 0, oy = 0;
+                      var view = node.ownerDocument && node.ownerDocument.defaultView;
+                      while (view && view.frameElement) {{
+                        var fr = view.frameElement.getBoundingClientRect();
+                        ox += fr.left;
+                        oy += fr.top;
+                        view = view.parent;
+                      }}
+                      return {{
+                        hasPassword: hasPw,
+                        html: hasPw ? "" : String(node.outerHTML || "").slice(0, 600),
+                        x: rect.left + ox,
+                        y: rect.top + oy,
+                        width: rect.width,
+                        height: rect.height
+                      }};
+                    }})()"#
+                );
+                if let Ok(info) = evaluate_world(app, id, &snippet, CALL_TIMEOUT)
+                    && !info.is_null()
+                {
+                    let has_password = info
+                        .get("hasPassword")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    if !has_password {
+                        html = info
+                            .get("html")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .chars()
+                            .take(600)
+                            .collect();
+                    }
+                    if let (Some(x), Some(y), Some(w), Some(h)) = (
+                        info.get("x").and_then(Value::as_f64),
+                        info.get("y").and_then(Value::as_f64),
+                        info.get("width").and_then(Value::as_f64),
+                        info.get("height").and_then(Value::as_f64),
+                    ) {
+                        thumb = capture_clipped_thumb(app, id, x, y, w, h);
+                    }
+                }
+            }
+
+            Ok(Some(AgentPickedTarget {
+                id: next_pick_id(),
+                mode: "element".into(),
+                label,
+                url,
+                r#ref: elem_ref,
+                target,
+                html,
+                thumb,
+                extract_spec: None,
+                preview_rows: Vec::new(),
+            }))
+        }
+        _ => Err(format!(
+            "Unsupported pick mode \"{mode}\". Expected \"element\" or \"list\"."
+        )),
+    }
+}
+
 /// Outlines an element on the page for a moment.
 pub fn flash(app: &AppHandle, id: u32, element: u32) -> Result<(), String> {
     call(app, id, &format!("__ce.flash({element})")).map(|_| ())
@@ -938,6 +1217,93 @@ pub fn next_link(app: &AppHandle, id: u32, text: Option<&str>) -> Result<Option<
     let label = serde_json::to_string(&text.unwrap_or("")).map_err(|error| error.to_string())?;
     let value = call(app, id, &format!("__ce.nextLink({label})"))?;
     Ok(value.as_u64().map(|value| value as u32))
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PasswordStatus {
+    pub total: u32,
+    pub filled: u32,
+    pub username_filled: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LoginTarget {
+    pub r#ref: u32,
+    pub is_password: bool,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AutofillButton {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AutofillTriggers {
+    pub frames: Vec<FrameBox>,
+    pub buttons: Vec<AutofillButton>,
+}
+
+pub fn password_status(app: &AppHandle, id: u32) -> Result<PasswordStatus, String> {
+    let value = call(app, id, "__ce.passwordStatus()")?;
+    serde_json::from_value(value).map_err(|error| error.to_string())
+}
+
+pub fn has_filled_password(app: &AppHandle, id: u32) -> Result<bool, String> {
+    let value = call(app, id, "__ce.hasFilledPassword()")?;
+    Ok(value.as_bool().unwrap_or(false))
+}
+
+pub fn login_target(
+    app: &AppHandle,
+    id: u32,
+    element: Option<u32>,
+) -> Result<Option<LoginTarget>, String> {
+    let call_str = match element {
+        Some(element) => format!("__ce.loginTarget({element})"),
+        None => "__ce.loginTarget(null)".to_string(),
+    };
+    let value = call(app, id, &call_str)?;
+    if value.is_null() {
+        return Ok(None);
+    }
+    serde_json::from_value(value)
+        .map(Some)
+        .map_err(|error| error.to_string())
+}
+
+pub fn autofill_triggers(app: &AppHandle, id: u32) -> Result<AutofillTriggers, String> {
+    let value = call(app, id, "__ce.autofillTriggers()")?;
+    serde_json::from_value(value).map_err(|error| error.to_string())
+}
+
+pub fn focus(app: &AppHandle, id: u32, element: u32) -> Result<(), String> {
+    call(app, id, &format!("__ce.focus({element})")).map(|_| ())
+}
+
+pub fn assert_dom(app: &AppHandle, id: u32, selector: &str) -> Result<u32, String> {
+    let arg = serde_json::to_string(selector).map_err(|error| error.to_string())?;
+    let value = call(app, id, &format!("__ce.assertDom({arg})"))?;
+    let count = value
+        .get("count")
+        .and_then(Value::as_u64)
+        .or_else(|| value.as_u64())
+        .unwrap_or(0);
+    Ok(count as u32)
+}
+
+pub fn element_attr(app: &AppHandle, id: u32, element: u32, attr: &str) -> Result<String, String> {
+    let arg = serde_json::to_string(attr).map_err(|error| error.to_string())?;
+    let value = call(app, id, &format!("__ce.elementAttr({element}, {arg})"))?;
+    Ok(value.as_str().unwrap_or_default().to_string())
 }
 
 /// Runs a script in the page's own world. Only for callers the user allowed to run code.

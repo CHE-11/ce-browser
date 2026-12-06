@@ -59,7 +59,7 @@ export const BUILTIN_TOOLS: BuiltinTool[] = [
   },
   {
     id: "webpage-markdown",
-    name: "To .md",
+    name: "To Markdown (.md)",
     description: "Convert the current page to Markdown.",
     icon: FileText,
   },

@@ -6,10 +6,10 @@ import { focusRow } from "@/lib/focus-ring";
 import { faviconKey } from "@/lib/format";
 import { cn } from "@/lib/cn";
 import { CHROME, CHROME_LIMITS } from "@/lib/chrome-metrics";
-import { findFolder, useSettings, useSiteFavicons } from "@/lib/use-browser";
+import { bookmarkContains, bookmarkDropPlace, findBookmarkParent, findFolder, useSettings, useSiteFavicons, type BookmarkDropPlace } from "@/lib/use-browser";
 import { BookmarkNode, BookmarkTree } from "@type/browser";
 import { ChevronRight, Folder } from "lucide-react";
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type RefObject } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
 
 /** Where the bookmark will sit. `index` is in that folder's current children, counting this bookmark if it is already there. */
 export type BookmarkPlace = {
@@ -34,6 +34,10 @@ type BookmarkPlacePickerProps = {
   onRowMenu: (event: MouseEvent, node: BookmarkNode, parentId: string | null, index: number) => void;
   /** Right-click on empty space in the list. */
   onBlankMenu: (event: MouseEvent) => void;
+  /** Drag a row to move that bookmark, folder, or divider. `index` is in the destination folder before the move. */
+  onMove: (id: string, parentId: string, index: number) => void;
+  /** True while a drag is past the click threshold, so Escape can cancel it. */
+  onDragActive?: (active: boolean) => void;
   /** Open this folder after something was added inside it. `token` changes on every add. */
   expandRequest?: { id: string; token: number } | null;
   /** Collapse or expand every folder. `token` changes on every click. */
@@ -43,6 +47,10 @@ type BookmarkPlacePickerProps = {
   /** The thing being placed is a folder, not a link. */
   folder?: boolean;
 };
+
+type PlaceDrop =
+  | { kind: "row"; id: string; place: BookmarkDropPlace }
+  | { kind: "slot"; parentId: string; index: number };
 
 type PlaceContextValue = {
   bookmarkId: string;
@@ -57,10 +65,14 @@ type PlaceContextValue = {
   rowStyle: CSSProperties;
   iconSize: number;
   previewRef: RefObject<HTMLDivElement | null>;
+  drop: PlaceDrop | null;
+  draggingId: string | null;
   onToggle: (id: string) => void;
   onOpen: (id: string) => void;
   onChange: (place: BookmarkPlace) => void;
   onRowMenu: (event: MouseEvent, node: BookmarkNode, parentId: string | null, index: number) => void;
+  onRowPointerDown: (event: ReactPointerEvent, id: string) => void;
+  consumeDragClick: () => boolean;
 };
 
 const PlaceContext = createContext<PlaceContextValue | null>(null);
@@ -93,6 +105,9 @@ function placedStyle(depth: number, rowStyle: CSSProperties): CSSProperties {
 }
 
 function keepFocus(event: MouseEvent) {
+  if (event.button !== 0) {
+    return;
+  }
   event.preventDefault();
 }
 
@@ -294,33 +309,165 @@ function gapLabel(node: BookmarkNode) {
   return `Place before ${node.title || node.url || "bookmark"}`;
 }
 
-/** The line between two rows. Hovering shows it. Clicking it chooses that slot. */
-function PlaceGap({ id, depth, label, onChoose }: { id: string; depth: number; label: string; onChoose: () => void }) {
+function isRootId(id: string) {
+  return id === "bar" || id === "other";
+}
+
+function canReceive(tree: BookmarkTree | null, dragId: string, node: BookmarkNode) {
+  if (!dragId || dragId === node.id) {
+    return false;
+  }
+  return !bookmarkContains(tree, dragId, node.id);
+}
+
+/** True when a move to `index` would leave the row where it already is. */
+function staysPut(tree: BookmarkTree | null, id: string, parentId: string, index: number) {
+  const from = findBookmarkParent(tree, id);
+  if (!from || from.parentId !== parentId) {
+    return false;
+  }
+  const inserted = from.index < index ? index - 1 : index;
+  return inserted === from.index;
+}
+
+function sameDrop(current: PlaceDrop | null, next: PlaceDrop | null) {
+  if (current === next) {
+    return true;
+  }
+  if (!current || !next || current.kind !== next.kind) {
+    return false;
+  }
+  if (current.kind === "slot" && next.kind === "slot") {
+    return current.parentId === next.parentId && current.index === next.index;
+  }
+  if (current.kind === "row" && next.kind === "row") {
+    return current.id === next.id && current.place === next.place;
+  }
+  return false;
+}
+
+function dropChrome(drop: PlaceDrop | null, id: string) {
+  if (!drop || drop.kind !== "row" || drop.id !== id) {
+    return "";
+  }
+  if (drop.place === "into") {
+    return "bg-sky-500/15 ring-1 ring-inset ring-sky-500";
+  }
+  if (drop.place === "before") {
+    return "shadow-[inset_0_2px_0_0_#0ea5e9]";
+  }
+  return "shadow-[inset_0_-2px_0_0_#0ea5e9]";
+}
+
+function scrollPlaceList(clientY: number) {
+  const list = document.getElementById("bookmark-place-tree");
+  if (!list) {
+    return;
+  }
+  const box = list.getBoundingClientRect();
+  const edge = 28;
+  if (clientY < box.top + edge) {
+    list.scrollTop -= 14;
+  } else if (clientY > box.bottom - edge) {
+    list.scrollTop += 14;
+  }
+}
+
+/** The gap or row under the pointer, skipping a move that would not change anything. */
+function readDropMark(x: number, y: number, dragId: string, tree: BookmarkTree | null): PlaceDrop | null {
+  const hit = document.elementFromPoint(x, y);
+  if (!(hit instanceof Element) || !tree) {
+    return null;
+  }
+  const slot = hit.closest("[data-bookmark-place-parent]");
+  if (slot instanceof HTMLElement) {
+    const parentId = slot.dataset.bookmarkPlaceParent;
+    const raw = slot.dataset.bookmarkPlaceIndex;
+    const index = raw === undefined ? Number.NaN : Number(raw);
+    if (!parentId || !Number.isInteger(index) || index < 0) {
+      return null;
+    }
+    if (bookmarkContains(tree, dragId, parentId) || staysPut(tree, dragId, parentId, index)) {
+      return null;
+    }
+    return { kind: "slot", parentId, index };
+  }
+  const row = hit.closest("[data-bookmark-place-row]");
+  if (!(row instanceof HTMLElement)) {
+    return null;
+  }
+  const id = row.dataset.bookmarkPlaceRow;
+  if (!id) {
+    return null;
+  }
+  const node = findFolder(tree, id);
+  if (!node || !canReceive(tree, dragId, node)) {
+    return null;
+  }
+  const intoOnly = row.dataset.bookmarkPlaceInto === "true";
+  const place = intoOnly ? "into" : bookmarkDropPlace({ currentTarget: row, clientX: x, clientY: y }, node, "y");
+  if (place === "into") {
+    if (node.url || node.separator || staysPut(tree, dragId, node.id, node.children?.length ?? 0)) {
+      return null;
+    }
+    return { kind: "row", id, place };
+  }
+  const parent = findBookmarkParent(tree, node.id);
+  if (!parent) {
+    return null;
+  }
+  const index = place === "after" ? parent.index + 1 : parent.index;
+  if (staysPut(tree, dragId, parent.parentId, index)) {
+    return null;
+  }
+  return { kind: "row", id, place };
+}
+
+/** The line between two rows. Hovering shows it. Clicking it chooses that slot. Dropping a drag on it moves that row here. */
+function PlaceGap({ id, depth, label, parentId, index, onChoose }: { id: string; depth: number; label: string; parentId: string; index: number; onChoose: () => void }) {
+  const { drop, consumeDragClick } = usePlace();
+  const hot = drop?.kind === "slot" && drop.parentId === parentId && drop.index === index;
   return (
     <button
       id={id}
       type="button"
       aria-label={label}
       title={label}
+      data-bookmark-place-parent={parentId}
+      data-bookmark-place-index={index}
       className="group relative z-10 -my-1 flex h-2 w-full items-center"
       style={indent(depth)}
       onMouseDown={keepFocus}
-      onClick={onChoose}
+      onClick={() => {
+        if (consumeDragClick()) {
+          return;
+        }
+        onChoose();
+      }}
     >
-      <span id={`${id}-line`} className="h-0.5 w-full rounded-full bg-transparent group-hover:bg-sky-500 group-focus-visible:bg-sky-500" />
+      <span
+        id={`${id}-line`}
+        className={cn("h-0.5 w-full rounded-full", hot ? "bg-sky-500" : "bg-transparent group-hover:bg-sky-500 group-focus-visible:bg-sky-500")}
+      />
     </button>
   );
 }
 
 function LinkRow({ node, depth, parentId, index }: { node: BookmarkNode; depth: number; parentId: string; index: number }) {
-  const { icons, rowStyle, iconSize, onRowMenu } = usePlace();
+  const { icons, rowStyle, iconSize, onRowMenu, drop, draggingId, onRowPointerDown } = usePlace();
   const label = node.title || node.url || "Bookmark";
   return (
     <div
       id={`bookmark-place-${node.id}`}
+      data-bookmark-place-row={node.id}
       title={node.url ? `${label} — ${node.url}` : label}
-      className="flex w-full min-w-0 items-center gap-[0.5em] rounded-md text-left text-zinc-200"
+      className={cn(
+        "flex w-full min-w-0 items-center gap-[0.5em] rounded-md text-left text-zinc-200",
+        dropChrome(drop, node.id),
+        draggingId === node.id && "opacity-40",
+      )}
       style={placedStyle(depth, rowStyle)}
+      onPointerDown={(event) => onRowPointerDown(event, node.id)}
       onContextMenu={(event) => showRowMenu(event, onRowMenu, node, parentId, index)}
     >
       <FavIcon id={`bookmark-place-${node.id}-icon`} url={node.url ?? ""} src={iconSrc(icons, node.url)} style={{ width: `${iconSize}rem`, height: `${iconSize}rem` }} />
@@ -332,14 +479,16 @@ function LinkRow({ node, depth, parentId, index }: { node: BookmarkNode; depth: 
 }
 
 function DividerRow({ node, depth, parentId, index }: { node: BookmarkNode; depth: number; parentId: string; index: number }) {
-  const { rowStyle, onRowMenu } = usePlace();
+  const { rowStyle, onRowMenu, drop, draggingId, onRowPointerDown } = usePlace();
   const metrics = horizontalDividerMetrics(useSettings());
   return (
     <div
       id={`bookmark-place-${node.id}`}
+      data-bookmark-place-row={node.id}
       title={node.title.trim() || "Divider"}
-      className="flex w-full items-center rounded-md"
+      className={cn("flex w-full items-center rounded-md", dropChrome(drop, node.id), draggingId === node.id && "opacity-40")}
       style={{ ...placedStyle(depth, rowStyle), paddingBlock: 0 }}
+      onPointerDown={(event) => onRowPointerDown(event, node.id)}
       onContextMenu={(event) => showRowMenu(event, onRowMenu, node, parentId, index)}
     >
       <BookmarkDivider
@@ -379,6 +528,8 @@ function PlaceFolder({ node, depth, parentId, index }: { node: BookmarkNode; dep
             key={`gap-${child.id}`}
             id={`bookmark-place-gap-${node.id}-${child.id}`}
             depth={childDepth}
+            parentId={node.id}
+            index={childIndex}
             label={gapLabel(child)}
             onChoose={() => picker.onChange({ parentId: node.id, index: childIndex })}
           />,
@@ -403,10 +554,21 @@ function PlaceFolder({ node, depth, parentId, index }: { node: BookmarkNode; dep
           id={`bookmark-place-empty-${node.id}`}
           type="button"
           aria-label={`Place at the end of ${node.title}`}
-          className={cn(focusRow, "flex w-full items-center rounded-md text-left text-[0.85em] text-zinc-500 hover:bg-zinc-800 hover:text-zinc-300")}
+          data-bookmark-place-row={node.id}
+          data-bookmark-place-into="true"
+          className={cn(
+            focusRow,
+            "flex w-full items-center rounded-md text-left text-[0.85em] text-zinc-500 hover:bg-zinc-800 hover:text-zinc-300",
+            dropChrome(picker.drop, node.id),
+          )}
           style={placedStyle(childDepth, picker.rowStyle)}
           onMouseDown={keepFocus}
-          onClick={chooseEnd}
+          onClick={() => {
+            if (picker.consumeDragClick()) {
+              return;
+            }
+            chooseEnd();
+          }}
         >
           Empty
         </button>,
@@ -417,6 +579,8 @@ function PlaceFolder({ node, depth, parentId, index }: { node: BookmarkNode; dep
           key="end"
           id={`bookmark-place-end-${node.id}`}
           depth={childDepth}
+          parentId={node.id}
+          index={children.length}
           label={`Place at the end of ${node.title}`}
           onChoose={chooseEnd}
         />,
@@ -427,10 +591,17 @@ function PlaceFolder({ node, depth, parentId, index }: { node: BookmarkNode; dep
   return (
     <div
       id={`bookmark-place-branch-${node.id}`}
-      className="min-w-0"
+      className={cn("min-w-0", picker.draggingId === node.id && "opacity-40")}
       onContextMenu={(event) => showRowMenu(event, picker.onRowMenu, node, parentId, index)}
     >
-      <div id={`bookmark-place-folder-${node.id}`} className="flex min-w-0 items-center" style={indent(depth)}>
+      <div
+        id={`bookmark-place-folder-${node.id}`}
+        data-bookmark-place-row={node.id}
+        className={cn("flex min-w-0 items-center rounded-md", dropChrome(picker.drop, node.id))}
+        style={indent(depth)}
+        onPointerDown={(event) => picker.onRowPointerDown(event, node.id)}
+        onContextMenu={(event) => showRowMenu(event, picker.onRowMenu, node, parentId, index)}
+      >
         <button
           id={`bookmark-place-toggle-${node.id}`}
           type="button"
@@ -439,7 +610,12 @@ function PlaceFolder({ node, depth, parentId, index }: { node: BookmarkNode; dep
           className={cn(focusRow, "flex shrink-0 items-center justify-center rounded-md text-zinc-400 hover:bg-zinc-800")}
           style={{ width: `${picker.iconSize + 0.35}rem`, height: `${picker.iconSize + 0.35}rem` }}
           onMouseDown={keepFocus}
-          onClick={() => picker.onToggle(node.id)}
+          onClick={() => {
+            if (picker.consumeDragClick()) {
+              return;
+            }
+            picker.onToggle(node.id);
+          }}
         >
           <ChevronRight
             id={`bookmark-place-toggle-${node.id}-icon`}
@@ -459,6 +635,9 @@ function PlaceFolder({ node, depth, parentId, index }: { node: BookmarkNode; dep
           style={picker.rowStyle}
           onMouseDown={keepFocus}
           onClick={() => {
+            if (picker.consumeDragClick()) {
+              return;
+            }
             picker.onOpen(node.id);
             picker.onChange({ parentId: node.id, index: children.length });
           }}
@@ -492,6 +671,8 @@ export function BookmarkPlacePicker({
   onListHeight,
   onRowMenu,
   onBlankMenu,
+  onMove,
+  onDragActive,
   expandRequest,
   foldRequest,
   onFoldersOpen,
@@ -601,6 +782,194 @@ export function BookmarkPlacePicker({
     });
   };
 
+  const onMoveRef = useRef(onMove);
+  onMoveRef.current = onMove;
+  const onDragActiveRef = useRef(onDragActive);
+  onDragActiveRef.current = onDragActive;
+  const openFolderRef = useRef(openFolder);
+  openFolderRef.current = openFolder;
+  const dragRef = useRef<{ id: string; pointerId: number; x: number; y: number; active: boolean } | null>(null);
+  const dragListen = useRef<{
+    move: (event: PointerEvent) => void;
+    up: (event: PointerEvent) => void;
+    cancel: (event: PointerEvent) => void;
+    key: (event: KeyboardEvent) => void;
+  } | null>(null);
+  const suppressClick = useRef(false);
+  const hoverTimer = useRef<number | null>(null);
+  const hoverId = useRef<string | null>(null);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [drop, setDrop] = useState<PlaceDrop | null>(null);
+
+  const clearHover = () => {
+    if (hoverTimer.current !== null) {
+      window.clearTimeout(hoverTimer.current);
+      hoverTimer.current = null;
+    }
+    hoverId.current = null;
+  };
+
+  const armHover = (id: string | null) => {
+    if (hoverId.current === id) {
+      return;
+    }
+    clearHover();
+    if (!id) {
+      return;
+    }
+    hoverId.current = id;
+    hoverTimer.current = window.setTimeout(() => {
+      hoverTimer.current = null;
+      openFolderRef.current(id);
+    }, 450);
+  };
+
+  const stopDragListen = () => {
+    const handlers = dragListen.current;
+    if (!handlers) {
+      return;
+    }
+    window.removeEventListener("pointermove", handlers.move);
+    window.removeEventListener("pointerup", handlers.up);
+    window.removeEventListener("pointercancel", handlers.cancel);
+    window.removeEventListener("keydown", handlers.key, true);
+    dragListen.current = null;
+  };
+
+  const applyDrop = (dragId: string, mark: PlaceDrop) => {
+    const current = treeRef.current;
+    if (!current) {
+      return;
+    }
+    if (mark.kind === "slot") {
+      if (bookmarkContains(current, dragId, mark.parentId) || staysPut(current, dragId, mark.parentId, mark.index)) {
+        return;
+      }
+      onMoveRef.current(dragId, mark.parentId, mark.index);
+      return;
+    }
+    const node = findFolder(current, mark.id);
+    if (!node || !canReceive(current, dragId, node)) {
+      return;
+    }
+    if (mark.place === "into") {
+      if (node.url || node.separator || staysPut(current, dragId, node.id, node.children?.length ?? 0)) {
+        return;
+      }
+      openFolderRef.current(node.id);
+      onMoveRef.current(dragId, node.id, node.children?.length ?? 0);
+      return;
+    }
+    const parent = findBookmarkParent(current, node.id);
+    if (!parent) {
+      return;
+    }
+    const index = mark.place === "after" ? parent.index + 1 : parent.index;
+    if (staysPut(current, dragId, parent.parentId, index)) {
+      return;
+    }
+    onMoveRef.current(dragId, parent.parentId, index);
+  };
+
+  const endDrag = (commit: boolean, point?: { x: number; y: number }) => {
+    const session = dragRef.current;
+    const listening = dragListen.current !== null;
+    if (!session && !listening) {
+      return;
+    }
+    dragRef.current = null;
+    stopDragListen();
+    clearHover();
+    if (session?.active) {
+      onDragActiveRef.current?.(false);
+      if (commit && point) {
+        const mark = readDropMark(point.x, point.y, session.id, treeRef.current);
+        if (mark) {
+          applyDrop(session.id, mark);
+        }
+      }
+      suppressClick.current = true;
+      window.setTimeout(() => {
+        suppressClick.current = false;
+      }, 0);
+      setDraggingId(null);
+      setDrop(null);
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (dragRef.current?.active) {
+        onDragActiveRef.current?.(false);
+      }
+      dragRef.current = null;
+      stopDragListen();
+      clearHover();
+    };
+  }, []);
+
+  const onRowPointerDown = (event: ReactPointerEvent, id: string) => {
+    if (event.button !== 0 || isRootId(id) || id === bookmarkId) {
+      return;
+    }
+    event.stopPropagation();
+    endDrag(false);
+    dragRef.current = { id, pointerId: event.pointerId, x: event.clientX, y: event.clientY, active: false };
+    const move = (pointer: PointerEvent) => {
+      const session = dragRef.current;
+      if (!session || pointer.pointerId !== session.pointerId) {
+        return;
+      }
+      if (!session.active) {
+        if (Math.hypot(pointer.clientX - session.x, pointer.clientY - session.y) < 4) {
+          return;
+        }
+        session.active = true;
+        onDragActiveRef.current?.(true);
+        setDraggingId(session.id);
+      }
+      const mark = readDropMark(pointer.clientX, pointer.clientY, session.id, treeRef.current);
+      setDrop((current) => (sameDrop(current, mark) ? current : mark));
+      armHover(mark?.kind === "row" && mark.place === "into" ? mark.id : null);
+      scrollPlaceList(pointer.clientY);
+    };
+    const up = (pointer: PointerEvent) => {
+      const session = dragRef.current;
+      if (!session || pointer.pointerId !== session.pointerId) {
+        return;
+      }
+      endDrag(true, { x: pointer.clientX, y: pointer.clientY });
+    };
+    const cancel = (pointer: PointerEvent) => {
+      const session = dragRef.current;
+      if (!session || pointer.pointerId !== session.pointerId) {
+        return;
+      }
+      endDrag(false);
+    };
+    const key = (keyEvent: KeyboardEvent) => {
+      if (keyEvent.key !== "Escape" || !dragRef.current?.active) {
+        return;
+      }
+      keyEvent.preventDefault();
+      keyEvent.stopPropagation();
+      endDrag(false);
+    };
+    dragListen.current = { move, up, cancel, key };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", cancel);
+    window.addEventListener("keydown", key, true);
+  };
+
+  const consumeDragClick = () => {
+    if (!suppressClick.current) {
+      return false;
+    }
+    suppressClick.current = false;
+    return true;
+  };
+
   const context = {
     bookmarkId,
     previewName,
@@ -614,10 +983,14 @@ export function BookmarkPlacePicker({
     rowStyle,
     iconSize,
     previewRef,
+    drop,
+    draggingId,
     onToggle: toggleFolder,
     onOpen: openFolder,
     onChange,
     onRowMenu,
+    onRowPointerDown,
+    consumeDragClick,
   };
   const roots = tree ? [tree.bar, tree.other] : [];
   const visibleRoots = roots.filter((root) => shown(root, needle, bookmarkId, place.parentId));
@@ -642,7 +1015,10 @@ export function BookmarkPlacePicker({
             id="bookmark-place-tree"
             role="group"
             aria-label="Bookmark place"
-            className="overflow-x-hidden overflow-y-auto rounded-md border border-zinc-700 bg-zinc-950 p-1"
+            className={cn(
+              "overflow-x-hidden overflow-y-auto rounded-md border border-zinc-700 bg-zinc-950 p-1",
+              draggingId && "cursor-grabbing select-none [&_*]:cursor-grabbing",
+            )}
             style={{ height: `${listHeight}rem` }}
             onContextMenu={(event) => {
               const target = event.target;

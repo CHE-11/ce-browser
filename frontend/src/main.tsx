@@ -6,6 +6,7 @@ import { getUserStyles, getWindowsColorScheme, onUserStylesChanged, onWindowsCol
 import { useRoute } from "./lib/route";
 import { applyUserStyles } from "./lib/user-styles";
 import { applyZoom, readZoom } from "./lib/zoom";
+import { PanelSurface } from "./components/PanelDock";
 import { AgentPage } from "./built_in_extensions/agent/Agent.page";
 import { AgentPanelPage } from "./built_in_extensions/agent/AgentPanel.page";
 import { AutomationsPage } from "./built_in_extensions/automation/Automations.page";
@@ -80,7 +81,11 @@ function App() {
     case "shopping":
       return <ShoppingPage params={route.params} />;
     case "shopping-panel":
-      return <ShoppingPanelPage />;
+      return (
+        <PanelSurface>
+          <ShoppingPanelPage />
+        </PanelSurface>
+      );
     case "extensions":
       return <ExtensionsPage />;
     case "print-editor":
@@ -108,13 +113,29 @@ function App() {
     case "agent":
       return <AgentPage params={route.params} />;
     case "agent-panel":
-      return <AgentPanelPage />;
+      return (
+        <PanelSurface>
+          <AgentPanelPage />
+        </PanelSurface>
+      );
     case "automations-panel":
-      return <AutomationsPanelPage />;
+      return (
+        <PanelSurface>
+          <AutomationsPanelPage />
+        </PanelSurface>
+      );
     case "scripting-panel":
-      return <ScriptingPanelPage />;
+      return (
+        <PanelSurface>
+          <ScriptingPanelPage />
+        </PanelSurface>
+      );
     case "console-panel":
-      return <ConsolePanelPage owner={route.params.get("owner") ?? ""} />;
+      return (
+        <PanelSurface>
+          <ConsolePanelPage owner={route.params.get("owner") ?? ""} />
+        </PanelSurface>
+      );
     case "automations":
       return <AutomationsPage params={route.params} />;
     case "debug-hud":

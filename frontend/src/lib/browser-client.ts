@@ -9,10 +9,35 @@ import type {
   AgentAttachment,
   AgentAutonomy,
   AgentDelta,
+  AgentDemoState,
+  AgentDiagnostics,
   AgentMemoryItem,
+  AgentPickedTarget,
   AgentPlanItem,
   AgentRun,
   AgentStartOptions,
+  ArenaEntry,
+  ArenaSession,
+  AssertionResult,
+  AssertionSpec,
+  AuditEntry,
+  BundleExportResult,
+  DatasetExportResult,
+  DemoDistillOptions,
+  DistilledDemo,
+  EvalRun,
+  EvalSuite,
+  ForkOptions,
+  ModelTarget,
+  PlaybookBundle,
+  PlaybookDraft,
+  PlaybookExportPreview,
+  PlaybookImportPreview,
+  PreferencePair,
+  PromptMemorySelection,
+  SchedulePromotionRequest,
+  ScrubPreview,
+  TrainingSummary,
   DebugConsoleEntry,
   DebugFeed,
   DebugFeedTarget,
@@ -2317,6 +2342,237 @@ export function agentShowTab(tabId: number) {
   return invoke<void>("agent_show_tab", { tabId });
 }
 
+export function agentRateStep(runId: number, stepIndex: number, rating: number, note = "", saveCorrection = false) {
+  return invoke<AgentRun>("agent_rate_step", { runId, stepIndex, rating, note, saveCorrection });
+}
+
+export function agentSetRunGold(runId: number, gold: boolean) {
+  return invoke<AgentRun>("agent_set_run_gold", { runId, gold });
+}
+
+export function agentPreviewPromptContext(url: string, goal: string) {
+  return invoke<PromptMemorySelection>("agent_preview_prompt_context", { url, goal });
+}
+
+export function agentPickTarget(tabId: number, mode: "element" | "list" = "element") {
+  return invoke<AgentPickedTarget | null>("agent_pick_target", { tabId, mode });
+}
+
+export function agentSetAssertions(runId: number, assertions: AssertionSpec[]) {
+  return invoke<AgentRun>("agent_set_assertions", { runId, assertions });
+}
+
+export function agentRunAssertions(runId: number, one?: AssertionSpec) {
+  return invoke<AssertionResult[]>("agent_run_assertions", { runId, one: one ?? null });
+}
+
+export function agentDraftPlaybook(runId: number, stepIndices?: number[] | null, useAi = false) {
+  return invoke<PlaybookDraft>("agent_draft_playbook", { runId, stepIndices: stepIndices ?? null, useAi });
+}
+
+export function agentPromotePlaybook(runId: number, draft: PlaybookDraft) {
+  return invoke<Flow>("agent_promote_playbook", { runId, draft });
+}
+
+export function agentCaptureDiagnostics(tabId: number) {
+  return invoke<AgentDiagnostics>("agent_capture_diagnostics", { tabId });
+}
+
+export function agentAuditLog(limit = 80, tab?: number | null, since?: number | null) {
+  return invoke<AuditEntry[]>("agent_audit_log", { limit, tab: tab ?? null, since: since ?? null });
+}
+
+export function onAutomationAudit(handler: (entry: AuditEntry) => void): Promise<UnlistenFn> {
+  return listen<AuditEntry>("automation-audit", (event) => handler(event.payload));
+}
+
+export function agentForkRun(runId: number, stepIndex: number, options: ForkOptions = {}) {
+  return invoke<number>("agent_fork_run", { runId, stepIndex, options });
+}
+
+export function agentDemoStart(tabId: number, goal: string) {
+  return invoke<AgentDemoState>("agent_demo_start", { tabId, goal });
+}
+
+export function agentDemoStop(options: DemoDistillOptions) {
+  return invoke<DistilledDemo | null>("agent_demo_stop", { options });
+}
+
+export function agentDemoCurrent() {
+  return invoke<AgentDemoState | null>("agent_demo_current");
+}
+
+export function onAgentDemoChanged(handler: (demo: AgentDemoState | null) => void): Promise<UnlistenFn> {
+  return listen<AgentDemoState | null>("agent-demo-changed", (event) => handler(event.payload));
+}
+
+export function agentTrainingSummary() {
+  return invoke<TrainingSummary>("agent_training_summary");
+}
+
+export function agentListPreferences() {
+  return invoke<PreferencePair[]>("agent_list_preferences");
+}
+
+export function agentDeletePreference(id: string) {
+  return invoke<boolean>("agent_delete_preference", { id });
+}
+
+export function agentPreviewScrub(runIds: number[]) {
+  return invoke<ScrubPreview>("agent_preview_scrub", { runIds });
+}
+
+export async function agentExportDataset(
+  kind: "sft" | "dpo",
+  format: "openai_chat" | "anthropic_messages" | "unsloth_sharegpt",
+  runIds: number[],
+  pairIds: string[] = [],
+) {
+  const path = await save({
+    title: kind === "dpo" ? "Export DPO JSONL" : "Export SFT JSONL",
+    defaultPath: kind === "dpo" ? "agent-dpo.jsonl" : `agent-sft-${format}.jsonl`,
+    filters: [{ name: "JSONL", extensions: ["jsonl"] }],
+  });
+  if (typeof path !== "string") {
+    return null;
+  }
+  return invoke<DatasetExportResult>("agent_export_dataset", { kind, format, runIds, pairIds, path });
+}
+
+export async function agentExportFinetuneBundle(baseModel: string, runIds: number[]) {
+  const dirPath = await open({
+    title: "Choose folder for fine-tuning bundle",
+    directory: true,
+    multiple: false,
+  });
+  if (typeof dirPath !== "string") {
+    return null;
+  }
+  return invoke<BundleExportResult>("agent_export_finetune_bundle", { dirPath, baseModel, runIds });
+}
+
+export function agentStopChildren(parentId: number) {
+  return invoke<number>("agent_stop_children", { parentId });
+}
+
+export function agentSteerHelpers(parentId: number, text: string) {
+  return invoke<number>("agent_steer_helpers", { parentId, text });
+}
+
+export function agentStartArena(
+  tabId: number,
+  goal: string,
+  entries: ArenaEntry[],
+  mode: "models" | "tabs",
+  options?: AgentStartOptions,
+) {
+  return invoke<ArenaSession>("agent_start_arena", { tabId, goal, entries, mode, options: options ?? null });
+}
+
+export function agentStopArena(arenaId: string) {
+  return invoke<number>("agent_stop_arena", { arenaId });
+}
+
+export function agentPickArenaWinner(arenaId: string, winnerRunId: number, closeLosers = false) {
+  return invoke<void>("agent_pick_arena_winner", { arenaId, winnerRunId, closeLosers });
+}
+
+export function listAiModelsForProvider(provider: string) {
+  return invoke<string[]>("list_ai_models_for_provider", { provider });
+}
+
+export function agentEvalList() {
+  return invoke<EvalSuite[]>("agent_eval_list");
+}
+
+export function agentEvalSaveSuite(suite: EvalSuite) {
+  return invoke<EvalSuite>("agent_eval_save_suite", { suite });
+}
+
+export function agentEvalDeleteSuite(id: string) {
+  return invoke<boolean>("agent_eval_delete_suite", { id });
+}
+
+export function agentEvalPromoteRun(runId: number, suiteId: string) {
+  return invoke<EvalSuite>("agent_eval_promote_run", { runId, suiteId });
+}
+
+export function agentEvalStart(suiteId: string, targets: ModelTarget[]) {
+  return invoke<EvalRun>("agent_eval_start", { suiteId, targets });
+}
+
+export function agentEvalStop(evalRunId: string) {
+  return invoke<void>("agent_eval_stop", { evalRunId });
+}
+
+export function agentEvalResults(suiteId?: string | null) {
+  return invoke<EvalRun[]>("agent_eval_results", { suiteId: suiteId ?? null });
+}
+
+export function onAgentEvalChanged(handler: (run: EvalRun) => void): Promise<UnlistenFn> {
+  return listen<EvalRun>("agent-eval-changed", (event) => handler(event.payload));
+}
+
+export function agentPromoteSchedule(runId: number, request: SchedulePromotionRequest) {
+  return invoke<Flow>("agent_promote_schedule", { runId, request });
+}
+
+export function previewCronTimes(cron: string, count = 3) {
+  return invoke<number[]>("preview_cron_times", { cron, count });
+}
+
+export function playbookExportPreview(source: { flowId?: string; runId?: number }) {
+  return invoke<PlaybookExportPreview>("playbook_export_preview", {
+    flowId: source.flowId ?? null,
+    runId: source.runId ?? null,
+  });
+}
+
+export async function playbookExport(
+  source: { flowId?: string; runId?: number },
+  format: "ceplaybook" | "playwright",
+): Promise<string | null> {
+  const path = await save({
+    title: format === "playwright" ? "Export Playwright test" : "Export portable playbook",
+    defaultPath: format === "playwright" ? "playbook.spec.ts" : "playbook.ceplaybook.json",
+    filters: [
+      format === "playwright"
+        ? { name: "Playwright", extensions: ["ts"] }
+        : { name: "CE Playbook", extensions: ["json"] },
+    ],
+  });
+  if (typeof path !== "string") {
+    return null;
+  }
+  return invoke<string>("playbook_export", {
+    flowId: source.flowId ?? null,
+    runId: source.runId ?? null,
+    path,
+    format,
+  });
+}
+
+export async function playbookImportPreview(): Promise<PlaybookImportPreview | null> {
+  const path = await open({
+    title: "Import CE Playbook",
+    multiple: false,
+    directory: false,
+    filters: [{ name: "CE Playbook", extensions: ["json"] }],
+  });
+  if (typeof path !== "string") {
+    return null;
+  }
+  return invoke<PlaybookImportPreview>("playbook_import_preview", { path });
+}
+
+export function playbookImportCommit(
+  bundle: PlaybookBundle,
+  variableOverrides: Record<string, string> = {},
+  enableTriggers = false,
+) {
+  return invoke<Flow>("playbook_import_commit", { bundle, variableOverrides, enableTriggers });
+}
+
 export function onAgentChanged(handler: (runs: AgentRun[]) => void): Promise<UnlistenFn> {
   return listen<AgentRun[]>("agent-changed", (event) => handler(event.payload));
 }
@@ -2452,6 +2708,11 @@ export function reorderSidePanel(id: string) {
 
 export function nudgeSidePanel(id: string, delta: number) {
   return invoke<void>("nudge_side_panel", { id, delta });
+}
+
+/** Reports that a built-in side panel's initial render is ready to appear in the dock. */
+export function notifyPanelReady() {
+  return invoke<void>("panel_ready");
 }
 
 export type SidePanelsLayout = {
@@ -2592,6 +2853,14 @@ export function removeRecordedStep(index: number) {
 
 export function flowPlaywright(id: string) {
   return invoke<string>("flow_playwright", { id });
+}
+
+export function flowStepControl(runId: number, action: "next" | "continue" | "skip" | "abort") {
+  return invoke<void>("flow_step_control", { runId, action });
+}
+
+export function flowSetBreakpoints(runId: number, indices: number[]) {
+  return invoke<void>("flow_set_breakpoints", { runId, indices });
 }
 
 export function openAutomations(section?: string) {

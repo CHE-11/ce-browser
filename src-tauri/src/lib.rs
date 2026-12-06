@@ -2657,6 +2657,353 @@ fn agent_memory_delete(app: AppHandle, id: String) {
 }
 
 #[tauri::command]
+fn agent_rate_step(
+    app: AppHandle,
+    run_id: u32,
+    step_index: usize,
+    rating: i8,
+    note: String,
+    save_correction: bool,
+) -> Result<automation::agent::AgentRun, String> {
+    automation::agent::rate_step(&app, run_id, step_index, rating, note, save_correction)
+}
+
+#[tauri::command]
+fn agent_set_run_gold(
+    app: AppHandle,
+    run_id: u32,
+    gold: bool,
+) -> Result<automation::agent::AgentRun, String> {
+    automation::agent::set_run_gold(&app, run_id, gold)
+}
+
+#[tauri::command]
+fn agent_preview_prompt_context(
+    app: AppHandle,
+    url: String,
+    goal: String,
+) -> automation::agent::memory::PromptMemorySelection {
+    automation::agent::preview_prompt_context(&app, &url, &goal)
+}
+
+#[tauri::command]
+async fn agent_pick_target(
+    app: AppHandle,
+    tab_id: u32,
+    mode: String,
+) -> Result<Option<automation::driver::AgentPickedTarget>, String> {
+    blocking(move || automation::driver::pick_target(&app, tab_id, &mode)).await
+}
+
+#[tauri::command]
+fn agent_set_assertions(
+    app: AppHandle,
+    run_id: u32,
+    assertions: Vec<automation::assert::AssertionSpec>,
+) -> Result<automation::agent::AgentRun, String> {
+    automation::agent::set_assertions(&app, run_id, assertions)
+}
+
+#[tauri::command]
+async fn agent_run_assertions(
+    app: AppHandle,
+    run_id: u32,
+    one: Option<automation::assert::AssertionSpec>,
+) -> Result<Vec<automation::assert::AssertionResult>, String> {
+    blocking(move || automation::agent::run_assertions(&app, run_id, one)).await
+}
+
+#[tauri::command]
+async fn agent_draft_playbook(
+    app: AppHandle,
+    run_id: u32,
+    step_indices: Option<Vec<usize>>,
+    use_ai: bool,
+) -> Result<automation::playbook::PlaybookDraft, String> {
+    blocking(move || automation::agent::draft_playbook(&app, run_id, step_indices, use_ai)).await
+}
+
+#[tauri::command]
+fn agent_promote_playbook(
+    app: AppHandle,
+    run_id: u32,
+    draft: automation::playbook::PlaybookDraft,
+) -> Result<automation::flows::Flow, String> {
+    automation::agent::promote_playbook(&app, run_id, draft)
+}
+
+#[tauri::command]
+async fn agent_capture_diagnostics(
+    app: AppHandle,
+    tab_id: u32,
+) -> Result<automation::agent::AgentDiagnostics, String> {
+    blocking(move || Ok(automation::agent::capture_diagnostics(&app, tab_id))).await
+}
+
+#[tauri::command]
+fn agent_audit_log(
+    app: AppHandle,
+    limit: Option<usize>,
+    tab: Option<u32>,
+    since: Option<u64>,
+) -> Vec<automation::AuditEntry> {
+    automation::read_audit_log(&app, limit.unwrap_or(80), tab, since)
+}
+
+#[tauri::command]
+async fn agent_fork_run(
+    app: AppHandle,
+    run_id: u32,
+    step_index: usize,
+    options: automation::agent::ForkOptions,
+) -> Result<u32, String> {
+    blocking(move || automation::agent::fork_at(&app, run_id, step_index, options)).await
+}
+
+#[tauri::command]
+async fn agent_demo_start(
+    app: AppHandle,
+    tab_id: u32,
+    goal: String,
+) -> Result<automation::recorder::AgentDemoState, String> {
+    blocking(move || automation::recorder::start_demonstration(&app, tab_id, &goal)).await
+}
+
+#[tauri::command]
+async fn agent_demo_stop(
+    app: AppHandle,
+    options: automation::recorder::DemoDistillOptions,
+) -> Result<Option<automation::recorder::DistilledDemo>, String> {
+    blocking(move || automation::recorder::stop_demonstration(&app, options)).await
+}
+
+#[tauri::command]
+fn agent_demo_current() -> Option<automation::recorder::AgentDemoState> {
+    automation::recorder::current_demonstration()
+}
+
+#[tauri::command]
+fn agent_training_summary(app: AppHandle) -> automation::agent::training::TrainingSummary {
+    automation::agent::training::summary(&app)
+}
+
+#[tauri::command]
+fn agent_list_preferences(app: AppHandle) -> Vec<automation::agent::training::PreferencePair> {
+    automation::agent::training::list_preferences(&app)
+}
+
+#[tauri::command]
+fn agent_delete_preference(app: AppHandle, id: String) -> bool {
+    automation::agent::training::delete_preference(&app, &id)
+}
+
+#[tauri::command]
+fn agent_preview_scrub(
+    app: AppHandle,
+    run_ids: Vec<u32>,
+) -> automation::agent::training::ScrubPreview {
+    automation::agent::training::preview_scrub(&app, &run_ids)
+}
+
+#[tauri::command]
+fn agent_export_dataset(
+    app: AppHandle,
+    kind: String,
+    format: String,
+    run_ids: Vec<u32>,
+    pair_ids: Vec<String>,
+    path: String,
+) -> Result<automation::agent::training::DatasetExportResult, String> {
+    if kind == "dpo" {
+        automation::agent::training::export_dpo_jsonl(&app, &pair_ids, &path)
+    } else {
+        automation::agent::training::export_sft_jsonl(&app, &format, &run_ids, &path)
+    }
+}
+
+#[tauri::command]
+fn agent_export_finetune_bundle(
+    app: AppHandle,
+    dir_path: String,
+    base_model: String,
+    run_ids: Vec<u32>,
+) -> Result<automation::agent::training::BundleExportResult, String> {
+    automation::agent::training::export_finetune_bundle(&app, &dir_path, &base_model, &run_ids)
+}
+
+fn resolve_playbook_export_flow(
+    app: &AppHandle,
+    flow_id: Option<String>,
+    run_id: Option<u32>,
+) -> Result<automation::flows::Flow, String> {
+    if let Some(id) = flow_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        automation::flows::flow(app, id).ok_or_else(|| "Flow not found.".to_string())
+    } else if let Some(rid) = run_id {
+        automation::agent::flow_for_export(rid)
+    } else {
+        Err("Choose a flow or run to export.".into())
+    }
+}
+
+#[tauri::command]
+fn agent_stop_children(app: AppHandle, parent_id: u32) -> usize {
+    automation::agent::stop_children(&app, parent_id)
+}
+
+#[tauri::command]
+fn agent_steer_helpers(app: AppHandle, parent_id: u32, text: String) -> usize {
+    automation::agent::steer_helpers(&app, parent_id, &text)
+}
+
+#[tauri::command]
+async fn agent_start_arena(
+    app: AppHandle,
+    tab_id: u32,
+    goal: String,
+    entries: Vec<automation::agent::ArenaEntry>,
+    mode: String,
+    options: Option<automation::agent::StartOptions>,
+) -> Result<automation::agent::ArenaSession, String> {
+    blocking(move || automation::agent::start_arena(&app, tab_id, &goal, entries, &mode, options))
+        .await
+}
+
+#[tauri::command]
+fn agent_stop_arena(app: AppHandle, arena_id: String) -> usize {
+    automation::agent::stop_arena(&app, &arena_id)
+}
+
+#[tauri::command]
+fn agent_pick_arena_winner(
+    app: AppHandle,
+    arena_id: String,
+    winner_run_id: u32,
+    close_losers: bool,
+) -> Result<(), String> {
+    automation::agent::pick_arena_winner(&app, &arena_id, winner_run_id, close_losers)
+}
+
+#[tauri::command]
+async fn list_ai_models_for_provider(
+    app: AppHandle,
+    provider: String,
+) -> Result<Vec<String>, String> {
+    blocking(move || ai::list_models_for_provider(&app, &provider)).await
+}
+
+#[tauri::command]
+fn agent_eval_list(app: AppHandle) -> Vec<automation::agent::evals::EvalSuite> {
+    automation::agent::evals::list_suites(&app)
+}
+
+#[tauri::command]
+fn agent_eval_save_suite(
+    app: AppHandle,
+    suite: automation::agent::evals::EvalSuite,
+) -> Result<automation::agent::evals::EvalSuite, String> {
+    automation::agent::evals::save_suite(&app, suite)
+}
+
+#[tauri::command]
+fn agent_eval_delete_suite(app: AppHandle, id: String) -> Result<bool, String> {
+    automation::agent::evals::delete_suite(&app, &id)
+}
+
+#[tauri::command]
+fn agent_eval_promote_run(
+    app: AppHandle,
+    run_id: u32,
+    suite_id: String,
+) -> Result<automation::agent::evals::EvalSuite, String> {
+    automation::agent::evals::promote_run_to_case(&app, run_id, &suite_id)
+}
+
+#[tauri::command]
+fn agent_eval_start(
+    app: AppHandle,
+    suite_id: String,
+    targets: Vec<ai::ModelTarget>,
+) -> Result<automation::agent::evals::EvalRun, String> {
+    automation::agent::evals::start_eval_run(&app, &suite_id, targets)
+}
+
+#[tauri::command]
+fn agent_eval_stop(app: AppHandle, eval_run_id: String) -> Result<(), String> {
+    automation::agent::evals::stop_eval_run(&app, &eval_run_id)
+}
+
+#[tauri::command]
+fn agent_eval_results(
+    app: AppHandle,
+    suite_id: Option<String>,
+) -> Vec<automation::agent::evals::EvalRun> {
+    automation::agent::evals::list_eval_runs(&app, suite_id.as_deref())
+}
+
+#[tauri::command]
+fn agent_promote_schedule(
+    app: AppHandle,
+    run_id: u32,
+    request: automation::flows::SchedulePromotionRequest,
+) -> Result<automation::flows::Flow, String> {
+    automation::agent::promote_schedule(&app, run_id, request)
+}
+
+#[tauri::command]
+fn preview_cron_times(cron: String, count: Option<usize>) -> Result<Vec<u64>, String> {
+    automation::scheduler::preview_cron(&cron, count.unwrap_or(3))
+}
+
+#[tauri::command]
+async fn playbook_export_preview(
+    app: AppHandle,
+    flow_id: Option<String>,
+    run_id: Option<u32>,
+) -> Result<automation::playbook_io::PlaybookExportPreview, String> {
+    blocking(move || {
+        let flow = resolve_playbook_export_flow(&app, flow_id, run_id)?;
+        Ok(automation::playbook_io::export_preview(&app, &flow))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn playbook_export(
+    app: AppHandle,
+    flow_id: Option<String>,
+    run_id: Option<u32>,
+    path: String,
+    format: String,
+) -> Result<String, String> {
+    blocking(move || {
+        let flow = resolve_playbook_export_flow(&app, flow_id, run_id)?;
+        automation::playbook_io::export_to_path(&app, &flow, &path, &format)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn playbook_import_preview(
+    app: AppHandle,
+    path: String,
+) -> Result<automation::playbook_io::PlaybookImportPreview, String> {
+    blocking(move || automation::playbook_io::import_preview(&app, &path)).await
+}
+
+#[tauri::command]
+async fn playbook_import_commit(
+    app: AppHandle,
+    bundle: automation::playbook_io::PlaybookBundle,
+    variable_overrides: std::collections::BTreeMap<String, String>,
+    enable_triggers: bool,
+) -> Result<automation::flows::Flow, String> {
+    blocking(move || {
+        automation::playbook_io::import_commit(&app, bundle, variable_overrides, enable_triggers)
+    })
+    .await
+}
+
+#[tauri::command]
 fn agent_stop(app: AppHandle, run_id: u32) {
     automation::agent::stop(&app, run_id);
 }
@@ -2888,6 +3235,9 @@ async fn set_side_panel_edge(
     id: String,
     side: String,
 ) -> Result<(), String> {
+    if id == tabs::AGENT_PANEL_ID {
+        return automation::panel::set_agent_edge(&app, &browser_window(&window), &side);
+    }
     let Some(extension_id) = tabs::extension_id_of(&id).map(str::to_string) else {
         return Err("That panel stays on its edge.".into());
     };
@@ -2922,6 +3272,11 @@ async fn nudge_side_panel(
         return Ok(());
     }
     automation::panel::set_width(&app, &window, &id, current + delta)
+}
+
+#[tauri::command]
+fn panel_ready(app: AppHandle, webview: Webview) {
+    tabs::mark_panel_view_ready(&app, webview.label());
 }
 
 #[tauri::command]
@@ -3061,6 +3416,16 @@ async fn stop_flow_recording(app: AppHandle, save: bool) -> Result<Option<String
 #[tauri::command]
 fn flow_playwright(app: AppHandle, id: String) -> Result<String, String> {
     automation::flows::playwright(&app, &id)
+}
+
+#[tauri::command]
+fn flow_step_control(app: AppHandle, run_id: u32, action: String) -> Result<(), String> {
+    automation::flows::step_control(&app, run_id, &action)
+}
+
+#[tauri::command]
+fn flow_set_breakpoints(run_id: u32, indices: Vec<usize>) {
+    automation::flows::set_breakpoints(run_id, indices);
 }
 
 #[tauri::command]
@@ -3628,6 +3993,7 @@ pub fn run() {
             clear_ai_key,
             test_ai_connection,
             list_ai_models,
+            list_ai_models_for_provider,
             ai_model_prices,
             install_site,
             open_default_apps,
@@ -3703,6 +4069,44 @@ pub fn run() {
             agent_memory,
             agent_memory_save,
             agent_memory_delete,
+            agent_rate_step,
+            agent_set_run_gold,
+            agent_preview_prompt_context,
+            agent_pick_target,
+            agent_set_assertions,
+            agent_run_assertions,
+            agent_draft_playbook,
+            agent_promote_playbook,
+            agent_capture_diagnostics,
+            agent_audit_log,
+            agent_fork_run,
+            agent_demo_start,
+            agent_demo_stop,
+            agent_demo_current,
+            agent_training_summary,
+            agent_list_preferences,
+            agent_delete_preference,
+            agent_preview_scrub,
+            agent_export_dataset,
+            agent_export_finetune_bundle,
+            agent_stop_children,
+            agent_steer_helpers,
+            agent_start_arena,
+            agent_stop_arena,
+            agent_pick_arena_winner,
+            agent_eval_list,
+            agent_eval_save_suite,
+            agent_eval_delete_suite,
+            agent_eval_promote_run,
+            agent_eval_start,
+            agent_eval_stop,
+            agent_eval_results,
+            agent_promote_schedule,
+            preview_cron_times,
+            playbook_export_preview,
+            playbook_export,
+            playbook_import_preview,
+            playbook_import_commit,
             agent_stop,
             agent_answer,
             agent_answer_dialog,
@@ -3737,6 +4141,7 @@ pub fn run() {
             resize_side_panel,
             reorder_side_panel,
             nudge_side_panel,
+            panel_ready,
             automation_secret_names,
             set_automation_secret,
             clear_automation_secret,
@@ -3759,6 +4164,8 @@ pub fn run() {
             recording_remove_step,
             stop_flow_recording,
             flow_playwright,
+            flow_step_control,
+            flow_set_breakpoints,
             open_automations,
             extract_pick,
             extract_pick_save,

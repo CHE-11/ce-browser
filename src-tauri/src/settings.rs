@@ -904,6 +904,9 @@ pub struct BrowserSettings {
     /// Width of the docked agent panel, in CSS pixels. An older file omits this and opens at 380.
     #[serde(default = "default_agent_panel_width")]
     pub agent_panel_width: u32,
+    /// Edge of the page the docked agent panel sits on: `left` or `right`. Older files open on the right.
+    #[serde(default = "default_agent_panel_edge")]
+    pub agent_panel_edge: String,
     /// Prompts offered in the agent panel. An older file omits this and gets the summary prompt.
     #[serde(default = "default_agent_suggestions")]
     pub agent_suggestions: Vec<String>,
@@ -965,6 +968,9 @@ pub struct AutomationSettings {
     pub stream_replies: bool,
     /// The agent may use the mouse and keyboard outside the browser. Off by default.
     pub desktop_control: bool,
+    /// Optional default automation profile id per domain host.
+    #[serde(default)]
+    pub domain_profiles: std::collections::BTreeMap<String, String>,
 }
 
 pub const MAX_AGENT_STEPS: u32 = 500;
@@ -993,6 +999,7 @@ impl Default for AutomationSettings {
             agent_allow_script: false,
             stream_replies: true,
             desktop_control: false,
+            domain_profiles: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -1844,6 +1851,7 @@ impl Default for BrowserSettings {
             toast_position: default_toast_position(),
             file_handlers: default_file_handlers(),
             agent_panel_width: default_agent_panel_width(),
+            agent_panel_edge: default_agent_panel_edge(),
             agent_suggestions: default_agent_suggestions(),
             ai_blocked_sites: Vec::new(),
             ai_max_input_tokens: AI_INPUT_TOKENS_DEFAULT,
@@ -2236,6 +2244,9 @@ impl BrowserSettings {
         self.agent_panel_width = self
             .agent_panel_width
             .clamp(AGENT_PANEL_WIDTH_PX.0, AGENT_PANEL_WIDTH_PX.1);
+        if self.agent_panel_edge != "left" {
+            self.agent_panel_edge = default_agent_panel_edge();
+        }
         self.agent_suggestions = clean_agent_suggestions(&self.agent_suggestions);
         self.ai_blocked_sites = automation_hosts(&self.ai_blocked_sites);
         self.ai_max_input_tokens = clean_token_limit(
@@ -3137,6 +3148,10 @@ fn default_downloads_icon_size() -> f32 {
 
 fn default_history_panel_width() -> u32 {
     380
+}
+
+fn default_agent_panel_edge() -> String {
+    "right".into()
 }
 
 fn default_agent_panel_width() -> u32 {
@@ -4740,5 +4755,22 @@ mod tests {
             both.normalize().toolbar_order,
             vec!["shopping".to_string(), "reading".to_string()]
         );
+    }
+
+    #[test]
+    fn automation_domain_profiles_uses_camel_case_and_defaults() {
+        let mut auto = super::AutomationSettings::default();
+        assert!(auto.domain_profiles.is_empty());
+        auto.domain_profiles
+            .insert("github.com".into(), "work".into());
+        let json = serde_json::to_value(&auto).unwrap();
+        assert_eq!(json["domainProfiles"]["github.com"], "work");
+        let parsed: super::AutomationSettings = serde_json::from_value(json).unwrap();
+        assert_eq!(
+            parsed.domain_profiles.get("github.com").map(String::as_str),
+            Some("work")
+        );
+        let legacy: super::AutomationSettings = serde_json::from_str("{}").unwrap();
+        assert!(legacy.domain_profiles.is_empty());
     }
 }

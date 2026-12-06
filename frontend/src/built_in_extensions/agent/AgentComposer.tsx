@@ -1,15 +1,60 @@
-import { useRef, useState, type DragEvent, type KeyboardEvent, type ClipboardEvent } from "react";
-import { AtSign, FileText, Paperclip, SendHorizontal, Slash, X } from "lucide-react";
-import type { AgentAttachment, TabInfo } from "@type/browser";
+import { useCallback, useEffect, useRef, useState, type DragEvent, type KeyboardEvent, type ClipboardEvent } from "react";
+import {
+  AtSign,
+  BookOpen,
+  Bug,
+  Columns2,
+  Crosshair,
+  Database,
+  FileText,
+  Folder,
+  Hand,
+  KeyRound,
+  Paperclip,
+  Rocket,
+  SendHorizontal,
+  Shield,
+  Slash,
+  Table2,
+  Terminal,
+  Workflow,
+  X,
+  Zap,
+} from "lucide-react";
+import type {
+  AgentAccess,
+  AgentAttachment,
+  AgentAutonomy,
+  AgentPickedTarget,
+  BoardFolder,
+  BoardsSnapshot,
+  DatasetInfo,
+  Flow,
+  Pin,
+  TabInfo,
+} from "@type/browser";
 import { FavIcon } from "@/components/FavIcon";
 import { IconButton } from "@/components/IconButton";
+import { accessSummary } from "@/lib/agent-access";
+import { autonomyLabel } from "@/lib/agent-autonomy";
 import { commandMatches, type AgentCommand, type ComposerMode } from "@/lib/agent-commands";
-import { pickAgentFiles } from "@/lib/browser-client";
+import {
+  agentCaptureDiagnostics,
+  automationsSnapshot,
+  getDataset,
+  listBoards,
+  onAutomationsChanged,
+  onBoardsChanged,
+  pickAgentFiles,
+} from "@/lib/browser-client";
 import { cn } from "@/lib/cn";
+import { useDismiss } from "@/lib/use-dismiss";
 import { inputClassName } from "./agent-styles";
 
 /** Unsent text per run, kept while the panel is open. */
 const drafts = new Map<string, string>();
+
+const PROMPT_LIBRARY_KEY = "ce-agent-prompt-library";
 
 const PLACEHOLDERS: Record<ComposerMode, string> = {
   start: "What should the agent do? @ adds a tab, / shows commands",
@@ -21,6 +66,19 @@ const MAX_ATTACHMENTS = 6;
 const IMAGE_EXT = /\.(png|jpe?g|webp|gif)$/i;
 const TEXT_EXT = /\.(txt|md|json|csv|log|html?|css|jsx?|tsx?)$/i;
 
+type PromptStarter = {
+  id: string;
+  title: string;
+  prompt: string;
+};
+
+const BUILTIN_PROMPTS: PromptStarter[] = [
+  { id: "starter-summarize", title: "Summarize this page", prompt: "/summarize" },
+  { id: "starter-extract", title: "Extract table or list", prompt: "/extract " },
+  { id: "starter-plan", title: "Plan & execute task", prompt: "/plan " },
+  { id: "starter-flow", title: "Run a saved flow", prompt: "/flow " },
+];
+
 type Props = {
   mode: ComposerMode;
   draftKey: string;
@@ -31,31 +89,218 @@ type Props = {
   tabs?: TabInfo[];
   /** Earlier tasks, newest first, for the up arrow. */
   history?: string[];
-  onSubmit: (text: string, contextTabs: number[], attachments: AgentAttachment[]) => void;
+  onSubmit: (text: string, contextTabs: number[], attachments: AgentAttachment[], pinnedTargets?: AgentPickedTarget[]) => void;
+  /** Populates and focuses the textarea when `key` changes. */
+  prefill?: { text: string; key: number } | null;
+  access?: AgentAccess;
+  autonomy?: AgentAutonomy;
+  onOpenPrompt?: (prompt: string) => void;
+  /** Opens the multi-model arena, seeded with the current draft text. */
+  onOpenArena?: (draftText: string) => void;
+  activeTabId?: number | null;
+  onPickTarget?: (mode: "element" | "list") => Promise<AgentPickedTarget | null>;
+  onFlashTarget?: (target: AgentPickedTarget) => void;
 };
 
 type Mention = { id: number; token: string };
 
+type MentionItem =
+  | { kind: "console"; id: "console" }
+  | { kind: "category"; id: "board" | "dataset" | "tab"; prefix: string; label: string; hint: string }
+  | { kind: "tab"; id: string; tab: TabInfo }
+  | { kind: "board"; id: string; folder: BoardFolder | null; label: string; pins: Pin[] }
+  | { kind: "dataset"; id: string; dataset: DatasetInfo };
+
+type TargetChoice = {
+  mode: "element" | "list";
+  label: string;
+  hint: string;
+};
+
+const TARGET_CHOICES: TargetChoice[] = [
+  { mode: "element", label: "Pick element on page", hint: "Click a button, input, or card to pin its selector." },
+  { mode: "list", label: "Pick list/table on page", hint: "Click repeating rows or a table to extract or target." },
+];
+
 type Menu =
   | { kind: "command"; items: AgentCommand[] }
-  | { kind: "mention"; items: TabInfo[]; at: number; caret: number };
+  | { kind: "flow"; items: Flow[] }
+  | { kind: "mention"; items: MentionItem[]; at: number; caret: number }
+  | { kind: "target"; items: TargetChoice[]; hashAt: number; caret: number };
+
+function loadPromptLibrary(): PromptStarter[] {
+  try {
+    const raw = localStorage.getItem(PROMPT_LIBRARY_KEY);
+    if (!raw) {
+      return [];
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    const items: PromptStarter[] = [];
+    for (let i = 0; i < parsed.length; i += 1) {
+      const entry = parsed[i];
+      if (typeof entry === "string") {
+        const trimmed = entry.trim();
+        if (trimmed) {
+          items.push({ id: `saved-${i}`, title: trimmed.slice(0, 48), prompt: trimmed });
+        }
+        continue;
+      }
+      if (entry && typeof entry === "object") {
+        const record = entry as Record<string, unknown>;
+        const prompt = typeof record.prompt === "string" ? record.prompt : typeof record.text === "string" ? record.text : "";
+        if (!prompt.trim()) {
+          continue;
+        }
+        const title =
+          (typeof record.title === "string" && record.title.trim()) ||
+          (typeof record.name === "string" && record.name.trim()) ||
+          (typeof record.label === "string" && record.label.trim()) ||
+          prompt.trim().slice(0, 48);
+        const id = typeof record.id === "string" && record.id ? record.id : `saved-${i}`;
+        items.push({ id, title, prompt });
+      }
+    }
+    return items;
+  } catch {
+    return [];
+  }
+}
+
+function removeMentionToken(source: string, token: string) {
+  const index = source.indexOf(token);
+  if (index < 0) {
+    return source;
+  }
+  const before = source.slice(0, index);
+  const after = source.slice(index + token.length);
+  if (before.endsWith(" ") && after.startsWith(" ")) {
+    return `${before}${after.slice(1)}`;
+  }
+  if (!before && after.startsWith(" ")) {
+    return after.slice(1);
+  }
+  return `${before}${after}`;
+}
 
 function mentionToken(tab: TabInfo) {
   const title = (tab.title || tab.url).replace(/\s+/g, " ").trim().slice(0, 40);
   return `@${title}`;
 }
 
-function findMenu(text: string, caret: number, mode: ComposerMode, tabs: TabInfo[]): Menu | null {
+function safeSlug(name: string, fallback: string) {
+  const slug = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 40);
+  return slug || fallback;
+}
+
+function formatBoardMarkdown(label: string, folder: BoardFolder | null, pins: Pin[]): string {
+  const lines: string[] = [`# Board: ${label}`];
+  if (folder?.description?.trim()) {
+    lines.push("", folder.description.trim());
+  }
+  if (pins.length === 0) {
+    lines.push("", "_No pins in this board._");
+    return `${lines.join("\n")}\n`;
+  }
+  for (const pin of pins) {
+    lines.push("", `## ${pin.title.trim() || "Untitled pin"}`);
+    if (pin.pageUrl) {
+      lines.push(`- Page: ${pin.pageUrl}`);
+    }
+    if (pin.linkUrl && pin.linkUrl !== pin.pageUrl) {
+      lines.push(`- Link: ${pin.linkUrl}`);
+    }
+    if (pin.tags.length > 0) {
+      lines.push(`- Tags: ${pin.tags.join(", ")}`);
+    }
+    if (pin.text.trim()) {
+      lines.push("", pin.text.trim());
+    }
+    if (pin.note.trim()) {
+      lines.push("", `Note: ${pin.note.trim()}`);
+    }
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+function buildBoardEntries(boards: BoardsSnapshot | null): { id: string; folder: BoardFolder | null; label: string; pins: Pin[] }[] {
+  if (!boards) {
+    return [];
+  }
+  const activePins = boards.pins.filter((pin) => pin.deletedAt === null);
+  const entries: { id: string; folder: BoardFolder | null; label: string; pins: Pin[] }[] = boards.folders.map((folder) => ({
+    id: folder.id,
+    folder,
+    label: folder.name,
+    pins: activePins.filter((pin) => pin.folderIds.includes(folder.id)),
+  }));
+  const uncategorized = activePins.filter((pin) => pin.folderIds.length === 0);
+  if (uncategorized.length > 0 || entries.length === 0) {
+    entries.push({
+      id: "__uncategorized__",
+      folder: null,
+      label: "Uncategorized",
+      pins: uncategorized,
+    });
+  }
+  return entries;
+}
+
+function findMenu(
+  text: string,
+  caret: number,
+  mode: ComposerMode,
+  tabs: TabInfo[],
+  flows: Flow[] | null,
+  canPickTarget: boolean,
+  hasActiveTab: boolean,
+  boards: BoardsSnapshot | null,
+  datasets: DatasetInfo[] | null,
+  mentions: Mention[],
+): Menu | null {
+  if (mode !== "reply") {
+    const flowMatch = /^\/flow(?:\s+([^\n]*))?$/i.exec(text);
+    if (flowMatch && flows && flows.length > 0) {
+      const needle = (flowMatch[1] ?? "").trim().toLowerCase();
+      const items = flows
+        .filter((flow) => !needle || flow.name.toLowerCase().includes(needle) || flow.description.toLowerCase().includes(needle))
+        .slice(0, 8);
+      if (items.length > 0) {
+        return { kind: "flow", items };
+      }
+    }
+  }
   const commands = commandMatches(text, mode);
   if (commands.length > 0) {
     return { kind: "command", items: commands };
   }
-  if (tabs.length === 0) {
-    return null;
-  }
   const before = text.slice(0, caret);
+  if (canPickTarget) {
+    const hashAt = before.lastIndexOf("#");
+    if (hashAt >= 0 && (hashAt === 0 || /\s/.test(before[hashAt - 1]))) {
+      const query = before.slice(hashAt + 1);
+      if (!/\s|\n/.test(query) && query.length <= 24) {
+        const needle = query.toLowerCase();
+        const items = TARGET_CHOICES.filter(
+          (choice) => !needle || choice.label.toLowerCase().includes(needle) || choice.mode.includes(needle),
+        );
+        if (items.length > 0) {
+          return { kind: "target", items, hashAt, caret };
+        }
+      }
+    }
+  }
   const at = before.lastIndexOf("@");
   if (at < 0 || (at > 0 && !/\s/.test(before[at - 1]))) {
+    return null;
+  }
+  if (mentions.some((mention) => before.slice(at).startsWith(`${mention.token} `))) {
     return null;
   }
   const query = before.slice(at + 1);
@@ -63,8 +308,82 @@ function findMenu(text: string, caret: number, mode: ComposerMode, tabs: TabInfo
     return null;
   }
   const needle = query.toLowerCase();
-  const items = tabs.filter((tab) => !needle || tab.title.toLowerCase().includes(needle) || tab.url.toLowerCase().includes(needle)).slice(0, 6);
-  return items.length > 0 ? { kind: "mention", items, at, caret } : null;
+  const boardEntries = buildBoardEntries(boards);
+  const datasetList = datasets ?? [];
+  const items: MentionItem[] = [];
+
+  if (needle === "board" || needle.startsWith("board:") || needle.startsWith("board ")) {
+    const sub = needle.replace(/^board[:\s]*/, "").trim();
+    for (const entry of boardEntries) {
+      if (!sub || entry.label.toLowerCase().includes(sub) || (entry.folder?.description ?? "").toLowerCase().includes(sub)) {
+        items.push({ kind: "board", ...entry });
+      }
+    }
+    return items.length > 0 ? { kind: "mention", items: items.slice(0, 8), at, caret } : null;
+  }
+
+  if (needle === "dataset" || needle.startsWith("dataset:") || needle.startsWith("dataset ")) {
+    const sub = needle.replace(/^dataset[:\s]*/, "").trim();
+    for (const ds of datasetList) {
+      if (!sub || ds.name.toLowerCase().includes(sub) || ds.source.toLowerCase().includes(sub)) {
+        items.push({ kind: "dataset", id: ds.id, dataset: ds });
+      }
+    }
+    return items.length > 0 ? { kind: "mention", items: items.slice(0, 8), at, caret } : null;
+  }
+
+  if (needle.startsWith("tab:") || needle.startsWith("tab ")) {
+    const sub = needle.replace(/^tab[:\s]*/, "").trim();
+    for (const tab of tabs) {
+      if (!sub || tab.title.toLowerCase().includes(sub) || tab.url.toLowerCase().includes(sub)) {
+        items.push({ kind: "tab", id: String(tab.id), tab });
+      }
+    }
+    return items.length > 0 ? { kind: "mention", items: items.slice(0, 8), at, caret } : null;
+  }
+
+  if (hasActiveTab && (!needle || "console".includes(needle) || "diagnostics".includes(needle) || "errors".includes(needle))) {
+    items.push({ kind: "console", id: "console" });
+  }
+  if (!needle || "board".startsWith(needle)) {
+    items.push({
+      kind: "category",
+      id: "board",
+      prefix: "@board:",
+      label: "board",
+      hint: boardEntries.length > 0 ? `Attach pins & notes from ${boardEntries.length} boards` : "Browse boards",
+    });
+  }
+  if (!needle || "dataset".startsWith(needle)) {
+    items.push({
+      kind: "category",
+      id: "dataset",
+      prefix: "@dataset:",
+      label: "dataset",
+      hint: datasetList.length > 0 ? `Attach one of ${datasetList.length} extracted datasets` : "Browse datasets",
+    });
+  }
+  for (const tab of tabs) {
+    if (!needle || tab.title.toLowerCase().includes(needle) || tab.url.toLowerCase().includes(needle)) {
+      items.push({ kind: "tab", id: String(tab.id), tab });
+      if (items.length >= 9) {
+        break;
+      }
+    }
+  }
+  if (needle) {
+    for (const entry of boardEntries) {
+      if (entry.label.toLowerCase().includes(needle)) {
+        items.push({ kind: "board", ...entry });
+      }
+    }
+    for (const ds of datasetList) {
+      if (ds.name.toLowerCase().includes(needle)) {
+        items.push({ kind: "dataset", id: ds.id, dataset: ds });
+      }
+    }
+  }
+  return items.length > 0 ? { kind: "mention", items: items.slice(0, 10), at, caret } : null;
 }
 
 function stamp() {
@@ -123,11 +442,36 @@ function previewSrc(attachment: AgentAttachment) {
   return `data:${attachment.mediaType || "image/png"};base64,${attachment.data}`;
 }
 
-export function AgentComposer({ mode, draftKey, disabled, allowImages = true, tabs = [], history = [], onSubmit }: Props) {
+export function AgentComposer({
+  mode,
+  draftKey,
+  disabled,
+  allowImages = true,
+  tabs = [],
+  history = [],
+  onSubmit,
+  prefill = null,
+  access,
+  autonomy,
+  onOpenPrompt,
+  onOpenArena,
+  activeTabId = null,
+  onPickTarget,
+  onFlashTarget,
+}: Props) {
   const input = useRef<HTMLTextAreaElement | null>(null);
   const fileInput = useRef<HTMLInputElement | null>(null);
+  const promptMenuRoot = useRef<HTMLDivElement | null>(null);
+  const targetMenuRoot = useRef<HTMLDivElement | null>(null);
+  const lastPrefillKey = useRef<number | null>(null);
+  const automationsFetching = useRef(false);
+  const boardsFetching = useRef(false);
   const [text, setTextState] = useState(() => drafts.get(draftKey) ?? "");
   const [attachments, setAttachments] = useState<AgentAttachment[]>([]);
+  const [pinnedTargets, setPinnedTargets] = useState<AgentPickedTarget[]>([]);
+  const [pickingMode, setPickingMode] = useState<"element" | "list" | null>(null);
+  const [capturingDiagnostics, setCapturingDiagnostics] = useState(false);
+  const [targetMenuOpen, setTargetMenuOpen] = useState(false);
   const [attachNote, setAttachNote] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const [caret, setCaret] = useState(0);
@@ -135,22 +479,209 @@ export function AgentComposer({ mode, draftKey, disabled, allowImages = true, ta
   const [highlight, setHighlight] = useState(0);
   const [menuClosed, setMenuClosed] = useState(false);
   const [recall, setRecall] = useState(-1);
-  const menu = menuClosed || disabled ? null : findMenu(text, caret, mode, tabs);
+  const [flows, setFlows] = useState<Flow[] | null>(null);
+  const [datasets, setDatasets] = useState<DatasetInfo[] | null>(null);
+  const [boards, setBoards] = useState<BoardsSnapshot | null>(null);
+  const [promptMenuOpen, setPromptMenuOpen] = useState(false);
+  const [savedPrompts, setSavedPrompts] = useState<PromptStarter[]>(() => loadPromptLibrary());
+  const closePromptMenu = useCallback(() => setPromptMenuOpen(false), []);
+  const closeTargetMenu = useCallback(() => setTargetMenuOpen(false), []);
+  useDismiss(promptMenuRoot, promptMenuOpen, closePromptMenu);
+  useDismiss(targetMenuRoot, targetMenuOpen, closeTargetMenu);
+
+  const resolvedTabId = activeTabId ?? tabs[0]?.id ?? null;
+  const canPickTarget = !!onPickTarget && !disabled;
+  const menu =
+    menuClosed || disabled
+      ? null
+      : findMenu(text, caret, mode, tabs, flows, canPickTarget, resolvedTabId !== null, boards, datasets, mentions);
   const menuSize = menu?.items.length ?? 0;
   const active = menuSize > 0 ? Math.min(highlight, menuSize - 1) : 0;
   const hasImages = attachments.some((item) => item.kind === "image");
+  const activeMentions = mentions.filter((mention) => text.includes(mention.token));
 
-  const setText = (value: string) => {
-    setTextState(value);
-    drafts.set(draftKey, value);
-  };
+  const setText = useCallback(
+    (value: string) => {
+      setTextState(value);
+      drafts.set(draftKey, value);
+    },
+    [draftKey],
+  );
 
-  const focusAt = (position: number) => {
+  const focusAt = useCallback((position: number) => {
     window.requestAnimationFrame(() => {
       input.current?.focus();
       input.current?.setSelectionRange(position, position);
       setCaret(position);
     });
+  }, []);
+
+  useEffect(() => {
+    if (!prefill || prefill.key === lastPrefillKey.current) {
+      return;
+    }
+    lastPrefillKey.current = prefill.key;
+    setText(prefill.text);
+    setMenuClosed(false);
+    setHighlight(0);
+    setRecall(-1);
+    focusAt(prefill.text.length);
+  }, [prefill, setText, focusAt]);
+
+  const wantsAutomations = (mode !== "reply" && text.startsWith("/")) || text.includes("@");
+  useEffect(() => {
+    if (!wantsAutomations || (flows !== null && datasets !== null) || automationsFetching.current) {
+      return;
+    }
+    automationsFetching.current = true;
+    let live = true;
+    void automationsSnapshot()
+      .then((snapshot) => {
+        if (live) {
+          setFlows(snapshot.flows);
+          setDatasets(snapshot.datasets);
+        }
+      })
+      .catch(() => {
+        if (live) {
+          setFlows([]);
+          setDatasets([]);
+        }
+      })
+      .finally(() => {
+        automationsFetching.current = false;
+      });
+    return () => {
+      live = false;
+    };
+  }, [wantsAutomations, flows, datasets]);
+
+  const hasAutomationsLoaded = flows !== null || datasets !== null;
+  useEffect(() => {
+    if (!hasAutomationsLoaded) {
+      return;
+    }
+    let unlisten: (() => void) | undefined;
+    void onAutomationsChanged((snapshot) => {
+      setFlows(snapshot.flows);
+      setDatasets(snapshot.datasets);
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, [hasAutomationsLoaded]);
+
+  const wantsBoards = text.includes("@");
+  useEffect(() => {
+    if (!wantsBoards || boards !== null || boardsFetching.current) {
+      return;
+    }
+    boardsFetching.current = true;
+    let live = true;
+    void listBoards()
+      .then((snapshot) => {
+        if (live) {
+          setBoards(snapshot);
+        }
+      })
+      .catch(() => {
+        if (live) {
+          setBoards({ folders: [], pins: [], lastFolderId: null });
+        }
+      })
+      .finally(() => {
+        boardsFetching.current = false;
+      });
+    return () => {
+      live = false;
+    };
+  }, [wantsBoards, boards]);
+
+  const hasBoardsLoaded = boards !== null;
+  useEffect(() => {
+    if (!hasBoardsLoaded) {
+      return;
+    }
+    let unlisten: (() => void) | undefined;
+    void onBoardsChanged((snapshot) => {
+      setBoards(snapshot);
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, [hasBoardsLoaded]);
+
+  const upsertAttachment = useCallback((item: AgentAttachment) => {
+    setAttachments((previous) => {
+      const existingIndex = previous.findIndex((entry) => entry.name === item.name);
+      if (existingIndex >= 0) {
+        const next = [...previous];
+        next[existingIndex] = item;
+        return next;
+      }
+      if (previous.length >= MAX_ATTACHMENTS) {
+        setAttachNote(`Attach at most ${MAX_ATTACHMENTS} files.`);
+        return previous;
+      }
+      return [...previous, item];
+    });
+  }, []);
+
+  const attachDiagnostics = async () => {
+    if (disabled || capturingDiagnostics) {
+      return;
+    }
+    if (resolvedTabId === null) {
+      setAttachNote("No active tab to capture diagnostics from.");
+      return;
+    }
+    setAttachNote(null);
+    setCapturingDiagnostics(true);
+    try {
+      const diag = await agentCaptureDiagnostics(resolvedTabId);
+      upsertAttachment({
+        id: stamp(),
+        kind: "text",
+        name: "console-diagnostics.json",
+        mediaType: "application/json",
+        data: JSON.stringify(diag, null, 2),
+      });
+    } catch (reason: unknown) {
+      setAttachNote(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setCapturingDiagnostics(false);
+    }
+  };
+
+  const attachBoard = (label: string, folder: BoardFolder | null, pins: Pin[]) => {
+    setAttachNote(null);
+    upsertAttachment({
+      id: stamp(),
+      kind: "text",
+      name: `board-${safeSlug(label, "board")}.md`,
+      mediaType: "text/markdown",
+      data: formatBoardMarkdown(label, folder, pins),
+    });
+  };
+
+  const attachDataset = async (dataset: DatasetInfo) => {
+    setAttachNote(null);
+    try {
+      const full = await getDataset(dataset.id);
+      upsertAttachment({
+        id: stamp(),
+        kind: "text",
+        name: `dataset-${safeSlug(full.name || dataset.name, "dataset")}.json`,
+        mediaType: "application/json",
+        data: JSON.stringify(full, null, 2),
+      });
+    } catch (reason: unknown) {
+      setAttachNote(reason instanceof Error ? reason.message : String(reason));
+    }
   };
 
   const addAttachments = async (files: FileList | File[]) => {
@@ -211,9 +742,28 @@ export function AgentComposer({ mode, draftKey, disabled, allowImages = true, ta
     }
   };
 
+  const triggerTargetPick = async (pickMode: "element" | "list") => {
+    if (!onPickTarget || disabled || pickingMode) {
+      return;
+    }
+    setTargetMenuOpen(false);
+    setAttachNote(null);
+    setPickingMode(pickMode);
+    try {
+      const picked = await onPickTarget(pickMode);
+      if (picked) {
+        setPinnedTargets((previous) => [...previous.filter((entry) => entry.id !== picked.id), picked]);
+      }
+    } catch (reason: unknown) {
+      setAttachNote(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setPickingMode(null);
+    }
+  };
+
   const send = () => {
     const value = text.trim();
-    if ((!value && attachments.length === 0) || disabled) {
+    if ((!value && attachments.length === 0 && pinnedTargets.length === 0) || disabled) {
       return;
     }
     if (hasImages && !allowImages) {
@@ -221,9 +771,10 @@ export function AgentComposer({ mode, draftKey, disabled, allowImages = true, ta
       return;
     }
     const contextTabs = mentions.filter((mention) => value.includes(mention.token)).map((mention) => mention.id);
-    onSubmit(value, [...new Set(contextTabs)], attachments);
+    onSubmit(value, [...new Set(contextTabs)], attachments, pinnedTargets);
     setText("");
     setAttachments([]);
+    setPinnedTargets([]);
     setAttachNote(null);
     setMentions([]);
     setRecall(-1);
@@ -237,15 +788,84 @@ export function AgentComposer({ mode, draftKey, disabled, allowImages = true, ta
       const command = menu.items[index];
       const next = `/${command.name} `;
       setText(next);
+      setMenuClosed(false);
+      setHighlight(0);
       focusAt(next.length);
       return;
     }
-    const tab = menu.items[index];
+    if (menu.kind === "flow") {
+      const flow = menu.items[index];
+      const next = `/flow ${flow.name}`;
+      setText(next);
+      setMenuClosed(true);
+      focusAt(next.length);
+      return;
+    }
+    if (menu.kind === "target") {
+      const choice = menu.items[index];
+      const next = `${text.slice(0, menu.hashAt)}${text.slice(menu.caret)}`;
+      setText(next);
+      setMenuClosed(true);
+      focusAt(menu.hashAt);
+      void triggerTargetPick(choice.mode);
+      return;
+    }
+    const item = menu.items[index];
+    if (item.kind === "console") {
+      const next = `${text.slice(0, menu.at)}${text.slice(menu.caret)}`;
+      setText(next);
+      setMenuClosed(true);
+      focusAt(menu.at);
+      void attachDiagnostics();
+      return;
+    }
+    if (item.kind === "category") {
+      const next = `${text.slice(0, menu.at)}${item.prefix}${text.slice(menu.caret)}`;
+      setText(next);
+      setMenuClosed(false);
+      setHighlight(0);
+      focusAt(menu.at + item.prefix.length);
+      return;
+    }
+    if (item.kind === "board") {
+      const next = `${text.slice(0, menu.at)}${text.slice(menu.caret)}`;
+      setText(next);
+      setMenuClosed(true);
+      focusAt(menu.at);
+      attachBoard(item.label, item.folder, item.pins);
+      return;
+    }
+    if (item.kind === "dataset") {
+      const next = `${text.slice(0, menu.at)}${text.slice(menu.caret)}`;
+      setText(next);
+      setMenuClosed(true);
+      focusAt(menu.at);
+      void attachDataset(item.dataset);
+      return;
+    }
+    const tab = item.tab;
     const token = mentionToken(tab);
     const next = `${text.slice(0, menu.at)}${token} ${text.slice(menu.caret)}`;
     setText(next);
     setMentions((previous) => [...previous.filter((mention) => mention.id !== tab.id), { id: tab.id, token }]);
     focusAt(menu.at + token.length + 1);
+  };
+
+  const removeMention = (mention: Mention) => {
+    setMentions((previous) => previous.filter((entry) => entry.id !== mention.id));
+    const next = removeMentionToken(text, mention.token);
+    setText(next);
+    focusAt(next.length);
+  };
+
+  const applyPromptStarter = (prompt: string) => {
+    setPromptMenuOpen(false);
+    setText(prompt);
+    setMenuClosed(false);
+    setHighlight(0);
+    setRecall(-1);
+    focusAt(prompt.length);
+    onOpenPrompt?.(prompt);
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -316,8 +936,10 @@ export function AgentComposer({ mode, draftKey, disabled, allowImages = true, ta
     void addAttachments(event.dataTransfer.files);
   };
 
+  const AutonomyIcon = autonomy === "full" ? Rocket : autonomy === "auto" ? Zap : Hand;
+
   return (
-    <div id="agent-composer" className="flex flex-col gap-2">
+    <div id="agent-composer" className="flex flex-col gap-1.5">
       {attachments.length > 0 ? (
         <div id="agent-composer-chips" className="flex flex-wrap gap-1.5">
           {attachments.map((item) => {
@@ -350,6 +972,114 @@ export function AgentComposer({ mode, draftKey, disabled, allowImages = true, ta
           })}
         </div>
       ) : null}
+      {activeMentions.length > 0 ? (
+        <div id="agent-composer-mentions" className="flex flex-wrap items-center gap-1 text-[10px] text-zinc-400">
+          <span className="flex items-center gap-1 text-zinc-500">
+            <AtSign id="agent-composer-mentions-icon" className="size-3" aria-hidden />
+            Context tabs:
+          </span>
+          {activeMentions.map((mention) => {
+            const tab = tabs.find((item) => item.id === mention.id);
+            return (
+              <span
+                id={`agent-composer-mention-${mention.id}`}
+                key={mention.id}
+                className="inline-flex max-w-44 items-center gap-1 rounded-md bg-zinc-900 px-1.5 py-0.5 text-[11px] text-zinc-200 ring-1 ring-zinc-700"
+              >
+                {tab ? (
+                  <FavIcon id={`agent-composer-mention-${mention.id}-icon`} url={tab.url} src={tab.favicon} className="size-3 shrink-0" />
+                ) : (
+                  <AtSign id={`agent-composer-mention-${mention.id}-icon`} className="size-3 shrink-0 text-sky-400" aria-hidden />
+                )}
+                <span id={`agent-composer-mention-${mention.id}-label`} className="truncate">
+                  {mention.token.slice(1)}
+                </span>
+                <button
+                  id={`agent-composer-mention-${mention.id}-remove`}
+                  type="button"
+                  aria-label={`Remove ${mention.token.slice(1)} context tab`}
+                  className="flex size-3.5 shrink-0 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+                  onClick={() => removeMention(mention)}
+                >
+                  <X className="size-2.5" aria-hidden />
+                </button>
+              </span>
+            );
+          })}
+        </div>
+      ) : null}
+      {pinnedTargets.length > 0 ? (
+        <div id="agent-composer-targets" className="flex flex-wrap items-center gap-1.5">
+          {pinnedTargets.map((target) => {
+            const isList = target.mode === "list";
+            const rowCount = target.previewRows?.length ?? 0;
+            const canFlash = !!onFlashTarget && !!target.target;
+            return (
+              <div
+                id={`agent-composer-target-${target.id}`}
+                key={target.id}
+                className="flex max-w-full items-center gap-1.5 rounded-md bg-zinc-900 px-1.5 py-1 ring-1 ring-sky-800/70"
+              >
+                <button
+                  id={`agent-composer-target-${target.id}-flash`}
+                  type="button"
+                  disabled={!canFlash}
+                  title={canFlash ? "Click to highlight element on page" : target.label}
+                  className={cn(
+                    "flex min-w-0 items-center gap-1.5 text-left",
+                    canFlash && "cursor-pointer hover:text-sky-300",
+                  )}
+                  onClick={() => canFlash && onFlashTarget?.(target)}
+                >
+                  {target.thumb ? (
+                    <img
+                      id={`agent-composer-target-${target.id}-thumb`}
+                      src={target.thumb}
+                      alt=""
+                      className="size-7 shrink-0 rounded object-cover ring-1 ring-zinc-700"
+                    />
+                  ) : isList ? (
+                    <Table2 id={`agent-composer-target-${target.id}-icon`} className="size-3.5 shrink-0 text-sky-400" aria-hidden />
+                  ) : (
+                    <Crosshair id={`agent-composer-target-${target.id}-icon`} className="size-3.5 shrink-0 text-sky-400" aria-hidden />
+                  )}
+                  <span className="min-w-0">
+                    <span id={`agent-composer-target-${target.id}-label`} className="block max-w-44 truncate text-[11px] font-medium text-zinc-200">
+                      #{target.label || (isList ? "list" : "target")}
+                    </span>
+                    {isList && rowCount > 0 ? (
+                      <span className="block text-[10px] text-zinc-500">{rowCount} preview rows</span>
+                    ) : null}
+                  </span>
+                </button>
+                <button
+                  id={`agent-composer-target-${target.id}-remove`}
+                  type="button"
+                  className="flex size-5 shrink-0 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+                  aria-label={`Remove target ${target.label}`}
+                  onClick={() => setPinnedTargets((previous) => previous.filter((entry) => entry.id !== target.id))}
+                >
+                  <X id={`agent-composer-target-${target.id}-remove-icon`} className="size-3" aria-hidden />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+      {pickingMode ? (
+        <div
+          id="agent-composer-picking"
+          role="status"
+          className="flex items-center gap-2 rounded-md bg-sky-950/50 px-2.5 py-1.5 text-[11px] text-sky-200 ring-1 ring-sky-700/70 animate-pulse"
+        >
+          <Crosshair id="agent-composer-picking-icon" className="size-3.5 shrink-0 text-sky-400" aria-hidden />
+          <span>
+            {pickingMode === "list"
+              ? "Click a repeating list or table on the active tab…"
+              : "Click an element on the active tab to pin it…"}
+          </span>
+        </div>
+      ) : null}
       {hasImages && !allowImages ? (
         <p id="agent-composer-vision-block" role="status" className="rounded-md bg-amber-950/40 px-2 py-1.5 text-[11px] text-amber-200 ring-1 ring-amber-900/60">
           Attached images need a vision model. Remove them or change the model.
@@ -377,7 +1107,15 @@ export function AgentComposer({ mode, draftKey, disabled, allowImages = true, ta
           <ul
             id="agent-composer-menu"
             role="listbox"
-            aria-label={menu.kind === "command" ? "Commands" : "Tabs"}
+            aria-label={
+              menu.kind === "command"
+                ? "Commands"
+                : menu.kind === "flow"
+                  ? "Saved flows"
+                  : menu.kind === "target"
+                    ? "Pick page target"
+                    : "Context mentions"
+            }
             className="absolute inset-x-0 bottom-full z-30 mb-1 max-h-56 overflow-y-auto rounded-md bg-zinc-900 p-1 shadow-xl ring-1 ring-zinc-700"
           >
             {menu.kind === "command"
@@ -403,29 +1141,254 @@ export function AgentComposer({ mode, draftKey, disabled, allowImages = true, ta
                     </button>
                   </li>
                 ))
-              : menu.items.map((tab, index) => (
-                  <li id={`agent-composer-menu-tab-${tab.id}`} key={tab.id} role="option" aria-selected={index === active}>
-                    <button
-                      id={`agent-composer-menu-tab-${tab.id}-button`}
-                      type="button"
-                      className={cn("flex w-full items-center gap-2 rounded px-2 py-1 text-left", index === active ? "bg-zinc-800" : "hover:bg-zinc-800/60")}
-                      onMouseDown={(event) => event.preventDefault()}
-                      onMouseEnter={() => setHighlight(index)}
-                      onClick={() => pick(index)}
-                    >
-                      <FavIcon id={`agent-composer-menu-tab-${tab.id}-icon`} url={tab.url} src={tab.favicon} className="size-3.5" />
-                      <span id={`agent-composer-menu-tab-${tab.id}-title`} className="min-w-0 flex-1 truncate text-xs text-zinc-100">
-                        {tab.title || tab.url}
-                      </span>
-                    </button>
-                  </li>
-                ))}
+              : menu.kind === "flow"
+                ? menu.items.map((flow, index) => (
+                    <li id={`agent-composer-menu-flow-${flow.id}`} key={flow.id} role="option" aria-selected={index === active}>
+                      <button
+                        id={`agent-composer-menu-flow-${flow.id}-button`}
+                        type="button"
+                        className={cn("flex w-full items-start gap-2 rounded px-2 py-1 text-left", index === active ? "bg-zinc-800" : "hover:bg-zinc-800/60")}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onMouseEnter={() => setHighlight(index)}
+                        onClick={() => pick(index)}
+                      >
+                        <Workflow id={`agent-composer-menu-flow-${flow.id}-icon`} className="mt-0.5 size-3.5 shrink-0 text-sky-400" aria-hidden />
+                        <span id={`agent-composer-menu-flow-${flow.id}-body`} className="min-w-0 flex-1">
+                          <span id={`agent-composer-menu-flow-${flow.id}-name`} className="flex items-center justify-between gap-2 text-xs text-zinc-100">
+                            <span className="truncate font-medium">{flow.name}</span>
+                            <span className="shrink-0 text-[10px] text-zinc-500">{flow.steps.length} steps</span>
+                          </span>
+                          {flow.description ? (
+                            <span id={`agent-composer-menu-flow-${flow.id}-desc`} className="block truncate text-[11px] text-zinc-500">
+                              {flow.description}
+                            </span>
+                          ) : null}
+                        </span>
+                      </button>
+                    </li>
+                  ))
+                : menu.kind === "target"
+                  ? menu.items.map((choice, index) => (
+                      <li id={`agent-composer-menu-target-${choice.mode}`} key={choice.mode} role="option" aria-selected={index === active}>
+                        <button
+                          id={`agent-composer-menu-target-${choice.mode}-button`}
+                          type="button"
+                          className={cn("flex w-full items-start gap-2 rounded px-2 py-1 text-left", index === active ? "bg-zinc-800" : "hover:bg-zinc-800/60")}
+                          onMouseDown={(event) => event.preventDefault()}
+                          onMouseEnter={() => setHighlight(index)}
+                          onClick={() => pick(index)}
+                        >
+                          {choice.mode === "list" ? (
+                            <Table2 id={`agent-composer-menu-target-${choice.mode}-icon`} className="mt-0.5 size-3.5 shrink-0 text-sky-400" aria-hidden />
+                          ) : (
+                            <Crosshair id={`agent-composer-menu-target-${choice.mode}-icon`} className="mt-0.5 size-3.5 shrink-0 text-sky-400" aria-hidden />
+                          )}
+                          <span className="min-w-0">
+                            <span className="block text-xs font-medium text-zinc-100">{choice.label}</span>
+                            <span className="block text-[11px] text-zinc-500">{choice.hint}</span>
+                          </span>
+                        </button>
+                      </li>
+                    ))
+                  : menu.items.map((item, index) => {
+                    if (item.kind === "console") {
+                      return (
+                        <li id="agent-composer-menu-console" key="console" role="option" aria-selected={index === active}>
+                          <button
+                            id="agent-composer-menu-console-button"
+                            type="button"
+                            className={cn("flex w-full items-start gap-2 rounded px-2 py-1 text-left", index === active ? "bg-zinc-800" : "hover:bg-zinc-800/60")}
+                            onMouseDown={(event) => event.preventDefault()}
+                            onMouseEnter={() => setHighlight(index)}
+                            onClick={() => pick(index)}
+                          >
+                            <Terminal id="agent-composer-menu-console-icon" className="mt-0.5 size-3.5 shrink-0 text-amber-400" aria-hidden />
+                            <span className="min-w-0 flex-1">
+                              <span className="flex items-center justify-between gap-2 text-xs font-medium text-zinc-100">
+                                <span>@console</span>
+                                <span className="shrink-0 text-[10px] text-zinc-500">Diagnostics</span>
+                              </span>
+                              <span className="block truncate text-[11px] text-zinc-500">
+                                Attach console errors, failed network requests & tech stack
+                              </span>
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    }
+                    if (item.kind === "category") {
+                      return (
+                        <li id={`agent-composer-menu-cat-${item.id}`} key={`cat-${item.id}`} role="option" aria-selected={index === active}>
+                          <button
+                            id={`agent-composer-menu-cat-${item.id}-button`}
+                            type="button"
+                            className={cn("flex w-full items-start gap-2 rounded px-2 py-1 text-left", index === active ? "bg-zinc-800" : "hover:bg-zinc-800/60")}
+                            onMouseDown={(event) => event.preventDefault()}
+                            onMouseEnter={() => setHighlight(index)}
+                            onClick={() => pick(index)}
+                          >
+                            {item.id === "board" ? (
+                              <Folder className="mt-0.5 size-3.5 shrink-0 text-sky-400" aria-hidden />
+                            ) : (
+                              <Database className="mt-0.5 size-3.5 shrink-0 text-teal-400" aria-hidden />
+                            )}
+                            <span className="min-w-0 flex-1">
+                              <span className="flex items-center justify-between gap-2 text-xs font-medium text-zinc-100">
+                                <span>{item.prefix}</span>
+                                <span className="shrink-0 text-[10px] text-zinc-500">Category</span>
+                              </span>
+                              <span className="block truncate text-[11px] text-zinc-500">{item.hint}</span>
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    }
+                    if (item.kind === "board") {
+                      return (
+                        <li id={`agent-composer-menu-board-${item.id}`} key={`board-${item.id}`} role="option" aria-selected={index === active}>
+                          <button
+                            id={`agent-composer-menu-board-${item.id}-button`}
+                            type="button"
+                            className={cn("flex w-full items-center gap-2 rounded px-2 py-1 text-left", index === active ? "bg-zinc-800" : "hover:bg-zinc-800/60")}
+                            onMouseDown={(event) => event.preventDefault()}
+                            onMouseEnter={() => setHighlight(index)}
+                            onClick={() => pick(index)}
+                          >
+                            <Folder className="size-3.5 shrink-0 text-sky-400" aria-hidden />
+                            <span className="min-w-0 flex-1 truncate text-xs text-zinc-100">{item.label}</span>
+                            <span className="shrink-0 text-[10px] text-zinc-500">
+                              {item.pins.length} {item.pins.length === 1 ? "pin" : "pins"}
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    }
+                    if (item.kind === "dataset") {
+                      return (
+                        <li id={`agent-composer-menu-dataset-${item.id}`} key={`dataset-${item.id}`} role="option" aria-selected={index === active}>
+                          <button
+                            id={`agent-composer-menu-dataset-${item.id}-button`}
+                            type="button"
+                            className={cn("flex w-full items-center gap-2 rounded px-2 py-1 text-left", index === active ? "bg-zinc-800" : "hover:bg-zinc-800/60")}
+                            onMouseDown={(event) => event.preventDefault()}
+                            onMouseEnter={() => setHighlight(index)}
+                            onClick={() => pick(index)}
+                          >
+                            <Database className="size-3.5 shrink-0 text-teal-400" aria-hidden />
+                            <span className="min-w-0 flex-1 truncate text-xs text-zinc-100">{item.dataset.name}</span>
+                            <span className="shrink-0 text-[10px] text-zinc-500">{item.dataset.rows} rows</span>
+                          </button>
+                        </li>
+                      );
+                    }
+                    const tab = item.tab;
+                    return (
+                      <li id={`agent-composer-menu-tab-${tab.id}`} key={`tab-${tab.id}`} role="option" aria-selected={index === active}>
+                        <button
+                          id={`agent-composer-menu-tab-${tab.id}-button`}
+                          type="button"
+                          className={cn("flex w-full items-center gap-2 rounded px-2 py-1 text-left", index === active ? "bg-zinc-800" : "hover:bg-zinc-800/60")}
+                          onMouseDown={(event) => event.preventDefault()}
+                          onMouseEnter={() => setHighlight(index)}
+                          onClick={() => pick(index)}
+                        >
+                          <FavIcon id={`agent-composer-menu-tab-${tab.id}-icon`} url={tab.url} src={tab.favicon} className="size-3.5" />
+                          <span id={`agent-composer-menu-tab-${tab.id}-title`} className="min-w-0 flex-1 truncate text-xs text-zinc-100">
+                            {tab.title || tab.url}
+                          </span>
+                          <span className="shrink-0 text-[10px] text-zinc-500">Tab</span>
+                        </button>
+                      </li>
+                    );
+                  })}
           </ul>
+        ) : null}
+        {promptMenuOpen ? (
+          <div
+            ref={promptMenuRoot}
+            id="agent-composer-prompts-popover"
+            role="dialog"
+            aria-label="Prompt library"
+            data-agent-popover
+            className="absolute bottom-full right-0 z-30 mb-1 max-h-64 w-72 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-lg bg-zinc-900 p-1.5 shadow-2xl ring-1 ring-zinc-700"
+          >
+            <div id="agent-composer-prompts-header" className="mb-1 flex items-center justify-between px-1.5 py-0.5">
+              <span className="text-[11px] font-semibold text-zinc-200">Prompt library</span>
+              <span className="text-[10px] text-zinc-500">{savedPrompts.length > 0 ? `${savedPrompts.length} saved` : "Starters"}</span>
+            </div>
+            {savedPrompts.length > 0 ? (
+              <div id="agent-composer-prompts-saved" className="mb-1.5 flex flex-col gap-0.5">
+                <div className="px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-zinc-500">Saved</div>
+                {savedPrompts.map((item) => (
+                  <button
+                    id={`agent-composer-prompt-${item.id}`}
+                    key={item.id}
+                    type="button"
+                    className="flex w-full flex-col rounded px-2 py-1 text-left hover:bg-zinc-800"
+                    onClick={() => applyPromptStarter(item.prompt)}
+                  >
+                    <span className="truncate text-xs font-medium text-zinc-100">{item.title}</span>
+                    <span className="truncate text-[10px] text-zinc-500">{item.prompt}</span>
+                  </button>
+                ))}
+              </div>
+            ) : null}
+            <div id="agent-composer-prompts-builtins" className="flex flex-col gap-0.5">
+              {savedPrompts.length > 0 ? (
+                <div className="border-t border-zinc-800 px-1.5 pt-1 text-[10px] font-medium uppercase tracking-wide text-zinc-500">Quick starters</div>
+              ) : null}
+              {BUILTIN_PROMPTS.map((item) => (
+                <button
+                  id={`agent-composer-prompt-${item.id}`}
+                  key={item.id}
+                  type="button"
+                  className="flex w-full flex-col rounded px-2 py-1 text-left hover:bg-zinc-800"
+                  onClick={() => applyPromptStarter(item.prompt)}
+                >
+                  <span className="truncate text-xs font-medium text-zinc-100">{item.title}</span>
+                  <span className="truncate font-mono text-[10px] text-zinc-500">{item.prompt}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : null}
+        {targetMenuOpen ? (
+          <div
+            ref={targetMenuRoot}
+            id="agent-composer-target-popover"
+            role="dialog"
+            aria-label="Pick element or list"
+            data-agent-popover
+            className="absolute bottom-full right-16 z-30 mb-1 w-64 max-w-[calc(100vw-2rem)] rounded-lg bg-zinc-900 p-1.5 shadow-2xl ring-1 ring-zinc-700"
+          >
+            <div className="mb-1 px-1.5 py-0.5 text-[11px] font-semibold text-zinc-200">Pin page target (#)</div>
+            <div className="flex flex-col gap-0.5">
+              {TARGET_CHOICES.map((choice) => (
+                <button
+                  id={`agent-composer-target-choice-${choice.mode}`}
+                  key={choice.mode}
+                  type="button"
+                  className="flex w-full items-start gap-2 rounded px-2 py-1.5 text-left hover:bg-zinc-800"
+                  onClick={() => void triggerTargetPick(choice.mode)}
+                >
+                  {choice.mode === "list" ? (
+                    <Table2 className="mt-0.5 size-3.5 shrink-0 text-sky-400" aria-hidden />
+                  ) : (
+                    <Crosshair className="mt-0.5 size-3.5 shrink-0 text-sky-400" aria-hidden />
+                  )}
+                  <span className="min-w-0">
+                    <span className="block text-xs font-medium text-zinc-100">{choice.label}</span>
+                    <span className="block text-[10px] text-zinc-500">{choice.hint}</span>
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
         ) : null}
         <textarea
           id="agent-composer-input"
           ref={input}
-          className={cn(inputClassName, "min-h-16 resize-none pr-16")}
+          className={cn(inputClassName, "min-h-20 resize-none pb-9")}
           rows={3}
           value={text}
           disabled={disabled}
@@ -455,6 +1418,54 @@ export function AgentComposer({ mode, draftKey, disabled, allowImages = true, ta
           }}
         />
         <IconButton
+          id="agent-composer-prompts"
+          label="Prompt library"
+          className={cn("absolute bottom-1.5 size-7", onPickTarget ? "right-[126px]" : "right-[96px]")}
+          active={promptMenuOpen}
+          disabled={disabled}
+          onClick={() => {
+            if (!promptMenuOpen) {
+              setSavedPrompts(loadPromptLibrary());
+            }
+            setPromptMenuOpen((open) => !open);
+          }}
+        >
+          <BookOpen id="agent-composer-prompts-icon" aria-hidden />
+        </IconButton>
+        {onOpenArena ? (
+          <IconButton
+            id="agent-composer-arena"
+            label="Arena: compare models or tabs"
+            className={cn("absolute bottom-1.5 size-7", onPickTarget ? "right-[156px]" : "right-[126px]")}
+            disabled={disabled}
+            onClick={() => onOpenArena(text.trim())}
+          >
+            <Columns2 id="agent-composer-arena-icon" aria-hidden />
+          </IconButton>
+        ) : null}
+        {onPickTarget ? (
+          <IconButton
+            id="agent-composer-target-picker"
+            label="Pick element or list on page (#)"
+            className="absolute bottom-1.5 right-[96px] size-7"
+            active={targetMenuOpen || !!pickingMode}
+            disabled={disabled || !!pickingMode}
+            onClick={() => setTargetMenuOpen((open) => !open)}
+          >
+            <Crosshair id="agent-composer-target-picker-icon" aria-hidden />
+          </IconButton>
+        ) : null}
+        <IconButton
+          id="agent-composer-diagnostics"
+          label="Attach page diagnostics (@console)"
+          className="absolute bottom-1.5 right-[66px] size-7"
+          active={capturingDiagnostics}
+          disabled={disabled || resolvedTabId === null || capturingDiagnostics}
+          onClick={() => void attachDiagnostics()}
+        >
+          <Bug id="agent-composer-diagnostics-icon" aria-hidden />
+        </IconButton>
+        <IconButton
           id="agent-composer-attach"
           label="Attach files"
           className="absolute bottom-1.5 right-9 size-7"
@@ -467,23 +1478,49 @@ export function AgentComposer({ mode, draftKey, disabled, allowImages = true, ta
           id="agent-composer-send"
           label={mode === "start" ? "Start (Enter)" : "Send (Enter)"}
           className="absolute bottom-1.5 right-1.5 size-7"
-          disabled={disabled || (!text.trim() && attachments.length === 0) || (hasImages && !allowImages)}
+          disabled={disabled || (!text.trim() && attachments.length === 0 && pinnedTargets.length === 0) || (hasImages && !allowImages)}
           onClick={send}
         >
           <SendHorizontal id="agent-composer-send-icon" aria-hidden />
         </IconButton>
       </div>
-      {mentions.some((mention) => text.includes(mention.token)) ? (
-        <div id="agent-composer-mentions" className="flex flex-wrap items-center gap-1 text-[10px] text-zinc-500">
-          <AtSign id="agent-composer-mentions-icon" className="size-3" aria-hidden />
-          Reads first:
-          {mentions
-            .filter((mention) => text.includes(mention.token))
-            .map((mention) => (
-              <span id={`agent-composer-mention-${mention.id}`} key={mention.id} className="rounded bg-zinc-800 px-1 text-zinc-300">
-                {mention.token.slice(1)}
-              </span>
-            ))}
+      {autonomy || access ? (
+        <div id="agent-composer-status" className="flex flex-wrap items-center gap-1.5 text-[10px] text-zinc-400">
+          {autonomy ? (
+            <span
+              id="agent-composer-status-autonomy"
+              className={cn(
+                "inline-flex items-center gap-1 rounded px-1.5 py-0.5 ring-1",
+                autonomy === "full"
+                  ? "bg-fuchsia-950/50 text-fuchsia-200 ring-fuchsia-900/60"
+                  : autonomy === "auto"
+                    ? "bg-sky-950/50 text-sky-300 ring-sky-900/60"
+                    : "bg-zinc-900 text-zinc-300 ring-zinc-800",
+              )}
+            >
+              <AutonomyIcon id="agent-composer-status-autonomy-icon" className="size-2.5 shrink-0" aria-hidden />
+              {autonomyLabel(autonomy)}
+            </span>
+          ) : null}
+          {access ? (
+            <span
+              id="agent-composer-status-access"
+              className="inline-flex items-center gap-1 rounded bg-zinc-900 px-1.5 py-0.5 text-zinc-400 ring-1 ring-zinc-800"
+            >
+              <Shield id="agent-composer-status-access-icon" className="size-2.5 shrink-0 text-zinc-500" aria-hidden />
+              {accessSummary(access)}
+            </span>
+          ) : null}
+          {access?.passwordAutofill ? (
+            <span
+              id="agent-composer-status-autofill"
+              className="inline-flex items-center gap-1 rounded bg-amber-950/40 px-1.5 py-0.5 text-amber-200 ring-1 ring-amber-800/60"
+              title="Password manager autofill enabled"
+            >
+              <KeyRound id="agent-composer-status-autofill-icon" className="size-2.5 shrink-0" aria-hidden />
+              Password autofill
+            </span>
+          ) : null}
         </div>
       ) : null}
     </div>

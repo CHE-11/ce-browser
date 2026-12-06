@@ -208,6 +208,14 @@ pub fn tools(auto: &AutomationSettings) -> Vec<Tool> {
             true,
             upload,
         ),
+        tool(
+            "autofill_password",
+            "Trigger password manager autofill (such as Bitwarden) on a login field without reading the password.",
+            object(json!({ "ref": reference() }), &[]),
+            Kind::Page,
+            true,
+            autofill_password,
+        ),
     ];
     if auto.agent_allow_script {
         tools.push(tool(
@@ -229,6 +237,12 @@ fn record(ctx: &mut Ctx, step: FlowStep) {
 fn click(ctx: &mut Ctx, args: &Value) -> Result<Done, String> {
     let element = arg_u32(args, "ref")?;
     let info = driver::element_info(ctx.app, ctx.tab, element)?;
+    if info.autofill_ui && !ctx.password_autofill {
+        return Err(
+            "Password manager autofill is off for this run. Turn on Password autofill in Permissions to use it."
+                .into(),
+        );
+    }
     let shown = element_label(&info, element);
     if !info.href.is_empty() {
         page_gate(ctx, &info.href)?;
@@ -269,7 +283,14 @@ fn click_xy(ctx: &mut Ctx, args: &Value) -> Result<Done, String> {
     let y = arg_f64(args, "y").ok_or("Missing \"y\".")?;
     let css_x = x * ctx.scale;
     let css_y = y * ctx.scale;
-    effects::guard_point(ctx.app, ctx.auto, ctx.tab, css_x, css_y)?;
+    effects::guard_point_with_access(
+        ctx.app,
+        ctx.auto,
+        ctx.tab,
+        css_x,
+        css_y,
+        ctx.password_autofill,
+    )?;
     halt(ctx)?;
     let armed = effects::arm(ctx.tab);
     driver::click_at(ctx.app, ctx.tab, css_x, css_y, "left", false)?;
@@ -293,8 +314,22 @@ fn click_xy(ctx: &mut Ctx, args: &Value) -> Result<Done, String> {
 fn drag(ctx: &mut Ctx, args: &Value) -> Result<Done, String> {
     let from = drag_point(ctx, args, "fromRef", "x", "y")?;
     let to = drag_point(ctx, args, "toRef", "toX", "toY")?;
-    effects::guard_point(ctx.app, ctx.auto, ctx.tab, from.0, from.1)?;
-    effects::guard_point(ctx.app, ctx.auto, ctx.tab, to.0, to.1)?;
+    effects::guard_point_with_access(
+        ctx.app,
+        ctx.auto,
+        ctx.tab,
+        from.0,
+        from.1,
+        ctx.password_autofill,
+    )?;
+    effects::guard_point_with_access(
+        ctx.app,
+        ctx.auto,
+        ctx.tab,
+        to.0,
+        to.1,
+        ctx.password_autofill,
+    )?;
     halt(ctx)?;
     let armed = effects::arm(ctx.tab);
     driver::drag(ctx.app, ctx.tab, from, to)?;
@@ -465,6 +500,25 @@ fn type_text(ctx: &mut Ctx, args: &Value) -> Result<Done, String> {
         }
     }
     let shown = mask_secrets(&raw);
+    let is_password = info
+        .as_ref()
+        .is_some_and(|i| i.kind == "password" || i.role == "password");
+    let shown = if is_password && !raw.contains("{{secret:") {
+        "•••".to_string()
+    } else {
+        shown
+    };
+    let (recorded_text, recorded_note) = if is_password && !raw.contains("{{secret:") {
+        let url = tabs::tab_info(ctx.app, ctx.tab)
+            .map(|tab| tab.url)
+            .unwrap_or_default();
+        (
+            crate::automation::scrub::password_secret_placeholder(&url),
+            "Password redacted; configure secret or use autofillPassword.".to_string(),
+        )
+    } else {
+        (raw, String::new())
+    };
     let (into, target) = match (&info, element) {
         (Some(info), Some(element)) => {
             let label = element_label(info, element);
@@ -486,7 +540,8 @@ fn type_text(ctx: &mut Ctx, args: &Value) -> Result<Done, String> {
         FlowStep {
             kind: "type".into(),
             target,
-            text: raw,
+            text: recorded_text,
+            note: recorded_note,
             ..flows::new_step()
         },
     );
@@ -774,10 +829,235 @@ fn run_script(ctx: &mut Ctx, args: &Value) -> Result<Done, String> {
             format!("Run this script on the page?\n{}", clip(&expression, 400)),
         ),
     )?;
+    if driver::has_filled_password(ctx.app, ctx.tab)? {
+        return Err("Can't run scripts on a page that has a filled password field.".into());
+    }
     halt(ctx)?;
     let value = driver::evaluate_main(ctx.app, ctx.tab, &expression)?;
     step(
         format!("Run a script ({} characters)", expression.chars().count()),
         clip(&value.to_string(), 20_000),
     )
+}
+
+fn password_manager_extensions(app: &tauri::AppHandle) -> (Vec<String>, Vec<String>) {
+    const KNOWN_IDS: &[(&str, &str)] = &[
+        ("nngceckbapebfimnlniiiahkandclblb", "Bitwarden"),
+        ("jbkfoedolllekgbhcbcoahefnbanhhlh", "Bitwarden"),
+        ("aeblfdkhhhdcdjpifhhbdiojplfjncoa", "1Password"),
+        ("ghmbeldphafepmbegfdlkpapadhbakde", "Proton Pass"),
+        ("fdjamakpfbbddfjaooikfcpapjohcfmg", "Dashlane"),
+        ("hdokiejnpimakedhajhdlcegeplioahd", "LastPass"),
+        ("oboonakemofpalcgghocfoadofidjkkk", "KeePassXC"),
+        ("fooolghllnmhmmndgjiamiiodkpenpbb", "NordPass"),
+        ("bfogiafebfohielmmehodmfbbebbbpei", "Keeper"),
+        ("pnlccmojcmeohlpggmfnbbiapkmbliob", "RoboForm"),
+    ];
+    let mut enabled = Vec::new();
+    let mut disabled = Vec::new();
+    for ext in crate::extensions::list(app).unwrap_or_default() {
+        let lower_name = ext.name.to_ascii_lowercase();
+        let lower_desc = ext.description.to_ascii_lowercase();
+        let known = KNOWN_IDS
+            .iter()
+            .find(|(id, _)| *id == ext.id)
+            .map(|(_, label)| (*label).to_string());
+        let matches = known.is_some()
+            || lower_name.contains("bitwarden")
+            || lower_name.contains("1password")
+            || lower_name.contains("proton pass")
+            || lower_name.contains("dashlane")
+            || lower_name.contains("lastpass")
+            || lower_name.contains("keepass")
+            || lower_name.contains("nordpass")
+            || lower_name.contains("roboform")
+            || lower_name.contains("password")
+            || lower_desc.contains("password manager");
+        if !matches {
+            continue;
+        }
+        let label = known.unwrap_or_else(|| ext.name.clone());
+        if ext.enabled {
+            if !enabled.contains(&label) {
+                enabled.push(label);
+            }
+        } else if !disabled.contains(&label) {
+            disabled.push(label);
+        }
+    }
+    (enabled, disabled)
+}
+
+fn extension_display_name(app: &tauri::AppHandle, host: &str) -> String {
+    if host == "nngceckbapebfimnlniiiahkandclblb" || host == "jbkfoedolllekgbhcbcoahefnbanhhlh" {
+        return "Bitwarden".into();
+    }
+    crate::extensions::list(app)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|ext| ext.id == host)
+        .map(|ext| ext.name)
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| host.to_string())
+}
+
+pub(crate) struct AutofillOutcome {
+    pub filled: bool,
+    pub menu_open: bool,
+    pub label: String,
+    pub target_ref: u32,
+    pub point: Option<(f64, f64)>,
+    pub detail: String,
+}
+
+pub(crate) fn trigger_password_autofill(
+    app: &tauri::AppHandle,
+    tab: u32,
+    element: Option<u32>,
+) -> Result<AutofillOutcome, String> {
+    let before = driver::password_status(app, tab)?;
+    let target = driver::login_target(app, tab, element)?
+        .ok_or("No login or password field found on this page.")?;
+    let info = driver::element_info(app, tab, target.r#ref)?;
+    let shown = element_label(&info, target.r#ref);
+    let at = driver::element_point(app, tab, target.r#ref).ok();
+
+    if driver::click(app, tab, target.r#ref, "left", false).is_err() {
+        driver::focus(app, tab, target.r#ref)?;
+    }
+    std::thread::sleep(Duration::from_millis(280));
+
+    let mut after = driver::password_status(app, tab)?;
+    if after.filled > before.filled
+        || (before.total > 0 && before.filled == 0 && after.filled == before.total)
+    {
+        return Ok(AutofillOutcome {
+            filled: true,
+            menu_open: false,
+            label: shown,
+            target_ref: target.r#ref,
+            point: at,
+            detail: "Password manager filled the login field(s). Password value is hidden.".into(),
+        });
+    }
+
+    let mut triggers = driver::autofill_triggers(app, tab)?;
+    let has_menu_frame = triggers
+        .frames
+        .iter()
+        .any(|frame| frame.width > 48.0 && frame.height > 48.0);
+    if !has_menu_frame {
+        let small_icon = triggers
+            .frames
+            .iter()
+            .find(|frame| frame.width <= 48.0 && frame.height <= 48.0)
+            .map(|frame| (frame.x + frame.width / 2.0, frame.y + frame.height / 2.0))
+            .or_else(|| triggers.buttons.first().map(|btn| (btn.x, btn.y)));
+        if let Some((tx, ty)) = small_icon {
+            let _ = driver::click_at(app, tab, tx, ty, "left", false);
+            std::thread::sleep(Duration::from_millis(280));
+            after = driver::password_status(app, tab)?;
+            if after.filled > before.filled {
+                return Ok(AutofillOutcome {
+                    filled: true,
+                    menu_open: false,
+                    label: shown,
+                    target_ref: target.r#ref,
+                    point: at,
+                    detail: "Password manager filled the login field(s). Password value is hidden."
+                        .into(),
+                });
+            }
+            triggers = driver::autofill_triggers(app, tab)?;
+        }
+    }
+
+    if let Some(menu) = triggers.frames.iter().max_by(|a, b| {
+        (a.width * a.height)
+            .partial_cmp(&(b.width * b.height))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    }) {
+        let ext_name = extension_display_name(app, &menu.host);
+        return Ok(AutofillOutcome {
+            filled: false,
+            menu_open: true,
+            label: shown,
+            target_ref: target.r#ref,
+            point: at,
+            detail: format!(
+                "{ext_name} autofill overlay is open (iframe {} box {},{} {}x{}). Call look to inspect the matching accounts and click_xy inside that box to autofill one, or ask the user if the vault needs to be unlocked. Password values remain hidden.",
+                menu.host,
+                menu.x.round(),
+                menu.y.round(),
+                menu.width.round(),
+                menu.height.round()
+            ),
+        });
+    }
+
+    let (enabled, disabled) = password_manager_extensions(app);
+    let detail = if !enabled.is_empty() {
+        format!(
+            "Focused {shown}, but {} did not autofill or open an inline menu. Its vault may be locked, have no saved login for this site, or inline autofill may be disabled. Ask the user to unlock or autofill from {}, then continue.",
+            enabled.join(", "),
+            enabled.join(", ")
+        )
+    } else if !disabled.is_empty() {
+        format!(
+            "Focused {shown}, and {} is installed but disabled in Extensions. Ask the user to enable it or fill the password.",
+            disabled.join(", ")
+        )
+    } else {
+        format!(
+            "Focused {shown}, but no password manager extension responded or filled it. Ask the user to unlock their password manager or enter the password."
+        )
+    };
+    Ok(AutofillOutcome {
+        filled: false,
+        menu_open: false,
+        label: shown,
+        target_ref: target.r#ref,
+        point: at,
+        detail,
+    })
+}
+
+fn autofill_password(ctx: &mut Ctx, args: &Value) -> Result<Done, String> {
+    let element = arg_u32(args, "ref").ok();
+    halt(ctx)?;
+    let outcome = trigger_password_autofill(ctx.app, ctx.tab, element)?;
+    if let Some((x, y)) = outcome.point {
+        mark(ctx, x, y, None, None);
+    }
+    if outcome.filled || outcome.menu_open {
+        record(
+            ctx,
+            FlowStep {
+                kind: "autofillPassword".into(),
+                target: flow_target(ctx, outcome.target_ref, &outcome.label),
+                ..flows::new_step()
+            },
+        );
+    }
+    if outcome.filled {
+        step(
+            format!("Autofill password on {}", outcome.label),
+            outcome.detail,
+        )
+    } else if outcome.menu_open {
+        let ext_name = outcome
+            .detail
+            .split(" autofill overlay")
+            .next()
+            .unwrap_or("password manager");
+        step(
+            format!("Open {ext_name} autofill menu on {}", outcome.label),
+            outcome.detail,
+        )
+    } else {
+        step(
+            format!("Try password autofill on {}", outcome.label),
+            outcome.detail,
+        )
+    }
 }

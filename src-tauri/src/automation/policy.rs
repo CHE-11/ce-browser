@@ -130,6 +130,10 @@ fn host_listed(list: &[String], host: &str) -> bool {
 
 /// May automation act on a page at `url`?
 pub fn page(settings: &AutomationSettings, url: &str) -> Verdict {
+    let lower = url.trim().to_ascii_lowercase();
+    if lower.starts_with("chrome-extension:") {
+        return Verdict::Block("Automation can't act on extension pages.".into());
+    }
     if url.starts_with(paths::INTERNAL_SCHEME) && url != paths::NEW_TAB {
         return Verdict::Block("Automation can't act on the browser's own pages.".into());
     }
@@ -143,6 +147,9 @@ pub fn page(settings: &AutomationSettings, url: &str) -> Verdict {
 /// May automation open `url`?
 pub fn open(settings: &AutomationSettings, url: &str) -> Verdict {
     let lower = url.trim().to_ascii_lowercase();
+    if lower.starts_with("chrome-extension:") {
+        return Verdict::Block("Automation can't open extension pages.".into());
+    }
     if lower.starts_with("javascript:") || lower.starts_with("file:") || lower.starts_with("data:")
     {
         return Verdict::Block("Automation can't open that kind of address.".into());
@@ -211,8 +218,25 @@ fn label_of(info: &ElementInfo) -> String {
     }
 }
 
+fn is_password_reveal_label(name: &str) -> bool {
+    const PHRASES: &[&str] = &[
+        "show password",
+        "reveal password",
+        "view password",
+        "unmask password",
+        "unhide password",
+        "display password",
+        "copy password",
+        "toggle password visibility",
+    ];
+    PHRASES.iter().any(|phrase| contains_word(name, phrase))
+}
+
 /// Clicking this element may spend money, send something or delete something.
 pub fn click(settings: &AutomationSettings, info: &ElementInfo) -> Verdict {
+    if info.password_reveal || is_password_reveal_label(&info.name) {
+        return Verdict::Block("The agent can't reveal or copy passwords.".into());
+    }
     if info.file {
         return Verdict::ask(Risk::Upload, "Choose a file to upload on this page?");
     }
@@ -390,5 +414,34 @@ mod tests {
         assert_eq!(autonomy("bogus"), "ask");
         assert_eq!(lower_autonomy("full", "auto"), "auto");
         assert_eq!(lower_autonomy("ask", "full"), "ask");
+    }
+
+    #[test]
+    fn extension_pages_and_password_reveal_are_blocked() {
+        let settings = AutomationSettings {
+            confirm_sensitive: false,
+            ..AutomationSettings::default()
+        };
+        assert!(matches!(
+            open(&settings, "chrome-extension://nngceckbapebfimnlniiiahkandclblb/popup/index.html"),
+            Verdict::Block(_)
+        ));
+        assert!(matches!(
+            page(&settings, "chrome-extension://nngceckbapebfimnlniiiahkandclblb/popup/index.html"),
+            Verdict::Block(_)
+        ));
+        assert!(matches!(
+            click(&settings, &element("Show password")),
+            Verdict::Block(_)
+        ));
+        assert!(matches!(
+            click(&settings, &element("Copy password")),
+            Verdict::Block(_)
+        ));
+        let flagged = ElementInfo {
+            password_reveal: true,
+            ..element("Toggle")
+        };
+        assert!(matches!(click(&settings, &flagged), Verdict::Block(_)));
     }
 }

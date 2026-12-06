@@ -245,6 +245,7 @@ const EXTRACT_SCRIPT: &str = r##"(async () => {
   });
 
   clone.querySelectorAll("script, noscript, base, link[rel~='preload'], link[rel~='modulepreload'], link[rel~='prefetch'], link[rel~='dns-prefetch'], link[rel~='preconnect'], meta[http-equiv]").forEach((node) => node.remove());
+  clone.querySelectorAll("input[type='password' i], input[autocomplete*='password' i]").forEach((node) => node.removeAttribute("value"));
   clone.querySelectorAll("*").forEach((node) => {
     for (const attribute of Array.from(node.attributes)) {
       const name = attribute.name.toLowerCase();

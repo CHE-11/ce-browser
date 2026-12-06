@@ -4,12 +4,12 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::automation::{clip, policy};
+use crate::automation::{clip, now_ms, policy};
 use crate::settings::{AutomationSettings, sleep_site_key};
 use crate::{paths, tabs};
 
 use super::super::memory::{self, MemoryItem};
-use super::super::runs::{self, Answer, PlanItem, StartOptions, with_run};
+use super::super::runs::{self, Answer, HelperMessage, PlanItem, StartOptions, with_run};
 use super::{
     Ctx, Done, Kind, Tool, arg_bool, arg_f64, arg_str, gate, halt, object, page_gate, site_gate, step,
     tool,
@@ -307,6 +307,17 @@ fn delegate(ctx: &mut Ctx, args: &Value) -> Result<Done, String> {
     .inspect_err(|_| {
         let _ = tabs::close_tab(ctx.app, opened);
     })?;
+    runs::push_helper_message(
+        ctx.app,
+        ctx.id,
+        HelperMessage {
+            from_id: ctx.id,
+            to_id: child,
+            kind: "dispatch".into(),
+            text: clip(&goal, 500),
+            at: now_ms(),
+        },
+    );
     step(
         format!("Start helper #{child}: {}", clip(&goal, 80)),
         format!(

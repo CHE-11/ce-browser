@@ -100,7 +100,8 @@ pub fn remember_window(opener: u32, label: String) {
     trim(&mut items, |item| item.at);
 }
 
-/// Refuses a coordinate click that lands in a cross-origin frame on a blocked site.
+/// Refuses a coordinate click that lands in a cross-origin frame on a blocked site, or
+/// in a browser extension overlay iframe when password autofill is not allowed.
 pub fn guard_point(
     app: &AppHandle,
     auto: &AutomationSettings,
@@ -108,13 +109,35 @@ pub fn guard_point(
     x: f64,
     y: f64,
 ) -> Result<(), String> {
+    guard_point_with_access(app, auto, tab, x, y, false)
+}
+
+pub fn guard_point_with_access(
+    app: &AppHandle,
+    auto: &AutomationSettings,
+    tab: u32,
+    x: f64,
+    y: f64,
+    password_autofill: bool,
+) -> Result<(), String> {
     for frame in driver::frames(app, tab) {
-        if frame.host.is_empty()
-            || x < frame.x
+        if x < frame.x
             || y < frame.y
             || x > frame.x + frame.width
             || y > frame.y + frame.height
         {
+            continue;
+        }
+        if frame.protocol == "chrome-extension:" {
+            if !password_autofill {
+                return Err(
+                    "Password manager autofill is off for this run. Turn on Password autofill in Permissions to use password manager overlays."
+                        .into(),
+                );
+            }
+            continue;
+        }
+        if frame.host.is_empty() {
             continue;
         }
         let url = format!("https://{}/", frame.host);

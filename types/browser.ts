@@ -189,6 +189,8 @@ export type SidePanelInfo = {
   resizable: boolean;
   /** Open on every tab in the window, including tabs opened later. */
   pinned: boolean;
+  /** The panel's document has finished its initial load and is ready on screen. */
+  loaded: boolean;
 };
 
 export type RewriteRule = {
@@ -1509,6 +1511,8 @@ export type BrowserSettings = {
   fileHandlers: FileHandler[];
   /** Width of the docked side column, in CSS pixels. The agent panel opens no wider than 720. The automations panel may be saved wider, up to half the page. */
   agentPanelWidth: number;
+  /** Edge of the page the docked agent panel sits on. */
+  agentPanelEdge: HostPanelSide;
   /** Prompts offered in the agent panel. */
   agentSuggestions: string[];
   /** Hosts the agent will not read, screenshot, or answer about. Also blocked for automation. */
@@ -1559,6 +1563,8 @@ export type AutomationSettings = {
   streamReplies: boolean;
   /** The agent may use the mouse and keyboard outside the browser. */
   desktopControl: boolean;
+  /** Guardrail profile id pinned per host (without leading `www.`). */
+  domainProfiles?: Record<string, string>;
 };
 
 export type ToastPosition = "top-left" | "top-center" | "top-right" | "bottom-left" | "bottom-center" | "bottom-right";
@@ -2446,6 +2452,158 @@ export type AgentStepKind = "think" | "action" | "tool" | "approved" | "blocked"
 /** `ask` waits for approval on sensitive actions. `auto` lets sends and new sites go ahead. `full` asks only before payments and uploads. */
 export type AgentAutonomy = "ask" | "auto" | "full";
 
+export type StepFeedback = {
+  /** 1 = thumbs up, -1 = thumbs down, 0 = neutral. */
+  rating: number;
+  note: string;
+  at: number;
+};
+
+export type AgentPickedTarget = {
+  id: string;
+  mode: "element" | "list" | (string & {});
+  label: string;
+  url: string;
+  ref?: number | null;
+  target?: FlowTarget | null;
+  html: string;
+  thumb?: string | null;
+  extractSpec?: ExtractSpec | null;
+  previewRows?: Record<string, unknown>[];
+};
+
+export type InjectedMemoryRef = {
+  id: string;
+  category: AgentMemoryCategory;
+  site: string;
+  text: string;
+  score: number;
+  reason: string;
+};
+
+export type PromptMemorySelection = {
+  formatted: string;
+  items: InjectedMemoryRef[];
+  budgetUsed: number;
+  budgetMax: number;
+};
+
+export type AssertionKind =
+  | "urlMatch"
+  | "textPresent"
+  | "textAbsent"
+  | "selectorCount"
+  | "elementState"
+  | "datasetSchema"
+  | "outputJsonSchema"
+  | "aiCheck";
+
+export type AssertionSpec = {
+  id: string;
+  label: string;
+  kind: AssertionKind;
+  soft?: boolean;
+  onFail?: "fail" | "retry";
+  pattern?: string;
+  mode?: string;
+  text?: string;
+  selector?: string;
+  min?: number | null;
+  max?: number | null;
+  target?: FlowTarget | null;
+  attr?: string;
+  expected?: string;
+  timeoutSecs?: number;
+  minRows?: number;
+  maxRows?: number | null;
+  requiredColumns?: string[];
+  nonEmptyColumns?: string[];
+  requiredKeys?: string[];
+  condition?: string;
+};
+
+export type AssertionResult = {
+  id: string;
+  label: string;
+  kind: string;
+  passed: boolean;
+  soft: boolean;
+  detail: string;
+  actual: string;
+  evaluatedAt: number;
+};
+
+export type VariableSpec = {
+  name: string;
+  label: string;
+  kind: "text" | "url" | "number" | "date" | "secret" | "file";
+  defaultValue: string;
+  required: boolean;
+  description: string;
+};
+
+export type PlaybookDraft = {
+  runId: number;
+  name: string;
+  description: string;
+  startUrl: string;
+  steps: FlowStep[];
+  variableSpecs: VariableSpec[];
+  variables: Record<string, string>;
+  assertions: AssertionSpec[];
+  allowPasswordAutofill: boolean;
+};
+
+export type FlowBreakpoint = {
+  index: number;
+  kind: string;
+  label: string;
+  reason: string;
+  risk: string;
+  locatorBy: string;
+  dryOk: boolean;
+};
+
+export type AgentArtifact = {
+  kind: "dataset" | "file" | "table" | "json";
+  title: string;
+  datasetId?: string;
+  columns?: string[];
+  rowsPreview?: Record<string, unknown>[];
+  totalRows?: number;
+  path?: string;
+  name?: string;
+  mime?: string;
+  preview?: string;
+  data?: unknown;
+};
+
+export type AuditEntry = {
+  at: number;
+  source: string;
+  tab: number;
+  url: string;
+  action: string;
+  detail: string;
+};
+
+export type ConsoleDiagnostic = {
+  level: string;
+  text: string;
+  url: string;
+  line: number;
+  at: number;
+};
+
+export type AgentDiagnostics = {
+  tabId: number;
+  url: string;
+  consoleErrors: ConsoleDiagnostic[];
+  failedRequests: NetworkEntry[];
+  endpoints: SniffedEndpoint[];
+  technologies: string[];
+};
+
 export type AgentStep = {
   kind: AgentStepKind;
   text: string;
@@ -2461,6 +2619,17 @@ export type AgentStep = {
   py2: number | null;
   /** Model messages that existed before this user message. Omitted on older runs. */
   transcriptAt?: number | null;
+  /** Page URL when the step ran. */
+  url?: string;
+  /** Tool name for deterministic diffing/filtering. */
+  toolName?: string;
+  /** Start index into recorded flow steps produced by this step. */
+  flowStepStart?: number | null;
+  /** End index (exclusive) into recorded flow steps produced by this step. */
+  flowStepEnd?: number | null;
+  turnId?: number | null;
+  feedback?: StepFeedback | null;
+  artifact?: AgentArtifact | null;
 };
 
 /** A dialog, download, or new tab the panel shows during a run. */
@@ -2532,6 +2701,248 @@ export type AgentRun = {
   allowedRisks: string[];
   /** Research source URLs collected during the run. */
   sources: string[];
+  profileId?: string;
+  gold?: boolean;
+  rating?: number;
+  tags?: string[];
+  injectedMemoryIds?: string[];
+  hardStop?: boolean;
+  maxCostUsd?: number;
+  assertions?: AssertionSpec[];
+  verifications?: AssertionResult[];
+  promotedFlowId?: string | null;
+  forkedFrom?: ForkOrigin | null;
+  provider?: string;
+  arenaId?: string | null;
+  arenaLabel?: string | null;
+  messages?: HelperMessage[];
+};
+
+export type HelperMessage = {
+  fromId: number;
+  toId: number;
+  kind: string;
+  text: string;
+  at: number;
+};
+
+export type ModelTarget = {
+  provider: string;
+  model: string;
+  thinking?: string;
+};
+
+export type ArenaEntry = {
+  label: string;
+  provider?: string;
+  model: string;
+  thinking?: string;
+  tabId?: number | null;
+};
+
+export type ArenaSession = {
+  arenaId: string;
+  mode: "models" | "tabs";
+  runIds: number[];
+};
+
+export type EvalCase = {
+  id: string;
+  name: string;
+  goal: string;
+  startUrl: string;
+  sourceRunId?: number | null;
+  access?: AgentAccess | null;
+  maxSteps: number;
+  checks: AssertionSpec[];
+  judgeRubric: string;
+};
+
+export type EvalSuite = {
+  id: string;
+  name: string;
+  description: string;
+  cases: EvalCase[];
+  created: number;
+  updated: number;
+};
+
+export type EvalCellResult = {
+  caseId: string;
+  target: ModelTarget;
+  runId?: number | null;
+  status: string;
+  deterministicPass: boolean;
+  judgeScore?: number | null;
+  judgeRationale: string;
+  actions: number;
+  latencyMs: number;
+  tokensIn: number;
+  tokensOut: number;
+  costUsd: number;
+  error: string;
+};
+
+export type EvalRun = {
+  id: string;
+  suiteId: string;
+  targets: ModelTarget[];
+  status: "running" | "done" | "stopped" | "failed";
+  started: number;
+  finished: number;
+  results: EvalCellResult[];
+};
+
+export type SchedulePromotionRequest = {
+  name?: string;
+  mode: "steps" | "ai";
+  triggerKind: "interval" | "daily" | "weekly" | "cron" | "pageChange";
+  minutes?: number;
+  time?: string;
+  days?: number[];
+  cron?: string;
+  notifyMode: "always" | "onChange" | "onFail";
+  monitorPrompt?: string;
+  background?: boolean;
+};
+
+export type SanitizeFinding = {
+  category: string;
+  location: string;
+  detail: string;
+};
+
+export type PlaybookBundle = {
+  cePlaybook: number;
+  exportedAt: number;
+  minAppVersion: string;
+  kind: "flow" | "agent-recipe" | "hybrid";
+  metadata: {
+    name: string;
+    description: string;
+    sourceHost: string;
+    tags: string[];
+  };
+  recipe: Record<string, unknown>;
+  baseline?: {
+    stepCount: number;
+    assertionCount: number;
+    expectedColumns: string[];
+  } | null;
+  integrity: {
+    sha256: string;
+  };
+};
+
+export type PlaybookExportPreview = {
+  bundle: PlaybookBundle;
+  findings: SanitizeFinding[];
+  playwrightPreview: string;
+};
+
+export type PlaybookImportPreview = {
+  bundle: PlaybookBundle;
+  validIntegrity: boolean;
+  missingSecrets: string[];
+  capabilityWarnings: string[];
+  variableSpecs: VariableSpec[];
+};
+
+export type ForkOrigin = {
+  runId: number;
+  stepIndex: number;
+  atUrl: string;
+  mode: "new_tab_at_url" | "replay_prefix" | "current_tab" | (string & {});
+};
+
+export type ForkOptions = {
+  promptOverride?: string | null;
+  model?: string | null;
+  autonomy?: AgentAutonomy | null;
+  access?: AgentAccess | null;
+  tabMode?: "new_tab_at_url" | "replay_prefix" | "current_tab";
+  assertions?: AssertionSpec[] | null;
+};
+
+export type AgentDemoState = {
+  tabId: number;
+  goal: string;
+  site: string;
+  steps: FlowStep[];
+  started: number;
+};
+
+export type DemoDistillOptions = {
+  saveSkill: boolean;
+  saveGoldTrajectory: boolean;
+  saveFlow: boolean;
+};
+
+export type DistilledDemo = {
+  skill: AgentMemoryItem | null;
+  trajectoryId: string | null;
+  flow: Flow | null;
+  summary: string;
+  stepCount: number;
+};
+
+export type PreferencePair = {
+  id: string;
+  runId: number;
+  turnId: number;
+  reason: string;
+  url: string;
+  promptSummary: string;
+  chosenText: string;
+  rejectedText: string;
+  note: string;
+  created: number;
+};
+
+export type CuratedRunInfo = {
+  runId: number;
+  goal: string;
+  url: string;
+  turns: number;
+  gold: boolean;
+  created: number;
+  source: string;
+};
+
+export type TrainingSummary = {
+  curatedRuns: CuratedRunInfo[];
+  totalTurns: number;
+  preferenceCount: number;
+};
+
+export type ScrubPreviewSample = {
+  runId: number;
+  category: string;
+  snippet: string;
+};
+
+export type ScrubPreview = {
+  runCount: number;
+  turnCount: number;
+  redactions: number;
+  categories: string[];
+  samples: ScrubPreviewSample[];
+};
+
+export type DatasetExportResult = {
+  path: string;
+  records: number;
+  redactions: number;
+  format: string;
+};
+
+export type BundleExportResult = {
+  dir: string;
+  trainCount: number;
+  valCount: number;
+  dpoCount: number;
+  redactions: number;
+  files: string[];
 };
 
 /** What a run may reach. Tools outside it are not offered to the model. */
@@ -2540,6 +2951,8 @@ export type AgentAccess = {
   sites: "site" | "browser";
   /** The site a `site` run is held to. Blank fills in from the first web page. */
   site: string;
+  /** Allow reading and navigating without clicking, typing, scripts, or mutating pages. */
+  readOnly: boolean;
   /**
    * Load another website or a search in this tab.
    * Off, the run stays on the current domain and can only change pages by clicking.
@@ -2559,6 +2972,13 @@ export type AgentAccess = {
   notifications: boolean;
   /** Use the mouse and keyboard outside the browser, when Settings also allows it. */
   desktop: boolean;
+  /** Trigger password manager autofill (such as Bitwarden) without reading passwords. */
+  passwordAutofill: boolean;
+  /**
+   * When not empty, the only other tabs the run may switch to, read or list.
+   * Its own tab and tabs it opens stay reachable. Empty allows every tab in the window.
+   */
+  allowedTabs?: number[];
 };
 
 /** US dollars per million tokens. */
@@ -2586,6 +3006,16 @@ export type AgentStartOptions = {
   /** Other tabs whose text the agent reads before it starts. */
   contextTabs?: number[];
   budget?: number;
+  maxSteps?: number;
+  maxCostUsd?: number;
+  hardStop?: boolean;
+  profileId?: string;
+  pinnedTargets?: AgentPickedTarget[];
+  assertions?: AssertionSpec[];
+  maxVerifyRetries?: number;
+  provider?: string;
+  arenaId?: string | null;
+  arenaLabel?: string | null;
   /** Guidance for the model, such as from a slash command. Not shown as part of the goal. */
   instructions?: string;
   access?: AgentAccess;
@@ -2601,7 +3031,7 @@ export type AgentDelta = {
 };
 
 /** How a memory note is classified. Blank is uncategorized. */
-export type AgentMemoryCategory = "" | "preference" | "procedure" | "fact";
+export type AgentMemoryCategory = "" | "preference" | "procedure" | "fact" | "correction" | "skill";
 
 /** A note the agent keeps across runs. */
 export type AgentMemoryItem = {
@@ -2613,7 +3043,7 @@ export type AgentMemoryItem = {
   pinned: boolean;
   created: number;
   used: number;
-  /** Preference, site procedure, or fact. Blank for older notes. */
+  /** Preference, site procedure, fact, correction, or skill. Blank for older notes. */
   category: AgentMemoryCategory;
   /** Page the note came from, when known. */
   sourceUrl: string;
@@ -2621,6 +3051,12 @@ export type AgentMemoryItem = {
   sourceRun: number;
   /** When to review or drop the note. Zero never expires. */
   expires: number;
+  trigger?: string;
+  source?: string;
+  rating?: number;
+  successCount?: number;
+  failCount?: number;
+  disabled?: boolean;
 };
 
 export type McpStatus = {
@@ -2710,9 +3146,14 @@ export type FlowStep = {
   toY: number | null;
   /** After this click, continue the flow in the tab it opened. */
   follow: boolean;
+  healMode?: "" | "auto" | "strict" | "ask";
+  assertion?: AssertionSpec | null;
+  model?: string;
+  budget?: number;
+  access?: AgentAccess | null;
 };
 
-export type FlowTriggerKind = "interval" | "daily" | "weekly" | "startup" | "visit" | "pageChange" | "download" | "hotkey";
+export type FlowTriggerKind = "interval" | "daily" | "weekly" | "cron" | "startup" | "visit" | "pageChange" | "download" | "hotkey";
 
 export type FlowTrigger = {
   kind: FlowTriggerKind | (string & {});
@@ -2727,6 +3168,7 @@ export type FlowTrigger = {
   pattern: string;
   /** Shortcut slot 1 to 9 for `hotkey`. */
   slot: number;
+  cron?: string;
 };
 
 export type Flow = {
@@ -2746,6 +3188,10 @@ export type Flow = {
   monitorPrompt: string;
   /** Triggers don't fire while paused. Starting it by hand still works. */
   paused: boolean;
+  allowPasswordAutofill?: boolean;
+  variableSpecs?: VariableSpec[];
+  assertions?: AssertionSpec[];
+  notifyMode?: "" | "always" | "onChange" | "onFail";
   lastRun: number;
   lastStatus: string;
   created: number;
@@ -2771,6 +3217,10 @@ export type FlowRunOptions = {
   toStep?: number | null;
   /** Stay on the page open in the chosen tab instead of loading the start address. */
   here?: boolean;
+  vars?: Record<string, string>;
+  mode?: "run" | "step" | "dryRun";
+  breakpoints?: number[];
+  breakOnRisk?: boolean;
 };
 
 export type FlowTargetTest = {
@@ -2785,7 +3235,7 @@ export type FlowRun = {
   flowName: string;
   /** What started the run, such as `manual`, `daily` or `visit`. */
   trigger: string;
-  status: "running" | "done" | "failed" | "stopped";
+  status: "running" | "paused" | "done" | "failed" | "stopped";
   started: number;
   finished: number;
   steps: FlowRunStep[];
@@ -2799,6 +3249,11 @@ export type FlowRun = {
   fromStep: number;
   /** Last step the run stops after. `null` runs to the end. */
   toStep: number | null;
+  mode?: string;
+  pendingBreakpoint?: FlowBreakpoint | null;
+  verifications?: AssertionResult[];
+  changed?: boolean;
+  diffSummary?: string;
 };
 
 export type FlowRecording = {

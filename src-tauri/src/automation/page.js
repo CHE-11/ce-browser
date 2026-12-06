@@ -7,6 +7,92 @@
   var lastShown = [];
   var MARK_ID = "ce-automation-marks";
   var FLASH_ID = "ce-automation-flash";
+  var passwordNodes = new WeakSet();
+
+  function isPasswordNode(node) {
+    if (!node || node.tagName !== "INPUT") return false;
+    var type = (node.getAttribute("type") || "text").toLowerCase();
+    if (type === "password") {
+      passwordNodes.add(node);
+      return true;
+    }
+    if (passwordNodes.has(node)) return true;
+    var auto = (node.getAttribute("autocomplete") || "").toLowerCase();
+    if (/\b(current-password|new-password)\b/.test(auto)) {
+      passwordNodes.add(node);
+      return true;
+    }
+    var style = L.styleOf(node);
+    if (style && style.webkitTextSecurity && style.webkitTextSecurity !== "none") {
+      passwordNodes.add(node);
+      return true;
+    }
+    return false;
+  }
+
+  function hasPasswordSibling(node) {
+    var cur = node && node.parentElement;
+    for (var i = 0; i < 2 && cur; i++) {
+      if (cur.tagName === "FORM") break;
+      var inputs = cur.querySelectorAll ? cur.querySelectorAll("input") : [];
+      if (inputs.length <= 2) {
+        for (var j = 0; j < inputs.length; j++) {
+          if (isPasswordNode(inputs[j])) return true;
+        }
+      }
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
+  function isPasswordReveal(node) {
+    if (!node || !node.tagName) return false;
+    var tag = node.tagName.toLowerCase();
+    if (tag === "input" && isPasswordNode(node)) return false;
+    var label = [
+      L.nameOf(node),
+      node.getAttribute && node.getAttribute("aria-label"),
+      node.getAttribute && node.getAttribute("title")
+    ].filter(Boolean).join(" ").toLowerCase();
+    if (/\b(show|reveal|view|unmask|unhide|display|copy)\s+password\b/.test(label) ||
+        /toggle\s+password\s+visibility/.test(label)) {
+      return true;
+    }
+    var hint = [
+      label,
+      node.getAttribute && node.getAttribute("data-testid") || "",
+      node.id || "",
+      typeof node.className === "string" ? node.className : ""
+    ].filter(Boolean).join(" ").toLowerCase();
+    if (hasPasswordSibling(node) &&
+        /\b(show|reveal|unmask|unhide|visibility|password[-_ ]?toggle|toggle[-_ ]?password|copy[-_ ]?password)\b/.test(hint) &&
+        !/\b(submit|sign|log|forgot|reset|autofill|fill|continue|next)\b/.test(hint)) {
+      return true;
+    }
+    return false;
+  }
+
+  function isAutofillUi(node) {
+    if (!node || !node.tagName) return false;
+    var root = node.getRootNode ? node.getRootNode() : null;
+    var hostTag = root && root.host && root.host.tagName ? root.host.tagName.toLowerCase() : "";
+    var attrNames = Array.prototype.map.call(node.attributes || [], function (attr) { return attr.name; }).join(" ");
+    var combined = [
+      node.tagName.toLowerCase(),
+      hostTag,
+      node.id || "",
+      typeof node.className === "string" ? node.className : "",
+      node.getAttribute && node.getAttribute("aria-label") || "",
+      node.getAttribute && node.getAttribute("title") || "",
+      node.getAttribute && node.getAttribute("data-testid") || "",
+      attrNames
+    ].join(" ").toLowerCase();
+    if (/\b(bitwarden|bwautofill|bw-autofill|com-bitwarden|1password|onepassword|protonpass|dashlane|lastpass|keepassxc|nordpass|roboform)\b/.test(combined)) {
+      return true;
+    }
+    if (/\bdata-bw[\w-]*/.test(combined)) return true;
+    return /\bautofill\b/.test(combined) && /(bitwarden|password|vault|credential|login|passkey)/.test(combined);
+  }
 
   function refOf(el) {
     var id = ids.get(el);
@@ -61,7 +147,7 @@
       if (type !== "text") parts.push("type=" + type);
       if (type === "checkbox" || type === "radio") {
         parts.push(node.checked ? "checked" : "unchecked");
-      } else if (type === "password") {
+      } else if (isPasswordNode(node)) {
         if (node.value) parts.push("value=\"\u2022\u2022\u2022\"");
       } else if (type !== "submit" && type !== "button" && type !== "file" && node.value) {
         parts.push("value=\"" + L.clip(node.value, 60) + "\"");
@@ -184,16 +270,24 @@
         if (rect.width < 8 || rect.height < 8) continue;
         var src = frame.getAttribute("src") || "";
         var host = "";
-        try { host = new URL(src, location.href).hostname.replace(/^www\./, ""); } catch (e) {}
+        var protocol = "";
+        try {
+          var parsedUrl = new URL(src, location.href);
+          protocol = parsedUrl.protocol || "";
+          host = parsedUrl.hostname.replace(/^www\./, "");
+        } catch (e) {}
         var open = false;
         try { open = !!(frame.contentDocument && frame.contentDocument.documentElement); } catch (e) {}
         var box = Math.round(rect.x) + "," + Math.round(rect.y) + " " + Math.round(rect.width) + "x" + Math.round(rect.height);
         if (open) {
           lines.push("-- iframe " + (host || "this page") + " box " + box + " (elements inside are listed) --");
           walk(frame.contentDocument);
+        } else if (protocol === "chrome-extension:") {
+          lines.push("-- iframe " + (host || "extension") + " box " + box + " (extension overlay; click a point inside this box when password autofill is allowed) --");
+          boxes.push({ host: host, protocol: protocol, x: rect.x, y: rect.y, width: rect.width, height: rect.height });
         } else {
           lines.push("-- iframe " + (host || "another site") + " box " + box + " (no access; click a point inside this box) --");
-          boxes.push({ host: host, x: rect.x, y: rect.y, width: rect.width, height: rect.height });
+          boxes.push({ host: host, protocol: protocol, x: rect.x, y: rect.y, width: rect.width, height: rect.height });
         }
       }
     }
@@ -273,7 +367,9 @@
       submits: submits,
       payment: payment,
       editable: node.isContentEditable || node.tagName === "TEXTAREA" || (node.tagName === "INPUT" && !/^(checkbox|radio|submit|button|file|image|range|color|reset)$/i.test(node.getAttribute("type") || "")),
-      file: node.tagName === "INPUT" && (node.getAttribute("type") || "").toLowerCase() === "file"
+      file: node.tagName === "INPUT" && (node.getAttribute("type") || "").toLowerCase() === "file",
+      passwordReveal: isPasswordReveal(node),
+      autofillUi: isAutofillUi(node)
     };
   }
 
@@ -529,6 +625,10 @@
 
   function valueOf(node, attr) {
     if (!node) return "";
+    if (isPasswordNode(node)) {
+      if (attr === "value" || attr === "data-value") return node.value ? "\u2022\u2022\u2022" : "";
+      return "";
+    }
     if (attr === "href") return node.href || node.getAttribute("href") || "";
     if (attr === "src") return node.currentSrc || node.src || node.getAttribute("src") || "";
     if (attr === "value") return node.value || "";
@@ -705,6 +805,170 @@
     return true;
   }
 
+  function passwordStatus() {
+    var total = 0;
+    var filled = 0;
+    var usernameFilled = false;
+    var roots = L.allRoots(document);
+    for (var r = 0; r < roots.length; r++) {
+      var inputs = roots[r].querySelectorAll ? roots[r].querySelectorAll("input") : [];
+      for (var i = 0; i < inputs.length; i++) {
+        var node = inputs[i];
+        if (!L.visible(node)) continue;
+        if (isPasswordNode(node)) {
+          total++;
+          if (node.value) filled++;
+        } else {
+          var type = (node.getAttribute("type") || "text").toLowerCase();
+          var auto = (node.getAttribute("autocomplete") || "").toLowerCase();
+          var hint = (L.nameOf(node) + " " + (node.name || "") + " " + (node.id || "")).toLowerCase();
+          if (type === "email" || /\b(username|email)\b/.test(auto) || /\b(user|username|email|login)\b/.test(hint)) {
+            if (node.value) usernameFilled = true;
+          }
+        }
+      }
+    }
+    return { total: total, filled: filled, usernameFilled: usernameFilled };
+  }
+
+  function hasFilledPassword() {
+    var roots = L.allRoots(document);
+    for (var r = 0; r < roots.length; r++) {
+      var inputs = roots[r].querySelectorAll ? roots[r].querySelectorAll("input") : [];
+      for (var i = 0; i < inputs.length; i++) {
+        if (isPasswordNode(inputs[i]) && inputs[i].value) return true;
+      }
+    }
+    return false;
+  }
+
+  function loginTarget(id) {
+    if (id != null) {
+      var node = el(id);
+      return { ref: refOf(node), isPassword: isPasswordNode(node), name: L.nameOf(node) };
+    }
+    var active = deepActive();
+    if (active && active.tagName === "INPUT" && L.visible(active)) {
+      var activeType = (active.getAttribute("type") || "text").toLowerCase();
+      if (isPasswordNode(active) || activeType === "email" || activeType === "text") {
+        return { ref: refOf(active), isPassword: isPasswordNode(active), name: L.nameOf(active) };
+      }
+    }
+    var roots = L.allRoots(document);
+    var pw = null;
+    var user = null;
+    for (var r = 0; r < roots.length; r++) {
+      var inputs = roots[r].querySelectorAll ? roots[r].querySelectorAll("input") : [];
+      for (var i = 0; i < inputs.length; i++) {
+        var input = inputs[i];
+        if (!L.visible(input) || input.disabled || input.readOnly) continue;
+        if (isPasswordNode(input)) {
+          if (!input.value) return { ref: refOf(input), isPassword: true, name: L.nameOf(input) };
+          if (!pw) pw = input;
+        } else if (!user) {
+          var type = (input.getAttribute("type") || "text").toLowerCase();
+          var auto = (input.getAttribute("autocomplete") || "").toLowerCase();
+          var hint = (L.nameOf(input) + " " + (input.name || "") + " " + (input.id || "")).toLowerCase();
+          if (type === "email" || /\b(username|email)\b/.test(auto) || /\b(user|username|email|login)\b/.test(hint)) {
+            user = input;
+          }
+        }
+      }
+    }
+    var chosen = pw || user;
+    return chosen ? { ref: refOf(chosen), isPassword: isPasswordNode(chosen), name: L.nameOf(chosen) } : null;
+  }
+
+  function autofillTriggers() {
+    var extFrames = frames().boxes.filter(function (box) {
+      return box.protocol === "chrome-extension:";
+    });
+    var buttons = [];
+    var roots = L.allRoots(document);
+    for (var r = 0; r < roots.length; r++) {
+      var all = roots[r].querySelectorAll ? roots[r].querySelectorAll("*") : [];
+      for (var i = 0; i < all.length && buttons.length < 10; i++) {
+        var node = all[i];
+        if (!L.visible(node) || !isAutofillUi(node)) continue;
+        var role = (node.getAttribute && node.getAttribute("role") || "").toLowerCase();
+        if (!(L.interactive(node) || L.pointerOnly(node) || node.tagName === "BUTTON" || role === "button" || role === "option" || role === "menuitem")) continue;
+        var rect = topRect(node);
+        if (rect.width < 4 || rect.height < 4) continue;
+        buttons.push({
+          x: rect.x + rect.width / 2,
+          y: rect.y + rect.height / 2,
+          width: rect.width,
+          height: rect.height,
+          name: L.clip(L.nameOf(node), 60)
+        });
+      }
+    }
+    return { frames: extFrames, buttons: buttons };
+  }
+
+  function assertDom(selector) {
+    var list = selector ? L.queryAll(String(selector)).filter(L.visible) : [];
+    var sampleText = "";
+    for (var i = 0; i < list.length; i++) {
+      var node = list[i];
+      if (isPasswordNode(node)) continue;
+      var tag = node.tagName ? node.tagName.toLowerCase() : "";
+      var val = "";
+      if (tag === "input" || tag === "textarea") {
+        val = L.clip(node.value || "", 200);
+      } else {
+        val = L.clip(node.innerText || node.textContent || "", 200);
+      }
+      if (val) {
+        sampleText = val;
+        break;
+      }
+    }
+    return { count: list.length, sampleText: sampleText };
+  }
+
+  function elementAttr(id, attr) {
+    var node = el(id);
+    var name = attr ? String(attr) : "text";
+    var lower = name.toLowerCase();
+    if (isPasswordNode(node) && (lower === "value" || lower === "data-value")) {
+      return "";
+    }
+    if (lower === "text" || lower === "textcontent" || lower === "innertext") {
+      return L.clip(node.innerText || node.textContent || "", 500);
+    }
+    if (lower === "value") {
+      if (node.tagName === "SELECT") {
+        var chosen = Array.prototype.filter.call(node.options, function (option) { return option.selected; });
+        return chosen.map(function (option) { return option.value; }).join(", ");
+      }
+      return String(node.value != null ? node.value : "");
+    }
+    if (lower === "href") {
+      return node.href || node.getAttribute("href") || "";
+    }
+    if (lower === "src") {
+      return node.currentSrc || node.src || node.getAttribute("src") || "";
+    }
+    if (lower === "checked") {
+      return (node.checked || node.getAttribute("aria-checked") === "true") ? "true" : "false";
+    }
+    if (lower === "disabled") {
+      return (node.disabled || node.getAttribute("aria-disabled") === "true") ? "true" : "false";
+    }
+    if (lower === "selected") {
+      return (node.selected || node.getAttribute("aria-selected") === "true") ? "true" : "false";
+    }
+    if (lower === "visible") {
+      return L.visible(node) ? "true" : "false";
+    }
+    var val = node.getAttribute ? node.getAttribute(name) : null;
+    if (val === null && name in node && typeof node[name] !== "object" && typeof node[name] !== "function") {
+      val = node[name];
+    }
+    return val == null ? "" : String(val);
+  }
+
   globalThis.__ce = {
     snapshot: snapshot,
     point: point,
@@ -727,6 +991,12 @@
     flash: flash,
     scrollBy: scrollBy,
     element: element,
-    frames: frames
+    frames: frames,
+    passwordStatus: passwordStatus,
+    hasFilledPassword: hasFilledPassword,
+    loginTarget: loginTarget,
+    autofillTriggers: autofillTriggers,
+    assertDom: assertDom,
+    elementAttr: elementAttr
   };
 })();

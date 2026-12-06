@@ -1,18 +1,20 @@
 //! Records what the user does in one tab as flow steps.
 //! A script in the page posts each click, field value, choice and key press with a token.
 
+use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 
-use crate::tabs;
+use crate::{ai, settings, tabs};
 
+use super::agent::memory::{self, MemoryItem};
 use super::flows::{self, Flow, FlowStep, FlowTarget};
-use super::{clip, driver, now_ms};
+use super::{clip, driver, extract, now_ms, scrub};
 
 const SCRIPT: &str = include_str!("recorder.js");
 const LOCATORS: &str = include_str!("locators.js");
@@ -28,6 +30,40 @@ pub struct FlowRecording {
     pub flow_id: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentDemoState {
+    pub tab_id: u32,
+    pub goal: String,
+    pub site: String,
+    pub steps: Vec<FlowStep>,
+    pub started: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DemoDistillOptions {
+    pub save_skill: bool,
+    pub save_gold_trajectory: bool,
+    pub save_flow: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DistilledDemo {
+    pub skill: Option<MemoryItem>,
+    pub trajectory_id: Option<String>,
+    pub flow: Option<Flow>,
+    pub summary: String,
+    pub step_count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RecordMode {
+    Flow,
+    Demonstration { goal: String, site: String },
+}
+
 struct Recording {
     tab: u32,
     token: String,
@@ -36,6 +72,7 @@ struct Recording {
     steps: Vec<FlowStep>,
     started: u64,
     flow_id: String,
+    mode: RecordMode,
     /// The page script posted that it is listening.
     attached: bool,
 }
@@ -45,17 +82,45 @@ fn state() -> &'static Mutex<Option<Recording>> {
     STATE.get_or_init(|| Mutex::new(None))
 }
 
+fn demo_state_of(recording: &Recording) -> Option<AgentDemoState> {
+    match &recording.mode {
+        RecordMode::Demonstration { goal, site } => Some(AgentDemoState {
+            tab_id: recording.tab,
+            goal: goal.clone(),
+            site: site.clone(),
+            steps: recording.steps.clone(),
+            started: recording.started,
+        }),
+        RecordMode::Flow => None,
+    }
+}
+
 pub fn current() -> Option<FlowRecording> {
     state()
         .lock()
         .expect("recorder lock")
         .as_ref()
-        .map(|recording| FlowRecording {
-            tab_id: recording.tab,
-            steps: recording.steps.clone(),
-            started: recording.started,
-            flow_id: recording.flow_id.clone(),
+        .and_then(|recording| match recording.mode {
+            RecordMode::Flow => Some(FlowRecording {
+                tab_id: recording.tab,
+                steps: recording.steps.clone(),
+                started: recording.started,
+                flow_id: recording.flow_id.clone(),
+            }),
+            RecordMode::Demonstration { .. } => None,
         })
+}
+
+pub fn current_demonstration() -> Option<AgentDemoState> {
+    state()
+        .lock()
+        .expect("recorder lock")
+        .as_ref()
+        .and_then(demo_state_of)
+}
+
+fn emit_demo(app: &AppHandle) {
+    let _ = app.emit("agent-demo-changed", current_demonstration());
 }
 
 pub fn recording_tab() -> Option<u32> {
@@ -94,6 +159,9 @@ pub fn start(app: &AppHandle, tab: u32, flow_id: Option<&str>) -> Result<(), Str
         return Err("Open a web page to record a flow.".into());
     }
     if recording_tab().is_some() {
+        if current_demonstration().is_some() {
+            return Err("Stop the active demonstration before recording a flow.".into());
+        }
         stop(app, true)?;
     }
     let token = new_token();
@@ -119,6 +187,7 @@ pub fn start(app: &AppHandle, tab: u32, flow_id: Option<&str>) -> Result<(), Str
         steps: Vec::new(),
         started: now_ms(),
         flow_id,
+        mode: RecordMode::Flow,
         attached: false,
     });
     driver::evaluate_main(app, tab, &source).map_err(|error| {
@@ -152,7 +221,7 @@ fn watch_attach(token: String) {
 /// Ends the recording. With `save` and at least one step, stores the steps and returns the id of
 /// the flow that holds them.
 pub fn stop(app: &AppHandle, save: bool) -> Result<Option<String>, String> {
-    let Some((tab, token, script)) =
+    let Some((tab, token, script, is_demo)) =
         state()
             .lock()
             .expect("recorder lock")
@@ -162,27 +231,16 @@ pub fn stop(app: &AppHandle, save: bool) -> Result<Option<String>, String> {
                     recording.tab,
                     recording.token.clone(),
                     recording.script.clone(),
+                    matches!(recording.mode, RecordMode::Demonstration { .. }),
                 )
             })
     else {
         return Ok(None);
     };
-    if tabs::tab_info(app, tab).is_some() {
-        if let Some(identifier) = &script {
-            let _ = driver::cdp(
-                app,
-                tab,
-                "Page.removeScriptToEvaluateOnNewDocument",
-                json!({ "identifier": identifier }),
-            );
-        }
-        let _ = driver::evaluate_main(
-            app,
-            tab,
-            &format!("window.dispatchEvent(new Event('ce-record-stop-{token}'))"),
-        );
-        thread::sleep(Duration::from_millis(200));
+    if is_demo {
+        return Ok(None);
     }
+    detach_page_recorder(app, tab, &token, script.as_deref());
     let Some(recording) = state().lock().expect("recorder lock").take() else {
         return Ok(None);
     };
@@ -219,6 +277,303 @@ pub fn stop(app: &AppHandle, save: bool) -> Result<Option<String>, String> {
     };
     let saved = flows::save(app, flow)?;
     Ok(Some(saved.id))
+}
+
+fn detach_page_recorder(app: &AppHandle, tab: u32, token: &str, script: Option<&str>) {
+    if tabs::tab_info(app, tab).is_some() {
+        if let Some(identifier) = script {
+            let _ = driver::cdp(
+                app,
+                tab,
+                "Page.removeScriptToEvaluateOnNewDocument",
+                json!({ "identifier": identifier }),
+            );
+        }
+        let _ = driver::evaluate_main(
+            app,
+            tab,
+            &format!("window.dispatchEvent(new Event('ce-record-stop-{token}'))"),
+        );
+        thread::sleep(Duration::from_millis(200));
+    }
+}
+
+pub fn start_demonstration(
+    app: &AppHandle,
+    tab: u32,
+    goal: &str,
+) -> Result<AgentDemoState, String> {
+    let info = tabs::tab_info(app, tab).ok_or("That tab is closed.")?;
+    if info.ephemeral {
+        return Err("Demonstrations cannot be recorded in InPrivate tabs.".into());
+    }
+    if settings::get(app).ai_blocked(&info.url) {
+        return Err(settings::AI_SITE_BLOCKED.into());
+    }
+    if !info.url.starts_with("http://")
+        && !info.url.starts_with("https://")
+        && !info.url.starts_with("file:")
+    {
+        return Err("Open a web page to record a demonstration.".into());
+    }
+    let goal = clip(goal.trim(), 400);
+    if goal.is_empty() {
+        return Err("Enter a goal for this demonstration.".into());
+    }
+    if recording_tab().is_some() {
+        if current_demonstration().is_some() {
+            return Err("A demonstration is already being recorded.".into());
+        }
+        stop(app, true)?;
+    }
+
+    let site = settings::sleep_site_key(&info.url);
+    let token = new_token();
+    let source = script(&token);
+    let identifier = driver::cdp(
+        app,
+        tab,
+        "Page.addScriptToEvaluateOnNewDocument",
+        json!({ "source": source }),
+    )
+    .ok()
+    .and_then(|value| {
+        value
+            .get("identifier")
+            .and_then(Value::as_str)
+            .map(String::from)
+    });
+    let started = now_ms();
+    let demo_state = AgentDemoState {
+        tab_id: tab,
+        goal: goal.clone(),
+        site: site.clone(),
+        steps: Vec::new(),
+        started,
+    };
+    *state().lock().expect("recorder lock") = Some(Recording {
+        tab,
+        token: token.clone(),
+        start_url: info.url.clone(),
+        script: identifier,
+        steps: Vec::new(),
+        started,
+        flow_id: String::new(),
+        mode: RecordMode::Demonstration { goal, site },
+        attached: false,
+    });
+    driver::evaluate_main(app, tab, &source).map_err(|error| {
+        *state().lock().expect("recorder lock") = None;
+        error
+    })?;
+    let _ = app.emit("agent-demo-changed", Some(&demo_state));
+    watch_attach(token);
+    Ok(demo_state)
+}
+
+fn scrub_target(app: &AppHandle, target: &mut FlowTarget) {
+    target.name = scrub::scrub_with_app(app, &target.name).0;
+    target.text = scrub::scrub_with_app(app, &target.text).0;
+    target.description = scrub::scrub_with_app(app, &target.description).0;
+}
+
+fn scrub_flow_step(app: &AppHandle, step: &mut FlowStep) {
+    step.url = scrub::scrub_with_app(app, &step.url).0;
+    step.text = scrub::scrub_with_app(app, &step.text).0;
+    step.note = scrub::scrub_with_app(app, &step.note).0;
+    step.prompt = scrub::scrub_with_app(app, &step.prompt).0;
+    step.keys = scrub::scrub_with_app(app, &step.keys).0;
+    for value in &mut step.values {
+        *value = scrub::scrub_with_app(app, value).0;
+    }
+    if let Some(target) = step.target.as_mut() {
+        scrub_target(app, target);
+    }
+    if let Some(to) = step.to.as_mut() {
+        scrub_target(app, to);
+    }
+}
+
+fn is_password_step(step: &FlowStep) -> bool {
+    if matches!(step.kind.as_str(), "autofillPassword" | "autofill_password") {
+        return true;
+    }
+    let lower_text = step.text.to_ascii_lowercase();
+    let lower_note = step.note.to_ascii_lowercase();
+    lower_text.contains("{{secret:")
+        || (lower_note.contains("password") && lower_note.contains("secret"))
+}
+
+pub fn distill_steps_deterministic(goal: &str, site: &str, steps: &[FlowStep]) -> String {
+    let (clean_goal, _) = scrub::scrub_text(goal.trim(), &[]);
+    let (clean_site, _) = scrub::scrub_text(site.trim(), &[]);
+    let mut lines = Vec::new();
+    if !clean_goal.is_empty() {
+        if clean_site.is_empty() {
+            lines.push(format!("Goal: {clean_goal}"));
+        } else {
+            lines.push(format!("Goal: {clean_goal} ({clean_site})"));
+        }
+    }
+    let empty_vars = BTreeMap::new();
+    let mut num = 1usize;
+    for step in steps {
+        if step.disabled {
+            continue;
+        }
+        let raw_line = if is_password_step(step) {
+            let target = step
+                .target
+                .as_ref()
+                .map(|t| {
+                    if !t.description.trim().is_empty() {
+                        t.description.trim().to_string()
+                    } else if !t.name.trim().is_empty() {
+                        t.name.trim().to_string()
+                    } else {
+                        "password field".to_string()
+                    }
+                })
+                .unwrap_or_else(|| "password field".to_string());
+            format!("Fill password into {target} [REDACTED_PASSWORD]")
+        } else {
+            flows::step_label(step, &empty_vars)
+        };
+        let (clean_line, _) = scrub::scrub_text(&raw_line, &[]);
+        lines.push(format!("{num}. {clean_line}"));
+        num += 1;
+    }
+    clip(&lines.join("\n"), 950)
+}
+
+pub fn stop_demonstration(
+    app: &AppHandle,
+    options: DemoDistillOptions,
+) -> Result<Option<DistilledDemo>, String> {
+    let Some((tab, token, script, is_demo)) =
+        state()
+            .lock()
+            .expect("recorder lock")
+            .as_ref()
+            .map(|recording| {
+                (
+                    recording.tab,
+                    recording.token.clone(),
+                    recording.script.clone(),
+                    matches!(recording.mode, RecordMode::Demonstration { .. }),
+                )
+            })
+    else {
+        return Ok(None);
+    };
+    if !is_demo {
+        return Ok(None);
+    }
+    detach_page_recorder(app, tab, &token, script.as_deref());
+    let Some(recording) = state().lock().expect("recorder lock").take() else {
+        return Ok(None);
+    };
+    let _ = app.emit("agent-demo-changed", None::<AgentDemoState>);
+
+    let RecordMode::Demonstration { goal, site } = recording.mode else {
+        return Ok(None);
+    };
+    let mut steps = recording.steps;
+    if steps.is_empty()
+        || (!options.save_skill && !options.save_gold_trajectory && !options.save_flow)
+    {
+        return Ok(None);
+    }
+
+    let (clean_goal, _) = scrub::scrub_with_app(app, &goal);
+    let (clean_start_url, _) = scrub::scrub_with_app(app, &recording.start_url);
+    for step in &mut steps {
+        scrub_flow_step(app, step);
+    }
+    let step_count = steps.len();
+
+    let fallback_summary = distill_steps_deterministic(&clean_goal, &site, &steps);
+    let mut summary = fallback_summary.clone();
+
+    let current_settings = settings::get(app);
+    if !current_settings.ai_blocked(&clean_start_url) && ai::available(app, &current_settings) {
+        let system = "You distill a user's recorded browser demonstration into a concise reusable skill procedure. Never include passwords, tokens, or secrets. Reply with JSON: {\"summary\": \"...\"}.";
+        let prompt = format!(
+            "Distill these recorded steps into a concise, actionable skill procedure (max 800 chars):\n{fallback_summary}"
+        );
+        if let Ok(reply) = ai::complete(
+            app,
+            &current_settings,
+            &current_settings.automation.agent_model,
+            system,
+            &prompt,
+            true,
+            Duration::from_secs(20),
+        ) && let Ok(parsed) = serde_json::from_str::<Value>(extract::json_block(&reply))
+            && let Some(ai_summary) = parsed
+                .get("summary")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+        {
+            let (clean_ai, _) = scrub::scrub_with_app(app, ai_summary);
+            if !clean_ai.trim().is_empty() {
+                summary = clip(clean_ai.trim(), 950);
+            }
+        }
+    }
+
+    let skill = if options.save_skill {
+        Some(memory::save(
+            app,
+            MemoryItem {
+                category: "skill".into(),
+                source: "demo".into(),
+                trigger: clean_goal.clone(),
+                site: site.clone(),
+                source_url: clean_start_url.clone(),
+                text: summary.clone(),
+                ..MemoryItem::default()
+            },
+        )?)
+    } else {
+        None
+    };
+
+    let trajectory_id = if options.save_gold_trajectory {
+        Some(super::agent::training::save_demo_trajectory(
+            app,
+            &clean_goal,
+            &clean_start_url,
+            &steps,
+        )?)
+    } else {
+        None
+    };
+
+    let flow = if options.save_flow {
+        let saved = flows::save(
+            app,
+            Flow {
+                name: format!("Demo: {}", clip(&clean_goal, 60)),
+                description: clip(&summary, 300),
+                start_url: clean_start_url,
+                steps,
+                ..Flow::default()
+            },
+        )?;
+        Some(saved)
+    } else {
+        None
+    };
+
+    Ok(Some(DistilledDemo {
+        skill,
+        trajectory_id,
+        flow,
+        summary,
+        step_count,
+    }))
 }
 
 /// Starts or stops recording from a shortcut. Stopping saves and opens the flow.
@@ -268,24 +623,35 @@ pub fn on_message(app: &AppHandle, tab: u32, message: &Value) {
         if recording.tab != tab || recording.token != token || step.kind.is_empty() {
             return;
         }
-        push(&mut recording.steps, step)
+        if push(&mut recording.steps, step) {
+            Some(matches!(recording.mode, RecordMode::Demonstration { .. }))
+        } else {
+            None
+        }
     };
-    if changed {
-        flows::emit(app);
+    match changed {
+        Some(true) => emit_demo(app),
+        Some(false) => flows::emit(app),
+        None => {}
     }
 }
 
 /// Drops a recorded step before the recording is saved.
 pub fn remove_step(app: &AppHandle, index: usize) -> Result<(), String> {
-    {
+    let is_demo = {
         let mut guard = state().lock().expect("recorder lock");
         let recording = guard.as_mut().ok_or("Nothing is being recorded.")?;
         if index >= recording.steps.len() {
             return Err("That step is no longer in the recording.".into());
         }
         recording.steps.remove(index);
+        matches!(recording.mode, RecordMode::Demonstration { .. })
+    };
+    if is_demo {
+        emit_demo(app);
+    } else {
+        flows::emit(app);
     }
-    flows::emit(app);
     Ok(())
 }
 
@@ -301,18 +667,30 @@ pub fn note_navigate(app: &AppHandle, tab: u32, url: &str) {
             url: url.to_string(),
             ..flows::new_step()
         };
-        push(&mut recording.steps, step)
+        if push(&mut recording.steps, step) {
+            Some(matches!(recording.mode, RecordMode::Demonstration { .. }))
+        } else {
+            None
+        }
     };
-    if changed {
-        flows::emit(app);
+    match changed {
+        Some(true) => emit_demo(app),
+        Some(false) => flows::emit(app),
+        None => {}
     }
 }
 
 pub fn tab_closed(app: &AppHandle, tab: u32) {
     if recording_tab() == Some(tab) {
+        let is_demo = current_demonstration().is_some();
         let handle = app.clone();
         thread::spawn(move || {
-            let _ = stop(&handle, true);
+            if is_demo {
+                let _ = state().lock().expect("recorder lock").take();
+                let _ = handle.emit("agent-demo-changed", None::<AgentDemoState>);
+            } else {
+                let _ = stop(&handle, true);
+            }
         });
     }
 }
@@ -461,5 +839,66 @@ mod tests {
         assert!(source.contains("\"abc\""));
         assert!(source.contains("__ceHost"));
         assert!(!source.contains("__CE_RECORD_TOKEN__"));
+    }
+
+    #[test]
+    fn distill_steps_deterministic_numbers_steps_and_redacts_secrets() {
+        let steps = vec![
+            FlowStep {
+                kind: "navigate".into(),
+                url: "https://example.com/login?token=secret_tok_99".into(),
+                ..flows::new_step()
+            },
+            FlowStep {
+                kind: "type".into(),
+                target: Some(FlowTarget {
+                    name: "Email".into(),
+                    role: "textbox".into(),
+                    ..FlowTarget::default()
+                }),
+                text: "alice@example.com".into(),
+                ..flows::new_step()
+            },
+            FlowStep {
+                kind: "type".into(),
+                target: Some(FlowTarget {
+                    name: "Password".into(),
+                    role: "textbox".into(),
+                    ..FlowTarget::default()
+                }),
+                text: "{{secret:example.com-password}}".into(),
+                ..flows::new_step()
+            },
+            FlowStep {
+                kind: "autofillPassword".into(),
+                target: Some(FlowTarget {
+                    name: "Password".into(),
+                    role: "textbox".into(),
+                    ..FlowTarget::default()
+                }),
+                ..flows::new_step()
+            },
+            FlowStep {
+                kind: "click".into(),
+                target: Some(FlowTarget {
+                    name: "Sign in".into(),
+                    role: "button".into(),
+                    ..FlowTarget::default()
+                }),
+                clicks: 1,
+                ..flows::new_step()
+            },
+        ];
+
+        let summary = distill_steps_deterministic("Sign in to account", "example.com", &steps);
+        assert!(summary.contains("Goal: Sign in to account (example.com)"));
+        assert!(summary.contains("1. Go to https://example.com/login?token=[REDACTED]"));
+        assert!(summary.contains("2. Type \"alice@example.com\" into"));
+        assert!(summary.contains("3. Fill password into"));
+        assert!(summary.contains("[REDACTED_PASSWORD]"));
+        assert!(summary.contains("4. Fill password into"));
+        assert!(summary.contains("5. Click the \"Sign in\" button"));
+        assert!(!summary.contains("secret_tok_99"));
+        assert!(!summary.contains("example.com-password"));
     }
 }

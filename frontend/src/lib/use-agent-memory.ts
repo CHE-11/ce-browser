@@ -27,7 +27,13 @@ export function useAgentMemory() {
     items,
     loaded,
     error,
-    add: (text: string, site: string, pinned: boolean, category: AgentMemoryItem["category"] = "") =>
+    add: (
+      text: string,
+      site: string,
+      pinned: boolean,
+      category: AgentMemoryItem["category"] = "",
+      extra?: { trigger?: string; source?: string; disabled?: boolean },
+    ) =>
       guard(
         agentMemorySave({
           id: "",
@@ -40,6 +46,12 @@ export function useAgentMemory() {
           sourceUrl: "",
           sourceRun: 0,
           expires: 0,
+          trigger: extra?.trigger ?? "",
+          source: extra?.source ?? "user",
+          rating: 0,
+          successCount: 0,
+          failCount: 0,
+          disabled: extra?.disabled ?? false,
         }),
       ),
     update: (item: AgentMemoryItem) =>
@@ -50,6 +62,12 @@ export function useAgentMemory() {
           sourceUrl: item.sourceUrl ?? "",
           sourceRun: item.sourceRun ?? 0,
           expires: item.expires ?? 0,
+          trigger: item.trigger ?? "",
+          source: item.source ?? "",
+          rating: item.rating ?? 0,
+          successCount: item.successCount ?? 0,
+          failCount: item.failCount ?? 0,
+          disabled: item.disabled ?? false,
         }),
       ),
     togglePin: (item: AgentMemoryItem) =>
@@ -60,7 +78,29 @@ export function useAgentMemory() {
           sourceUrl: item.sourceUrl ?? "",
           sourceRun: item.sourceRun ?? 0,
           expires: item.expires ?? 0,
+          trigger: item.trigger ?? "",
+          source: item.source ?? "",
+          rating: item.rating ?? 0,
+          successCount: item.successCount ?? 0,
+          failCount: item.failCount ?? 0,
+          disabled: item.disabled ?? false,
           pinned: !item.pinned,
+        }),
+      ),
+    toggleDisabled: (item: AgentMemoryItem) =>
+      guard(
+        agentMemorySave({
+          ...item,
+          category: item.category ?? "",
+          sourceUrl: item.sourceUrl ?? "",
+          sourceRun: item.sourceRun ?? 0,
+          expires: item.expires ?? 0,
+          trigger: item.trigger ?? "",
+          source: item.source ?? "",
+          rating: item.rating ?? 0,
+          successCount: item.successCount ?? 0,
+          failCount: item.failCount ?? 0,
+          disabled: !item.disabled,
         }),
       ),
     remove: (id: string) => guard(agentMemoryDelete(id)),

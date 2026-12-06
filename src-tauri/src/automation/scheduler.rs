@@ -1,5 +1,6 @@
-//! Starts flows on triggers: intervals, times of day, startup, page visits, page changes,
-//! finished downloads and shortcut slots. Missed times run once when the browser is back.
+//! Starts flows on triggers: intervals, times of day, cron expressions, startup, page visits,
+//! page changes, finished downloads and shortcut slots. Missed times run once when the browser
+//! is back.
 
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -118,8 +119,252 @@ fn parse_time(text: &str) -> (u32, u32) {
     (hour, minute)
 }
 
+/// A parsed five-field cron expression: `minute hour day-of-month month day-of-week`.
+///
+/// Each field takes `*`, `*/n`, `a`, `a-b`, `a-b/n` and comma lists of those. Day of week
+/// accepts `0` or `7` for Sunday, and month and day names (`jan`, `mon`) work too. As in
+/// classic cron, when both day fields are restricted a day matches if either one does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CronSchedule {
+    minutes: u64,
+    hours: u32,
+    days: u32,
+    months: u16,
+    weekdays: u8,
+    days_any: bool,
+    weekdays_any: bool,
+}
+
+/// The farthest a search looks for a matching day: enough to span a leap-day gap.
+const CRON_HORIZON_DAYS: i64 = 366 * 9;
+
+const MONTH_NAMES: &[&str] = &[
+    "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+];
+const WEEKDAY_NAMES: &[&str] = &["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+
+fn cron_number(text: &str, label: &str, names: &[&str], first_name: u32) -> Result<u32, String> {
+    if let Ok(value) = text.parse::<u32>() {
+        return Ok(value);
+    }
+    let lower = text.to_ascii_lowercase();
+    names
+        .iter()
+        .position(|name| *name == lower)
+        .map(|index| index as u32 + first_name)
+        .ok_or_else(|| format!("Cron {label} has \"{text}\", which isn't a number."))
+}
+
+fn parse_cron_field(
+    text: &str,
+    label: &str,
+    (min, max): (u32, u32),
+    names: &[&str],
+    first_name: u32,
+) -> Result<(u64, bool), String> {
+    let mut bits = 0u64;
+    for part in text.split(',') {
+        if part.is_empty() {
+            return Err(format!("Cron {label} has an empty entry."));
+        }
+        let (range, step) = match part.split_once('/') {
+            Some((range, step)) => {
+                let step: u32 = step
+                    .parse()
+                    .map_err(|_| format!("Cron {label} has a bad step \"{step}\"."))?;
+                if step == 0 {
+                    return Err(format!("Cron {label} has a step of 0."));
+                }
+                (range, Some(step))
+            }
+            None => (part, None),
+        };
+        let (low, high) = if range == "*" {
+            (min, max)
+        } else if let Some((low, high)) = range.split_once('-') {
+            (
+                cron_number(low, label, names, first_name)?,
+                cron_number(high, label, names, first_name)?,
+            )
+        } else {
+            let value = cron_number(range, label, names, first_name)?;
+            (value, if step.is_some() { max } else { value })
+        };
+        if low < min || high > max || low > high {
+            return Err(format!(
+                "Cron {label} \"{part}\" must be between {min} and {max}."
+            ));
+        }
+        let mut value = low;
+        while value <= high {
+            bits |= 1u64 << value;
+            value += step.unwrap_or(1);
+        }
+    }
+    Ok((bits, text.starts_with('*')))
+}
+
+impl CronSchedule {
+    pub fn parse(expr: &str) -> Result<Self, String> {
+        let fields: Vec<&str> = expr.split_whitespace().collect();
+        if fields.len() != 5 {
+            return Err(
+                "A cron schedule has five fields: minute hour day-of-month month day-of-week."
+                    .into(),
+            );
+        }
+        let (minutes, _) = parse_cron_field(fields[0], "minute", (0, 59), &[], 0)?;
+        let (hours, _) = parse_cron_field(fields[1], "hour", (0, 23), &[], 0)?;
+        let (days, days_any) = parse_cron_field(fields[2], "day of month", (1, 31), &[], 1)?;
+        let (months, _) = parse_cron_field(fields[3], "month", (1, 12), MONTH_NAMES, 1)?;
+        let (mut weekdays, weekdays_any) =
+            parse_cron_field(fields[4], "day of week", (0, 7), WEEKDAY_NAMES, 0)?;
+        if weekdays & (1 << 7) != 0 {
+            weekdays |= 1;
+        }
+        Ok(Self {
+            minutes,
+            hours: hours as u32,
+            days: days as u32,
+            months: months as u16,
+            weekdays: (weekdays & 0x7f) as u8,
+            days_any,
+            weekdays_any,
+        })
+    }
+
+    /// Whether a calendar day (days since 1970-01-01) is one the schedule runs on.
+    fn day_matches(&self, day: i64) -> bool {
+        let (_, month, date) = crate::automation::civil_from_days(day);
+        if self.months & (1 << month) == 0 {
+            return false;
+        }
+        let weekday = (day + 4).rem_euclid(7);
+        let day_ok = self.days & (1 << date) != 0;
+        let weekday_ok = self.weekdays & (1 << weekday) != 0;
+        if self.days_any || self.weekdays_any {
+            day_ok && weekday_ok
+        } else {
+            day_ok || weekday_ok
+        }
+    }
+
+    /// The first matching minute of the day at or after `from` (minutes since midnight).
+    fn first_in_day(&self, from: u32) -> Option<u32> {
+        for hour in (from / 60)..24 {
+            if self.hours & (1 << hour) == 0 {
+                continue;
+            }
+            let start = if hour == from / 60 { from % 60 } else { 0 };
+            if let Some(minute) = (start..60).find(|minute| self.minutes & (1 << minute) != 0) {
+                return Some(hour * 60 + minute);
+            }
+        }
+        None
+    }
+
+    /// The last matching minute of the day at or before `upto` (minutes since midnight).
+    fn last_in_day(&self, upto: u32) -> Option<u32> {
+        for hour in (0..=(upto / 60)).rev() {
+            if self.hours & (1 << hour) == 0 {
+                continue;
+            }
+            let end = if hour == upto / 60 { upto % 60 } else { 59 };
+            if let Some(minute) = (0..=end)
+                .rev()
+                .find(|minute| self.minutes & (1 << minute) != 0)
+            {
+                return Some(hour * 60 + minute);
+            }
+        }
+        None
+    }
+
+    /// The first matching minute strictly after `local_minute` (local minutes since the epoch).
+    pub fn next_after(&self, local_minute: i64) -> Option<i64> {
+        let start = local_minute + 1;
+        let first_day = start.div_euclid(1440);
+        let first_minute = start.rem_euclid(1440) as u32;
+        for ahead in 0..CRON_HORIZON_DAYS {
+            let day = first_day + ahead;
+            if !self.day_matches(day) {
+                continue;
+            }
+            let from = if ahead == 0 { first_minute } else { 0 };
+            if let Some(minute) = self.first_in_day(from) {
+                return Some(day * 1440 + minute as i64);
+            }
+        }
+        None
+    }
+
+    /// The last matching minute at or before `local_minute`.
+    pub fn at_or_before(&self, local_minute: i64) -> Option<i64> {
+        let last_day = local_minute.div_euclid(1440);
+        let last_minute = local_minute.rem_euclid(1440) as u32;
+        for back in 0..CRON_HORIZON_DAYS {
+            let day = last_day - back;
+            if !self.day_matches(day) {
+                continue;
+            }
+            let upto = if back == 0 { last_minute } else { 1439 };
+            if let Some(minute) = self.last_in_day(upto) {
+                return Some(day * 1440 + minute as i64);
+            }
+        }
+        None
+    }
+}
+
+fn cron_last_due(trigger: &FlowTrigger, local: LocalTime, now: u64) -> Option<u64> {
+    let schedule = CronSchedule::parse(&trigger.cron).ok()?;
+    let offset = offset_minutes(local, now);
+    let found = schedule.at_or_before((now / 60_000) as i64 + offset)? - offset;
+    (found >= 0).then(|| found as u64 * 60_000)
+}
+
+fn cron_next_due(trigger: &FlowTrigger, local: LocalTime, now: u64) -> Option<u64> {
+    cron_times(&trigger.cron, 1, local, now)
+        .ok()?
+        .into_iter()
+        .next()
+}
+
+fn cron_times(
+    expr: &str,
+    count: usize,
+    local: LocalTime,
+    now: u64,
+) -> Result<Vec<u64>, String> {
+    let schedule = CronSchedule::parse(expr)?;
+    let offset = offset_minutes(local, now);
+    let mut cursor = (now / 60_000) as i64 + offset;
+    let mut out = Vec::new();
+    while out.len() < count.clamp(1, 10) {
+        let Some(next) = schedule.next_after(cursor) else {
+            break;
+        };
+        cursor = next;
+        if next - offset >= 0 {
+            out.push((next - offset) as u64 * 60_000);
+        }
+    }
+    if out.is_empty() {
+        return Err("That schedule never runs.".into());
+    }
+    Ok(out)
+}
+
+/// The next `count` (1 to 10) times a cron expression runs after now, in epoch ms.
+pub fn preview_cron(expr: &str, count: usize) -> Result<Vec<u64>, String> {
+    cron_times(expr, count, local_now(), now_ms())
+}
+
 /// The latest time at or before `now` that a daily or weekly trigger was due, in epoch ms.
 fn last_due(trigger: &FlowTrigger, local: LocalTime, now: u64) -> Option<u64> {
+    if trigger.kind == "cron" {
+        return cron_last_due(trigger, local, now);
+    }
     let (hour, minute) = parse_time(&trigger.time);
     let offset = offset_minutes(local, now);
     let today = days_from_civil(local.year, local.month, local.day);
@@ -144,6 +389,9 @@ fn last_due(trigger: &FlowTrigger, local: LocalTime, now: u64) -> Option<u64> {
 
 /// The first time after `now` that a daily or weekly trigger is due, in epoch ms.
 fn next_due(trigger: &FlowTrigger, local: LocalTime, now: u64) -> Option<u64> {
+    if trigger.kind == "cron" {
+        return cron_next_due(trigger, local, now);
+    }
     let (hour, minute) = parse_time(&trigger.time);
     let offset = offset_minutes(local, now);
     let today = days_from_civil(local.year, local.month, local.day);
@@ -177,7 +425,7 @@ fn trigger_next(
     match trigger.kind.as_str() {
         "interval" => Some(fired.map_or(now + every, |last| last + every).max(now)),
         "pageChange" => Some(fired.map_or(now, |last| last + every).max(now)),
-        "daily" | "weekly" => next_due(trigger, local, now),
+        "daily" | "weekly" | "cron" => next_due(trigger, local, now),
         _ => None,
     }
 }
@@ -323,7 +571,7 @@ fn tick(app: &AppHandle) {
                         _ => {}
                     }
                 }
-                "daily" | "weekly" => {
+                "daily" | "weekly" | "cron" => {
                     let Some(due) = last_due(trigger, local, now) else {
                         continue;
                     };
@@ -757,6 +1005,155 @@ mod tests {
             ..FlowTrigger::default()
         };
         assert_eq!(trigger_next(&startup, None, local, now), None);
+    }
+
+    fn lm(year: i64, month: u32, day: u32, hour: u32, minute: u32) -> i64 {
+        days_from_civil(year, month, day) * 1440 + (hour * 60 + minute) as i64
+    }
+
+    fn ymdhm(local_minute: i64) -> (i64, u32, u32, u32, u32) {
+        let (year, month, day) = civil_from_days(local_minute.div_euclid(1440));
+        let rest = local_minute.rem_euclid(1440) as u32;
+        (year, month, day, rest / 60, rest % 60)
+    }
+
+    fn local_at(minute: i64) -> LocalTime {
+        let (year, month, day, hour, min) = ymdhm(minute);
+        LocalTime {
+            year,
+            month,
+            day,
+            weekday: (minute.div_euclid(1440) + 4).rem_euclid(7) as u32,
+            hour,
+            minute: min,
+        }
+    }
+
+    #[test]
+    fn cron_parses_fields_and_rejects_bad_ones() {
+        let all = CronSchedule::parse("* * * * *").unwrap();
+        assert_eq!(all.minutes.count_ones(), 60);
+        assert_eq!(all.hours.count_ones(), 24);
+        let mixed = CronSchedule::parse("0,30 9-17/4 1,15 jan-mar 7").unwrap();
+        assert_eq!(mixed.minutes, (1 << 0) | (1 << 30));
+        assert_eq!(mixed.hours, (1 << 9) | (1 << 13) | (1 << 17));
+        assert_eq!(mixed.months, (1 << 1) | (1 << 2) | (1 << 3));
+        assert_eq!(mixed.weekdays, 1, "7 means Sunday");
+        assert_eq!(
+            CronSchedule::parse("*/20 * * * *").unwrap().minutes,
+            (1 << 0) | (1 << 20) | (1 << 40)
+        );
+        for bad in [
+            "",
+            "* * * *",
+            "* * * * * *",
+            "60 * * * *",
+            "* 24 * * *",
+            "* * 0 * *",
+            "* * * 13 *",
+            "* * * * 8",
+            "*/0 * * * *",
+            "5-1 * * * *",
+            "a * * * *",
+            "1,,2 * * * *",
+        ] {
+            assert!(CronSchedule::parse(bad).is_err(), "{bad:?} should fail");
+        }
+    }
+
+    #[test]
+    fn cron_every_fifteen_minutes() {
+        let cron = CronSchedule::parse("*/15 * * * *").unwrap();
+        let start = lm(2026, 11, 6, 10, 7);
+        let first = cron.next_after(start).unwrap();
+        assert_eq!(ymdhm(first), (2026, 11, 6, 10, 15));
+        let second = cron.next_after(first).unwrap();
+        assert_eq!(ymdhm(second), (2026, 11, 6, 10, 30));
+        assert_eq!(ymdhm(cron.next_after(lm(2026, 11, 6, 10, 45)).unwrap()), (2026, 11, 6, 11, 0));
+        assert_eq!(cron.at_or_before(start).map(ymdhm), Some((2026, 11, 6, 10, 0)));
+        assert_eq!(
+            cron.at_or_before(lm(2026, 11, 6, 10, 15)).map(ymdhm),
+            Some((2026, 11, 6, 10, 15))
+        );
+    }
+
+    #[test]
+    fn cron_weekday_range_skips_the_weekend() {
+        let cron = CronSchedule::parse("0 9 * * 1-5").unwrap();
+        // 2026-11-06 is a Friday.
+        let friday_after = lm(2026, 11, 6, 10, 30);
+        assert_eq!(
+            ymdhm(cron.next_after(friday_after).unwrap()),
+            (2026, 11, 9, 9, 0)
+        );
+        assert_eq!(
+            ymdhm(cron.next_after(lm(2026, 11, 9, 8, 0)).unwrap()),
+            (2026, 11, 9, 9, 0)
+        );
+        // Sunday morning looks back to Friday.
+        assert_eq!(
+            cron.at_or_before(lm(2026, 11, 8, 12, 0)).map(ymdhm),
+            Some((2026, 11, 6, 9, 0))
+        );
+    }
+
+    #[test]
+    fn cron_rolls_over_months_and_years() {
+        let first = CronSchedule::parse("0 0 1 * *").unwrap();
+        assert_eq!(
+            ymdhm(first.next_after(lm(2026, 12, 31, 23, 59)).unwrap()),
+            (2027, 1, 1, 0, 0)
+        );
+        let thirty_first = CronSchedule::parse("30 23 31 * *").unwrap();
+        assert_eq!(
+            ymdhm(thirty_first.next_after(lm(2026, 1, 31, 23, 30)).unwrap()),
+            (2026, 3, 31, 23, 30)
+        );
+    }
+
+    #[test]
+    fn cron_finds_leap_day() {
+        let leap = CronSchedule::parse("0 12 29 2 *").unwrap();
+        assert_eq!(
+            ymdhm(leap.next_after(lm(2026, 3, 1, 0, 0)).unwrap()),
+            (2028, 2, 29, 12, 0)
+        );
+        assert_eq!(
+            ymdhm(leap.next_after(lm(2028, 2, 29, 12, 0)).unwrap()),
+            (2032, 2, 29, 12, 0)
+        );
+    }
+
+    #[test]
+    fn cron_triggers_wire_into_due_times_and_previews() {
+        let now_minute = lm(2026, 11, 6, 10, 7);
+        let now = now_minute as u64 * 60_000;
+        let local = local_at(now_minute);
+        let trigger = FlowTrigger {
+            kind: "cron".into(),
+            cron: "*/15 * * * *".into(),
+            ..FlowTrigger::default()
+        };
+        assert_eq!(now - last_due(&trigger, local, now).unwrap(), 7 * 60_000);
+        assert_eq!(next_due(&trigger, local, now).unwrap() - now, 8 * 60_000);
+        assert_eq!(
+            trigger_next(&trigger, None, local, now),
+            Some(now + 8 * 60_000)
+        );
+        let bad = FlowTrigger {
+            cron: "nope".into(),
+            ..trigger.clone()
+        };
+        assert_eq!(last_due(&bad, local, now), None);
+        assert_eq!(trigger_next(&bad, None, local, now), None);
+
+        let times = cron_times("*/15 * * * *", 3, local, now).unwrap();
+        assert_eq!(times.len(), 3);
+        assert_eq!(times[1] - times[0], 15 * 60_000);
+        assert_eq!(cron_times("*/15 * * * *", 99, local, now).unwrap().len(), 10);
+        assert_eq!(cron_times("*/15 * * * *", 0, local, now).unwrap().len(), 1);
+        assert!(cron_times("1 2 3", 3, local, now).is_err());
+        assert!(preview_cron("0 * * * *", 2).is_ok());
     }
 
     #[test]

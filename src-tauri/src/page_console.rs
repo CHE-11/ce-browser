@@ -13,7 +13,7 @@ use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter, Webview};
 use webview2_com::DevToolsProtocolEventReceivedEventHandler;
@@ -141,6 +141,8 @@ static SESSIONS: Mutex<Option<HashMap<String, u32>>> = Mutex::new(None);
 static WATCHES: Mutex<Option<HashMap<u32, Watch>>> = Mutex::new(None);
 static NAMES: Mutex<Option<HashMap<u32, (Instant, Vec<String>)>>> = Mutex::new(None);
 static EVENTS: OnceLock<SyncSender<Incoming>> = OnceLock::new();
+static RECENT_ERRORS: OnceLock<Mutex<HashMap<u32, VecDeque<ConsoleDiagnostic>>>> = OnceLock::new();
+const MAX_DIAGNOSTICS: usize = 50;
 
 struct Watch {
     generation: u64,
@@ -174,6 +176,16 @@ struct Subscription {
 
 thread_local! {
     static SUBS: RefCell<HashMap<u32, Vec<Subscription>>> = RefCell::new(HashMap::new());
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ConsoleDiagnostic {
+    pub level: String,
+    pub text: String,
+    pub url: String,
+    pub line: u32,
+    pub at: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -358,6 +370,7 @@ pub fn disarm(app: &AppHandle, window: &str) -> Result<(), String> {
 /// A main-frame navigation started. Drop the previous document's log now, before the new
 /// page logs anything. Clearing when the load finishes deletes the lines just captured.
 pub fn on_navigation_started(app: &AppHandle, tab: u32, url: &str) {
+    clear_diagnostics(tab);
     if !watch_live(tab) {
         return;
     }
@@ -784,8 +797,60 @@ fn marked_warning(arg: &ConsoleArg) -> bool {
         .any(|entry| entry.name == "severity" && entry.value == "warning")
 }
 
+fn diagnostics_store() -> &'static Mutex<HashMap<u32, VecDeque<ConsoleDiagnostic>>> {
+    RECENT_ERRORS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn record_diagnostic(message: &ConsoleMessage) {
+    if !matches!(message.level.as_str(), "error" | "warn") {
+        return;
+    }
+    let (url, line) = message
+        .stack
+        .first()
+        .map(|frame| (frame.url.as_str(), frame.line))
+        .unwrap_or((message.origin.as_str(), 0));
+    let entry = ConsoleDiagnostic {
+        level: message.level.clone(),
+        text: clip(&message.text, 1000),
+        url: clip(url, 500),
+        line,
+        at: now_ms(),
+    };
+    let mut guard = diagnostics_store().lock().expect("console diagnostics");
+    let queue = guard.entry(message.tab_id).or_default();
+    while queue.len() >= MAX_DIAGNOSTICS {
+        queue.pop_front();
+    }
+    queue.push_back(entry);
+}
+
+pub fn recent_diagnostics(tab: u32) -> Vec<ConsoleDiagnostic> {
+    diagnostics_store()
+        .lock()
+        .expect("console diagnostics")
+        .get(&tab)
+        .map(|queue| queue.iter().cloned().collect())
+        .unwrap_or_default()
+}
+
+pub fn clear_diagnostics(tab: u32) {
+    diagnostics_store()
+        .lock()
+        .expect("console diagnostics")
+        .remove(&tab);
+}
+
 fn emit_message(app: &AppHandle, message: &ConsoleMessage) {
     if first_sighting(message) {
+        record_diagnostic(message);
         let _ = app.emit("console-message", message);
     }
 }
@@ -2037,5 +2102,47 @@ mod tests {
         assert_eq!(completion_query(""), None);
         assert_eq!(completion_query("let value = "), None);
         assert_eq!(completion_query("// document"), None);
+    }
+
+    #[test]
+    fn diagnostics_cap_at_fifty_and_clear() {
+        use super::{ConsoleFrame, ConsoleMessage, clear_diagnostics, recent_diagnostics, record_diagnostic};
+        let tab = 99_887_766;
+        clear_diagnostics(tab);
+        for i in 0..60 {
+            record_diagnostic(&ConsoleMessage {
+                tab_id: tab,
+                id: i,
+                level: if i % 2 == 0 { "error" } else { "warn" }.into(),
+                timestamp: 0.0,
+                origin: "https://example.test".into(),
+                args: Vec::new(),
+                stack: vec![ConsoleFrame {
+                    function_name: "fn".into(),
+                    url: "https://example.test/app.js".into(),
+                    line: i as u32 + 1,
+                    column: 1,
+                }],
+                text: format!("msg {i}"),
+                table: None,
+            });
+        }
+        record_diagnostic(&ConsoleMessage {
+            tab_id: tab,
+            id: 999,
+            level: "log".into(),
+            timestamp: 0.0,
+            origin: "https://example.test".into(),
+            args: Vec::new(),
+            stack: Vec::new(),
+            text: "ignored info".into(),
+            table: None,
+        });
+        let list = recent_diagnostics(tab);
+        assert_eq!(list.len(), 50);
+        assert_eq!(list[0].text, "msg 10");
+        assert_eq!(list[49].text, "msg 59");
+        clear_diagnostics(tab);
+        assert!(recent_diagnostics(tab).is_empty());
     }
 }

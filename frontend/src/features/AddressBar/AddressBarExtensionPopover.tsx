@@ -129,7 +129,7 @@ export function AddressBarExtensionPopover() {
     <PopupFrame
       id="address-extension-popover"
       width={380}
-      maxHeight={520}
+      maxHeight={960}
       ready={ready}
       role="dialog"
       labelledBy="address-extension-popover-title"

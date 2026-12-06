@@ -801,7 +801,7 @@ const COPY_PARTS: &[PartSpec] = &[
     PartSpec {
         files: &["automations.json"],
         dirs: &["datasets"],
-        settings: &["automation", "agentPanelWidth"],
+        settings: &["automation", "agentPanelWidth", "agentPanelEdge"],
         ..bare("automation")
     },
     PartSpec {

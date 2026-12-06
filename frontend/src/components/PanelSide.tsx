@@ -33,7 +33,7 @@ export function PanelSide({ id, side, disabled, onChange }: PanelSideProps) {
           title={option.name}
           disabled={disabled}
           className={cn(
-            "grid size-6 place-items-center rounded text-xs text-zinc-400 hover:text-zinc-100 disabled:hover:text-zinc-400",
+            "grid size-6 place-items-center rounded text-xs text-zinc-400 transition-colors duration-150 hover:text-zinc-100 disabled:hover:text-zinc-400",
             focusRing,
             side === option.value && "bg-zinc-700 text-zinc-100",
           )}

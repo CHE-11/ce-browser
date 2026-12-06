@@ -8,7 +8,7 @@ use std::sync::{Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use tauri::webview::Color;
+use tauri::webview::PageLoadEvent;
 use tauri::window::WindowBuilder;
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, PhysicalPosition, WebviewUrl};
 use windows::Win32::Foundation::POINT;
@@ -117,33 +117,18 @@ fn toggle_kind(
             window,
             id,
             kind.title(),
-            tabs::PanelEdge::Right,
+            builtin_edge(app, kind),
             fitted_width(app, window, kind, saved_width(app)),
             min,
             true,
         );
-        if focus && tabs::dock_expanded(app, window, id) {
-            let label = panel_label(window, kind);
-            if let Some(view) = app.get_webview(&label) {
-                let _ = view.set_focus();
-            }
+        if focus {
+            tabs::request_panel_view_focus(app, window, id);
         }
     } else {
         tabs::close_dock_panel(app, window, id);
     }
     Ok(want)
-}
-
-fn panel_label(window: &str, kind: tabs::SidePanel) -> String {
-    match kind {
-        tabs::SidePanel::Automations => tabs::automation_panel_label(window),
-        tabs::SidePanel::Scripting => tabs::scripting_panel_label(window),
-        tabs::SidePanel::Console => tabs::console_panel_label(window),
-        tabs::SidePanel::Shopping => tabs::shopping_panel_label(window),
-        tabs::SidePanel::Host | tabs::SidePanel::Agent | tabs::SidePanel::None => {
-            tabs::agent_panel_label(window)
-        }
-    }
 }
 
 fn ensure_kind(app: &AppHandle, window: &str, kind: tabs::SidePanel) -> Result<(), String> {
@@ -182,6 +167,63 @@ fn ensure_kind(app: &AppHandle, window: &str, kind: tabs::SidePanel) -> Result<(
 
 fn saved_width(app: &AppHandle) -> f64 {
     settings::get(app).agent_panel_width as f64
+}
+
+/// Edge a built-in panel opens on. The agent panel remembers its side; the others stay right.
+fn builtin_edge(app: &AppHandle, kind: tabs::SidePanel) -> tabs::PanelEdge {
+    if kind == tabs::SidePanel::Agent {
+        tabs::parse_panel_edge(&settings::get(app).agent_panel_edge)
+    } else {
+        tabs::PanelEdge::Right
+    }
+}
+
+fn edge_name(edge: tabs::PanelEdge) -> &'static str {
+    match edge {
+        tabs::PanelEdge::Left => "left",
+        tabs::PanelEdge::Right => "right",
+    }
+}
+
+/// Panels that may switch edges: the agent panel and extension panels.
+fn edge_movable(id: &str) -> bool {
+    id == tabs::AGENT_PANEL_ID || tabs::extension_id_of(id).is_some()
+}
+
+fn remember_agent_edge(app: &AppHandle, edge: tabs::PanelEdge) {
+    let side = edge_name(edge);
+    let mut current = settings::get(app);
+    if current.agent_panel_edge == side {
+        return;
+    }
+    current.agent_panel_edge = side.to_string();
+    if let Err(error) = settings::save(app, current) {
+        eprintln!("agent panel edge: {error}");
+    }
+}
+
+/// Moves the agent panel to the `left` or `right` edge of the page and remembers that side.
+pub fn set_agent_edge(app: &AppHandle, window: &str, side: &str) -> Result<(), String> {
+    if side != "left" && side != "right" {
+        return Err("The panel side must be left or right.".into());
+    }
+    let edge = tabs::parse_panel_edge(side);
+    remember_agent_edge(app, edge);
+    tabs::set_dock_edge(app, window, tabs::AGENT_PANEL_ID, edge);
+    Ok(())
+}
+
+/// Saves a side chosen by dragging, so the panel reopens there.
+fn persist_edge(app: &AppHandle, window: &str, id: &str, edge: tabs::PanelEdge) {
+    if id == tabs::AGENT_PANEL_ID {
+        remember_agent_edge(app, edge);
+    } else if let Some(extension) = tabs::extension_id_of(id) {
+        if let Err(error) =
+            crate::host_extensions::set_extension_panel_side(app, window, extension, edge_name(edge))
+        {
+            eprintln!("panel edge: {error}");
+        }
+    }
 }
 
 /// The scripting editor needs more than the agent column's usual width.
@@ -347,6 +389,12 @@ pub fn track_reorder(app: &AppHandle, window: &str, id: &str) -> Result<(), Stri
     let started = Instant::now();
     while FRAME.load(Ordering::Acquire) && started.elapsed() < Duration::from_millis(500) {
         thread::sleep(Duration::from_millis(4));
+    }
+    let final_edge = tabs::dock_entry(app, window, id).map(|entry| entry.edge);
+    if let Some(edge) = final_edge
+        && edge != entry.edge
+    {
+        persist_edge(app, window, id, edge);
     }
     tabs::emit_tabs(app);
     Ok(())
@@ -535,6 +583,20 @@ fn apply_reorder(app: &AppHandle, window: &str, id: &str, edge: tabs::PanelEdge)
     let Some(cursor) = cursor_x(&geom) else {
         return;
     };
+    let edge = if edge_movable(id) {
+        let next = edge_for_drag(edge, cursor, geom.client);
+        if next != edge {
+            tabs::set_dock_edge(app, window, id, next);
+            if let Ok(mut drag) = DRAG.lock()
+                && let Some(state) = drag.as_mut()
+            {
+                state.edge = next;
+            }
+        }
+        next
+    } else {
+        edge
+    };
     let panels = tabs::dock_panels(app, window);
     let others: Vec<&tabs::DockEntry> = panels
         .iter()
@@ -549,6 +611,19 @@ fn apply_reorder(app: &AppHandle, window: &str, id: &str, edge: tabs::PanelEdge)
         tabs::PanelEdge::Left => centers.iter().filter(|center| **center > cursor).count(),
     };
     tabs::reorder_dock_panel(app, window, id, index);
+}
+
+/// Edge a panel being dragged belongs on. It flips only once the pointer is well into the other
+/// side of the window, so hovering near the middle does not make it bounce between edges.
+fn edge_for_drag(current: tabs::PanelEdge, cursor: f64, client: f64) -> tabs::PanelEdge {
+    if !client.is_finite() || client <= 0.0 || !cursor.is_finite() {
+        return current;
+    }
+    match current {
+        tabs::PanelEdge::Right if cursor < client * 0.35 => tabs::PanelEdge::Left,
+        tabs::PanelEdge::Left if cursor > client * 0.65 => tabs::PanelEdge::Right,
+        _ => current,
+    }
 }
 
 /// Centers of `others` in nearest-to-page order, in CSS pixels from the window's left.
@@ -722,11 +797,35 @@ fn ensure_view(app: &AppHandle, window: &str, label: &str, page: &str) -> Result
     let host = app
         .get_window(window)
         .ok_or("The browser window is missing.")?;
-    let (r, g, b) = settings::popup_surface(app);
+    tabs::set_panel_view_loaded(label, false);
+    let surface = settings::page_color(app);
     let url = paths::internal_url(app, page);
+    let ready_app = app.clone();
+    let ready_label = label.to_string();
     let builder = tabs::base_builder(app, label, WebviewUrl::External(url))
-        .background_color(Color(r, g, b, 255))
-        .focused(false);
+        .initialization_script(&tabs::panel_paint_script(surface))
+        .background_color(surface)
+        .focused(false)
+        .on_page_load(move |_, payload| {
+            if payload.event() != PageLoadEvent::Finished {
+                return;
+            }
+            if payload.url().as_str().starts_with("about:blank") {
+                return;
+            }
+            let app = ready_app.clone();
+            let label = ready_label.clone();
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(220));
+                if tabs::panel_view_loaded(&label) {
+                    return;
+                }
+                let app_for_ready = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    tabs::mark_panel_view_ready(&app_for_ready, &label);
+                });
+            });
+        });
     let view = host
         .add_child(
             builder,
@@ -810,7 +909,7 @@ pub fn restore_dock(app: &AppHandle, panels: &[tabs::DockRecord]) {
                     tabs::WINDOW,
                     id,
                     kind.title(),
-                    tabs::PanelEdge::Right,
+                    builtin_edge(app, kind),
                     width,
                     panel_min(kind),
                     true,

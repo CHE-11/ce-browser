@@ -1,7 +1,7 @@
 //! The tools the agent may call. Each one is registered with what it touches and a handler.
 
-mod browser;
-mod data;
+pub(crate) mod browser;
+pub mod data;
 mod desktop;
 mod meta;
 mod tabs;
@@ -16,7 +16,9 @@ use crate::automation::policy::{self, Verdict};
 use crate::automation::{audit, clip};
 use crate::settings::AutomationSettings;
 
-use super::runs::{self, AgentAccess, AgentNotice, current_tab, halted, push_step, with_run};
+use super::runs::{
+    self, AgentAccess, AgentArtifact, AgentNotice, current_tab, halted, push_step_meta, with_run,
+};
 
 /// What a tool does, which decides how many may run in one turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +54,8 @@ pub struct Ctx<'a> {
     pub marker: Option<Marker>,
     pub download: Option<AgentNotice>,
     pub opened: Option<AgentNotice>,
+    pub artifact: Option<AgentArtifact>,
+    pub password_autofill: bool,
 }
 
 pub struct Marker {
@@ -130,6 +134,41 @@ pub fn all(auto: &AutomationSettings, helper: bool, access: &AgentAccess) -> Vec
 
 /// Whether `access` lets a run use the tool called `name`.
 fn permitted(name: &str, access: &AgentAccess) -> bool {
+    if access.read_only
+        && !matches!(
+            name,
+            "read_text"
+                | "read_markdown"
+                | "ocr"
+                | "look"
+                | "scroll"
+                | "back"
+                | "wait"
+                | "navigate"
+                | "list_tabs"
+                | "read_tab"
+                | "switch_tab"
+                | "open_tab"
+                | "extract"
+                | "crawl"
+                | "read_console_network"
+                | "search_history"
+                | "bookmark_find"
+                | "list_downloads"
+                | "list_flows"
+                | "recall"
+                | "update_plan"
+                | "ask_user"
+                | "done"
+                | "fail"
+                | "delegate"
+                | "wait_agents"
+                | "list_windows"
+                | "look_screen"
+        )
+    {
+        return false;
+    }
     match name {
         "open_tab" | "switch_tab" | "list_tabs" | "read_tab" | "close_tab" => access.tabs,
         "search_history" | "bookmark_find" | "bookmark_add" | "list_downloads" | "pin_to_board"
@@ -139,6 +178,7 @@ fn permitted(name: &str, access: &AgentAccess) -> bool {
         "remember" | "recall" | "forget" => access.memory,
         "delegate" | "wait_agents" => access.helpers && access.tabs,
         "run_script" => access.scripts,
+        "autofill_password" => access.password_autofill,
         "notify" => access.notifications,
         "navigate" => access.page_navigation,
         "crawl" => access.page_navigation && access.sites != "site",
@@ -238,6 +278,103 @@ mod tests {
         assert!(!stuck_tools.iter().any(|tool| tool.spec.name == "crawl"));
         let helper = all(&desktop, true, &with_screen);
         assert!(!helper.iter().any(|tool| tool.spec.name == "look_screen"));
+        assert!(!tools.iter().any(|tool| tool.spec.name == "autofill_password"));
+        let with_autofill = AgentAccess {
+            password_autofill: true,
+            ..open
+        };
+        let autofill_tools = all(&desktop, false, &with_autofill);
+        assert!(
+            autofill_tools
+                .iter()
+                .any(|tool| tool.spec.name == "autofill_password")
+        );
+
+        let ro_access = AgentAccess {
+            read_only: true,
+            scripts: true,
+            desktop: true,
+            password_autofill: true,
+            ..AgentAccess::default()
+        };
+        let ro_tools = all(&desktop, false, &ro_access);
+        let ro_names: Vec<&str> = ro_tools.iter().map(|tool| tool.spec.name).collect();
+        for allowed in [
+            "read_text",
+            "read_markdown",
+            "ocr",
+            "look",
+            "scroll",
+            "back",
+            "wait",
+            "navigate",
+            "list_tabs",
+            "read_tab",
+            "switch_tab",
+            "open_tab",
+            "extract",
+            "crawl",
+            "read_console_network",
+            "search_history",
+            "bookmark_find",
+            "list_downloads",
+            "list_flows",
+            "recall",
+            "update_plan",
+            "ask_user",
+            "done",
+            "fail",
+            "delegate",
+            "wait_agents",
+            "list_windows",
+            "look_screen",
+        ] {
+            assert!(ro_names.contains(&allowed), "expected read-only tool {allowed}");
+        }
+        for blocked in [
+            "click",
+            "click_xy",
+            "drag",
+            "answer_dialog",
+            "type",
+            "press",
+            "select",
+            "hover",
+            "upload",
+            "autofill_password",
+            "run_script",
+            "close_tab",
+            "run_flow",
+            "bookmark_add",
+            "pin_to_board",
+            "save_file",
+            "copy_to_clipboard",
+            "notify",
+            "remember",
+            "forget",
+            "click_screen",
+            "drag_screen",
+            "type_screen",
+        ] {
+            assert!(!ro_names.contains(&blocked), "expected mutating tool {blocked} to be blocked");
+        }
+
+        let ro_no_nav = AgentAccess {
+            read_only: true,
+            page_navigation: false,
+            tabs: false,
+            ..AgentAccess::default()
+        };
+        let ro_no_nav_names: Vec<&str> = all(&desktop, false, &ro_no_nav)
+            .iter()
+            .map(|tool| tool.spec.name)
+            .collect();
+        assert!(!ro_no_nav_names.contains(&"navigate"));
+        assert!(!ro_no_nav_names.contains(&"crawl"));
+        assert!(!ro_no_nav_names.contains(&"open_tab"));
+        assert!(!ro_no_nav_names.contains(&"delegate"));
+        assert!(ro_no_nav_names.contains(&"read_text"));
+        assert!(ro_no_nav_names.contains(&"scroll"));
     }
 }
 
@@ -321,7 +458,7 @@ pub fn execute(
     let name = call.name.as_str();
     let Some(tool) = tools.iter().find(|tool| tool.spec.name == name) else {
         let error = format!("There is no tool named \"{name}\".");
-        push_step(app, id, "error", &format!("{name} failed"), &error);
+        push_step_meta(app, id, "error", &format!("{name} failed"), &error, "", name, None, None);
         return Outcome::Continue {
             result: format!("Error: {error}"),
             image: None,
@@ -349,13 +486,24 @@ pub fn execute(
         None
     };
     if let Some(reason) = refusal {
-        push_step(app, id, "blocked", &format!("{name} refused"), &reason);
+        push_step_meta(
+            app,
+            id,
+            "blocked",
+            &format!("{name} refused"),
+            &reason,
+            &url,
+            name,
+            None,
+            None,
+        );
         return Outcome::Continue {
             result: reason,
             image: None,
             page: false,
         };
     }
+    let access = runs::access(id);
     let mut ctx = Ctx {
         app,
         id,
@@ -368,34 +516,50 @@ pub fn execute(
         marker: None,
         download: None,
         opened: None,
+        artifact: None,
+        password_autofill: access.password_autofill,
     };
     match (tool.run)(&mut ctx, &call.arguments) {
         Ok(Done::Finish(status, text)) => Outcome::Finish(status, text),
         Ok(Done::Step { label, detail }) => {
-            if !label.is_empty() {
-                push_step(
-                    app,
-                    id,
-                    if page { "action" } else { "tool" },
-                    &label,
-                    &clip(&detail, 300),
-                );
-                if let Some(marker) = ctx.marker.take() {
-                    runs::set_last_point(id, marker.px, marker.py, marker.px2, marker.py2);
-                }
-                audit(app, "agent", tab, name, &label);
-            }
-            if page {
-                runs::set_page_result(app, id, ctx.download.take(), ctx.opened.take());
-            }
-            if !ctx.flow.is_empty() {
+            let flow_range = if !ctx.flow.is_empty() {
                 with_run(id, |state| {
+                    let flow_start = state.flow_steps.len() as u32;
                     for step in ctx.flow.drain(..) {
                         if state.flow_steps.len() < 500 {
                             state.flow_steps.push(step);
                         }
                     }
-                });
+                    let flow_end = state.flow_steps.len() as u32;
+                    (flow_end > flow_start).then_some((flow_start, flow_end))
+                })
+                .flatten()
+            } else {
+                None
+            };
+            if !label.is_empty() {
+                push_step_meta(
+                    app,
+                    id,
+                    if page { "action" } else { "tool" },
+                    &label,
+                    &clip(&detail, 300),
+                    &url,
+                    name,
+                    flow_range,
+                    None,
+                );
+                if let Some(marker) = ctx.marker.take() {
+                    runs::set_last_point(id, marker.px, marker.py, marker.px2, marker.py2);
+                }
+                if let Some(artifact) = ctx.artifact.take() {
+                    runs::set_last_artifact(id, artifact);
+                    runs::emit(app);
+                }
+                audit(app, "agent", tab, name, &label);
+            }
+            if page {
+                runs::set_page_result(app, id, ctx.download.take(), ctx.opened.take());
             }
             if halted(id) {
                 Outcome::Finish("stopped", "Stopped.".into())
@@ -411,7 +575,17 @@ pub fn execute(
             if halted(id) || error == "Stopped." {
                 return Outcome::Finish("stopped", "Stopped.".into());
             }
-            push_step(app, id, "error", &format!("{name} failed"), &error);
+            push_step_meta(
+                app,
+                id,
+                "error",
+                &format!("{name} failed"),
+                &error,
+                &url,
+                name,
+                None,
+                None,
+            );
             Outcome::Continue {
                 result: format!("Error: {error}"),
                 image: None,

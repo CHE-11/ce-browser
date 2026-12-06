@@ -255,6 +255,8 @@ pub struct SidePanelInfo {
     pub resizable: bool,
     /// Open on every tab in the window, including tabs opened later.
     pub pinned: bool,
+    /// The panel's document has finished its initial load and is ready on screen.
+    pub loaded: bool,
 }
 
 /// Panel list written to `session.json`. Older files omit it and start with an empty dock.
@@ -972,7 +974,9 @@ impl TabsState {
             pinned = self
                 .tabs
                 .iter()
-                .find(|tab| tab.info.window == window && tab.panels.iter().any(|entry| entry.pinned))
+                .find(|tab| {
+                    tab.info.window == window && tab.panels.iter().any(|entry| entry.pinned)
+                })
                 .map(|tab| tab.panels.clone())
                 .unwrap_or_default();
         }
@@ -1063,7 +1067,7 @@ impl TabsState {
                             .unwrap_or_default(),
                         side_panel_width: side_panel_width(chrome.fullscreen, &panels),
                         side_panel_edge: side_panel_edge(chrome.fullscreen, &panels),
-                        side_panels: published_panels(chrome.fullscreen, &panels),
+                        side_panels: published_panels(&chrome.label, chrome.fullscreen, &panels),
                     });
                 }
                 listed
@@ -3036,6 +3040,7 @@ pub fn create_browser_window(app: &AppHandle, label: &str) -> Result<(), String>
             size,
         )
         .map_err(|error| error.to_string())?;
+    webview2::hold_app_page(&ui_view, paths::app_origin(app).as_str());
     webview2::attach_ui_hooks(app, &ui_view, label);
     if backdrop {
         crate::backdrop::apply_all(app);
@@ -5423,7 +5428,8 @@ pub(crate) fn blocks_restore_download(app: &AppHandle, id: u32, download_url: &s
             .find(|tab| tab.info.id == id)
             .and_then(|tab| tab.restore_address.clone())
     });
-    address.is_some_and(|address| crate::downloads::cancels_restore_download(&address, download_url))
+    address
+        .is_some_and(|address| crate::downloads::cancels_restore_download(&address, download_url))
 }
 
 pub fn activate(app: &AppHandle, id: u32) -> Result<(), String> {
@@ -5804,9 +5810,7 @@ fn place_pages(app: &AppHandle, window: &str, resize: bool) {
         let remote = hosted
             || crate::engine::id_from_label(label)
                 .is_some_and(|id| crate::engine::tab_is_remote(app, id));
-        if remote
-            && let Some(id) = crate::engine::id_from_label(label)
-        {
+        if remote && let Some(id) = crate::engine::id_from_label(label) {
             crate::engine::place(
                 app,
                 id,
@@ -5845,9 +5849,7 @@ fn place_pages(app: &AppHandle, window: &str, resize: bool) {
         let remote = hosted
             || crate::engine::id_from_label(&label)
                 .is_some_and(|id| crate::engine::tab_is_remote(app, id));
-        if remote
-            && let Some(id) = crate::engine::id_from_label(&label)
-        {
+        if remote && let Some(id) = crate::engine::id_from_label(&label) {
             crate::engine::place(
                 app,
                 id,
@@ -5957,9 +5959,7 @@ fn focus_active(app: &AppHandle, window: &str) {
             .as_deref()
             .and_then(crate::engine::id_from_label)
             .is_some_and(|id| crate::engine::tab_is_remote(app, id));
-    if remote
-        && let Some(id) = label.as_deref().and_then(crate::engine::id_from_label)
-    {
+    if remote && let Some(id) = label.as_deref().and_then(crate::engine::id_from_label) {
         crate::engine::focus(app, id);
         return;
     }
@@ -6487,7 +6487,9 @@ pub fn page_view(app: &AppHandle, id: u32) -> Option<Webview> {
 }
 
 pub fn page_label(app: &AppHandle, id: u32) -> Option<String> {
-    with_state(app, |state| state.tab_mut(id).and_then(|tab| tab.webview.clone()))
+    with_state(app, |state| {
+        state.tab_mut(id).and_then(|tab| tab.webview.clone())
+    })
 }
 
 #[cfg_attr(not(feature = "page-engine-cef"), allow(dead_code))]
@@ -6935,7 +6937,8 @@ fn navigate_resolved(app: &AppHandle, id: u32, url: Url, allow_http: bool) -> Re
                     tab.painted = false;
                 }
             });
-            if let Err(error) = crate::engine::open(app, id, &crate::engine::hosted_label(id), url.clone())
+            if let Err(error) =
+                crate::engine::open(app, id, &crate::engine::hosted_label(id), url.clone())
             {
                 with_state(app, |state| {
                     if let Some(tab) = state.tab_mut(id) {
@@ -8602,7 +8605,7 @@ fn fallback_title(id: &str) -> String {
     }
 }
 
-fn published_panels(fullscreen: bool, panels: &[DockEntry]) -> Vec<SidePanelInfo> {
+fn published_panels(window: &str, fullscreen: bool, panels: &[DockEntry]) -> Vec<SidePanelInfo> {
     if fullscreen {
         return Vec::new();
     }
@@ -8624,6 +8627,9 @@ fn published_panels(fullscreen: bool, panels: &[DockEntry]) -> Vec<SidePanelInfo
             extension_id: extension_id_of(&entry.id).unwrap_or("").to_string(),
             resizable: entry.resizable,
             pinned: entry.pinned,
+            loaded: entry.collapsed
+                || panel_view_label(window, &entry.id)
+                    .is_some_and(|label| panel_view_loaded(&label)),
         })
         .collect()
 }
@@ -8827,7 +8833,10 @@ pub fn open_dock_panel(
     with_state(app, |state| {
         let pinned_elsewhere = state.tabs.iter().any(|tab| {
             tab.info.window == window
-                && tab.panels.iter().any(|entry| entry.id == id && entry.pinned)
+                && tab
+                    .panels
+                    .iter()
+                    .any(|entry| entry.id == id && entry.pinned)
         });
         let panels = state.active_panels_mut(window)?;
         if let Some(index) = panels.iter().position(|entry| entry.id == id) {
@@ -9005,6 +9014,31 @@ pub fn set_dock_pinned(app: &AppHandle, window: &str, id: &str, pinned: bool) ->
     changed
 }
 
+/// Moves `id` to `edge` on every tab in `window` that has it open. Returns whether anything moved.
+pub fn set_dock_edge(app: &AppHandle, window: &str, id: &str, edge: PanelEdge) -> bool {
+    let changed = with_state(app, |state| {
+        let mut changed = false;
+        for tab in state
+            .tabs
+            .iter_mut()
+            .filter(|tab| tab.info.window == window)
+        {
+            for entry in tab.panels.iter_mut().filter(|entry| entry.id == id) {
+                if entry.edge != edge {
+                    entry.edge = edge;
+                    changed = true;
+                }
+            }
+        }
+        changed
+    });
+    if changed {
+        layout(app, window);
+        emit_tabs(app);
+    }
+    changed
+}
+
 /// Moves one panel along its edge. `index` counts from the page outward among the panels that stay.
 pub fn reorder_dock_panel(app: &AppHandle, window: &str, id: &str, index: usize) -> bool {
     let changed = with_state(app, |state| {
@@ -9113,6 +9147,98 @@ fn place_side_panel(
     park_closed_panels(app, window, &placed);
 }
 
+fn loaded_panel_views() -> &'static Mutex<HashSet<String>> {
+    static LOADED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    LOADED.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn pending_panel_focus() -> &'static Mutex<HashSet<String>> {
+    static FOCUS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    FOCUS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+pub fn panel_view_loaded(label: &str) -> bool {
+    loaded_panel_views()
+        .lock()
+        .map(|loaded| loaded.contains(label))
+        .unwrap_or(true)
+}
+
+pub fn set_panel_view_loaded(label: &str, ready: bool) -> bool {
+    let Ok(mut loaded) = loaded_panel_views().lock() else {
+        return false;
+    };
+    if ready {
+        loaded.insert(label.to_string())
+    } else {
+        loaded.remove(label)
+    }
+}
+
+fn split_panel_view_label(label: &str) -> Option<(String, String)> {
+    if let Some((window, extension)) = split_host_panel_label(label) {
+        return Some((window, extension_panel_id(&extension)));
+    }
+    for (prefix, id) in [
+        (AUTOMATION_PANEL_PREFIX, AUTOMATIONS_PANEL_ID),
+        (AGENT_PANEL_PREFIX, AGENT_PANEL_ID),
+        (SCRIPTING_PANEL_PREFIX, SCRIPTING_PANEL_ID),
+        (CONSOLE_PANEL_PREFIX, CONSOLE_PANEL_ID),
+        (SHOPPING_PANEL_PREFIX, SHOPPING_PANEL_ID),
+    ] {
+        if let Some(window) = label.strip_prefix(prefix).filter(|rest| !rest.is_empty()) {
+            return Some((window.to_string(), id.to_string()));
+        }
+    }
+    None
+}
+
+fn is_panel_view_label(label: &str) -> bool {
+    split_panel_view_label(label).is_some()
+}
+
+/// Focuses `id`'s webview once its document is ready and its column is expanded.
+pub fn request_panel_view_focus(app: &AppHandle, window: &str, id: &str) {
+    let Some(label) = panel_view_label(window, id) else {
+        return;
+    };
+    if !dock_expanded(app, window, id) {
+        return;
+    }
+    if panel_view_loaded(&label) {
+        if let Some(view) = app.get_webview(&label) {
+            let _ = view.set_focus();
+        }
+        return;
+    }
+    if let Ok(mut pending) = pending_panel_focus().lock() {
+        pending.insert(label);
+    }
+}
+
+/// Marks a side panel webview ready and reveals it in its dock column if that column is open.
+pub fn mark_panel_view_ready(app: &AppHandle, label: &str) {
+    let changed = set_panel_view_loaded(label, true);
+    let wants_focus = pending_panel_focus()
+        .lock()
+        .map(|mut pending| pending.remove(label))
+        .unwrap_or(false);
+    let Some((window, id)) = split_panel_view_label(label) else {
+        return;
+    };
+    if changed && dock_contains(app, &window, &id) {
+        place_pages(app, &window, false);
+        emit_dock_layout(app, &window);
+        emit_tabs(app);
+    }
+    if wants_focus
+        && dock_expanded(app, &window, &id)
+        && let Some(view) = app.get_webview(label)
+    {
+        let _ = view.set_focus();
+    }
+}
+
 fn place_edge(
     app: &AppHandle,
     window: &str,
@@ -9129,10 +9255,11 @@ fn place_edge(
         if !entry.collapsed
             && let Some(label) = panel_view_label(window, &entry.id)
         {
-            place_panel_view(
+            if place_panel_view(
                 app, &label, edge, cursor, column, position, page_size, scale,
-            );
-            placed.insert(label);
+            ) {
+                placed.insert(label);
+            }
         }
         cursor += column;
     }
@@ -9147,12 +9274,12 @@ fn place_panel_view(
     position: PhysicalPosition<i32>,
     page_size: PhysicalSize<u32>,
     scale: f64,
-) {
+) -> bool {
     let Some(webview) = app.get_webview(label) else {
         if label.starts_with("cext-panel-") {
             note_absent_panel(label);
         }
-        return;
+        return false;
     };
     if label.starts_with("cext-panel-") {
         clear_absent_panel(label);
@@ -9166,6 +9293,13 @@ fn place_panel_view(
     let cursor_px = (cursor * scale).round() as i32;
     let width = (column_px - seam).max(1) as u32;
     let height = (page_size.height as i32 - header).max(1) as u32;
+    let _ = webview.set_size(PhysicalSize::new(width, height));
+    if !panel_view_loaded(label) {
+        return false;
+    }
+    let was_parked = webview
+        .position()
+        .is_ok_and(|at| at.x <= -4_000 || at.y <= -4_000);
     let (x, y) = match edge {
         PanelEdge::Right => (
             position.x + page_size.width as i32 + cursor_px + seam,
@@ -9173,11 +9307,79 @@ fn place_panel_view(
         ),
         PanelEdge::Left => (position.x - cursor_px - column_px, position.y + header),
     };
-    let _ = webview.set_size(PhysicalSize::new(width, height));
     let _ = webview.set_position(PhysicalPosition::new(x, y));
-    if label.starts_with("cext-panel-") {
+    if was_parked || label.starts_with("cext-panel-") {
         webview2::repaint_child(&webview);
     }
+    if was_parked {
+        animate_panel_reveal(app, &webview, edge);
+    }
+    true
+}
+
+fn animate_panel_reveal(app: &AppHandle, webview: &Webview, edge: PanelEdge) {
+    let color = settings::page_color(app);
+    let from_right = matches!(edge, PanelEdge::Right);
+    let script = format!(
+        r##"(function () {{
+  try {{
+    if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    var root = document.documentElement;
+    if (!root) return;
+    var prev = document.getElementById("ce-panel-reveal");
+    if (prev && prev.parentNode) prev.parentNode.removeChild(prev);
+    var style = document.getElementById("ce-panel-reveal-style");
+    if (!style) {{
+      style = document.createElement("style");
+      style.id = "ce-panel-reveal-style";
+      style.textContent =
+        "@keyframes ce-panel-veil-out{{0%{{opacity:1}}100%{{opacity:0}}}}" +
+        "@keyframes ce-panel-body-in-right{{0%{{transform:translate3d(6px,0,0)}}100%{{transform:translate3d(0,0,0)}}}}" +
+        "@keyframes ce-panel-body-in-left{{0%{{transform:translate3d(-6px,0,0)}}100%{{transform:translate3d(0,0,0)}}}}";
+      (document.head || root).appendChild(style);
+    }}
+    var veil = document.createElement("div");
+    veil.id = "ce-panel-reveal";
+    veil.setAttribute("aria-hidden", "true");
+    veil.style.cssText =
+      "position:fixed;inset:0;z-index:2147483646;pointer-events:none;background:#{r:02x}{g:02x}{b:02x};animation:ce-panel-veil-out 180ms cubic-bezier(0.2,0,0,1) forwards";
+    root.appendChild(veil);
+    var finishVeil = function () {{
+      if (veil.parentNode) veil.parentNode.removeChild(veil);
+    }};
+    veil.addEventListener("animationend", finishVeil, {{ once: true }});
+    setTimeout(finishVeil, 240);
+    var body = document.body;
+    if (body) {{
+      if (body.dataset.ceRevealOverflow === undefined) {{
+        body.dataset.ceRevealOverflow = body.style.overflowX || "";
+      }}
+      body.style.overflowX = "clip";
+      body.style.animation = "none";
+      void body.offsetWidth;
+      body.style.animation = "{anim} 180ms cubic-bezier(0.2,0,0,1)";
+      var finishBody = function () {{
+        body.style.animation = "";
+        if (body.dataset.ceRevealOverflow !== undefined) {{
+          body.style.overflowX = body.dataset.ceRevealOverflow;
+          delete body.dataset.ceRevealOverflow;
+        }}
+      }};
+      body.addEventListener("animationend", finishBody, {{ once: true }});
+      setTimeout(finishBody, 240);
+    }}
+  }} catch (error) {{}}
+}})();"##,
+        r = color.0,
+        g = color.1,
+        b = color.2,
+        anim = if from_right {
+            "ce-panel-body-in-right"
+        } else {
+            "ce-panel-body-in-left"
+        },
+    );
+    let _ = webview.eval(script);
 }
 
 fn park_closed_panels(app: &AppHandle, window: &str, placed: &HashSet<String>) {
@@ -9296,7 +9498,7 @@ pub fn emit_dock_layout(app: &AppHandle, window: &str) {
     let side_panels = with_state(app, |state| {
         let fullscreen = state.chrome(window).is_some_and(|chrome| chrome.fullscreen);
         let panels = state.active_panels(window).to_vec();
-        published_panels(fullscreen, &panels)
+        published_panels(window, fullscreen, &panels)
     });
     let _ = app.emit(
         "side-panels-layout",
@@ -9435,6 +9637,11 @@ pub fn apply_page_background(app: &AppHandle) {
             let _ = webview.set_background_color(Some(document_color(app, &url)));
         }
     }
+    for (label, webview) in app.webviews() {
+        if is_panel_view_label(&label) {
+            let _ = webview.set_background_color(Some(color));
+        }
+    }
 }
 
 /// UI and page webviews. A container tab keeps its own WebView2 profile.
@@ -9497,6 +9704,25 @@ pub(crate) fn popup_surface_color(app: &AppHandle) -> Color {
 /// Paints the document the same color as the webview before React mounts.
 /// Toast webviews stay transparent so the empty surface does not flash before the
 /// toast pill animates in with its text.
+/// Paints a side panel document with the page theme color before CSS and React mount.
+pub(crate) fn panel_paint_script(color: Color) -> String {
+    format!(
+        r##"(function () {{
+  var color = "#{r:02x}{g:02x}{b:02x}";
+  var root = document.documentElement;
+  var paint = function () {{
+    root.style.backgroundColor = color;
+    if (document.body) document.body.style.backgroundColor = color;
+  }};
+  paint();
+  document.addEventListener("DOMContentLoaded", paint);
+}})();"##,
+        r = color.0,
+        g = color.1,
+        b = color.2,
+    )
+}
+
 pub(crate) fn popup_paint_script(color: Color) -> String {
     format!(
         r##"(function () {{
@@ -9591,6 +9817,7 @@ pub fn show_toast(app: &AppHandle, window_label: &str, params: &str) -> Result<(
     })
     .ok_or("The browser window is missing.")?;
     let url = paths::internal_url(app, &format!("popup/toast?{params}"));
+    let home = url.to_string();
     // Transparent so the webview does not show an empty zinc bar before React paints the toast.
     let surface = Color(0, 0, 0, 0);
     let (position, size) = toast_rect(app, window_label);
@@ -9601,6 +9828,7 @@ pub fn show_toast(app: &AppHandle, window_label: &str, params: &str) -> Result<(
         .initialization_script(popup_paint_script(surface));
     match window.add_child(builder, position, size) {
         Ok(webview) => {
+            webview2::hold_app_page(&webview, &home);
             if let Ok(main) = window.hwnd() {
                 webview2::round_popup(
                     &webview,
@@ -11656,9 +11884,10 @@ mod tests {
 
     #[test]
     fn an_older_session_panel_is_not_pinned() {
-        let record: DockRecord =
-            serde_json::from_str(r#"{"id":"ext:bw","title":"Bitwarden","edge":"right","width":380,"collapsed":false}"#)
-                .unwrap();
+        let record: DockRecord = serde_json::from_str(
+            r#"{"id":"ext:bw","title":"Bitwarden","edge":"right","width":380,"collapsed":false}"#,
+        )
+        .unwrap();
         assert!(!record.pinned);
     }
 
