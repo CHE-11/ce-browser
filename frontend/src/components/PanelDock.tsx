@@ -175,7 +175,7 @@ function PanelColumn({ panel }: { panel: SidePanelInfo }) {
         <>
           <header
             id={`panel-dock-${id}-header`}
-            className={cn("flex h-[32px] shrink-0 items-center gap-1 px-1", enterClass)}
+            className="flex h-[32px] shrink-0 items-center gap-1 px-1"
           >
             <GripButton id={`panel-dock-${id}-grip`} label={gripLabel} onPointerDown={onGrip} />
             <span id={`panel-dock-${id}-title`} className="min-w-0 flex-1 truncate text-sm font-medium">
@@ -258,12 +258,14 @@ function PanelLoading({ id, title }: { id: string; title: string }) {
       aria-label={`Loading ${title}`}
       className="relative flex min-h-0 flex-1 items-center justify-center border-t border-zinc-800/80"
     >
-      <div id={`${id}-bar`} className="pointer-events-none absolute inset-x-0 top-0 h-[1.5px] overflow-hidden" aria-hidden>
-        <div
-          id={`${id}-bar-fill`}
-          className="h-full w-2/5 rounded-full bg-sky-400/60 motion-safe:animate-[panel-loading-sweep_1.35s_ease-in-out_infinite] motion-reduce:w-full motion-reduce:opacity-30"
-        />
-      </div>
+      {visible ? (
+        <div id={`${id}-bar`} className="pointer-events-none absolute inset-x-0 top-0 h-[1.5px] overflow-hidden" aria-hidden>
+          <div
+            id={`${id}-bar-fill`}
+            className="h-full w-2/5 rounded-full bg-sky-400/60 motion-safe:animate-[panel-loading-sweep_1.35s_ease-in-out_infinite] motion-reduce:w-full motion-reduce:opacity-30"
+          />
+        </div>
+      ) : null}
       {visible ? (
         <div
           id={`${id}-status`}

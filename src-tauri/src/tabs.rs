@@ -9108,6 +9108,18 @@ fn panel_view_label(window: &str, id: &str) -> Option<String> {
     }
 }
 
+/// Places the dock's panel views beside the pages without moving the pages.
+/// `place_pages` skips the dock when the page layout is unchanged, which is the case when a
+/// panel's document finishes loading.
+fn place_dock_views(app: &AppHandle, window: &str) {
+    let (position, page_size) = page_rect(app, window);
+    let scale = app
+        .get_window(window)
+        .and_then(|window| window.scale_factor().ok())
+        .unwrap_or(1.0);
+    place_side_panel(app, window, position, page_size, scale);
+}
+
 /// Places every expanded panel and parks the rest. Collapsed rails are drawn by the UI.
 fn place_side_panel(
     app: &AppHandle,
@@ -9227,7 +9239,7 @@ pub fn mark_panel_view_ready(app: &AppHandle, label: &str) {
         return;
     };
     if changed && dock_contains(app, &window, &id) {
-        place_pages(app, &window, false);
+        place_dock_views(app, &window);
         emit_dock_layout(app, &window);
         emit_tabs(app);
     }
@@ -9311,75 +9323,7 @@ fn place_panel_view(
     if was_parked || label.starts_with("cext-panel-") {
         webview2::repaint_child(&webview);
     }
-    if was_parked {
-        animate_panel_reveal(app, &webview, edge);
-    }
     true
-}
-
-fn animate_panel_reveal(app: &AppHandle, webview: &Webview, edge: PanelEdge) {
-    let color = settings::page_color(app);
-    let from_right = matches!(edge, PanelEdge::Right);
-    let script = format!(
-        r##"(function () {{
-  try {{
-    if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    var root = document.documentElement;
-    if (!root) return;
-    var prev = document.getElementById("ce-panel-reveal");
-    if (prev && prev.parentNode) prev.parentNode.removeChild(prev);
-    var style = document.getElementById("ce-panel-reveal-style");
-    if (!style) {{
-      style = document.createElement("style");
-      style.id = "ce-panel-reveal-style";
-      style.textContent =
-        "@keyframes ce-panel-veil-out{{0%{{opacity:1}}100%{{opacity:0}}}}" +
-        "@keyframes ce-panel-body-in-right{{0%{{transform:translate3d(6px,0,0)}}100%{{transform:translate3d(0,0,0)}}}}" +
-        "@keyframes ce-panel-body-in-left{{0%{{transform:translate3d(-6px,0,0)}}100%{{transform:translate3d(0,0,0)}}}}";
-      (document.head || root).appendChild(style);
-    }}
-    var veil = document.createElement("div");
-    veil.id = "ce-panel-reveal";
-    veil.setAttribute("aria-hidden", "true");
-    veil.style.cssText =
-      "position:fixed;inset:0;z-index:2147483646;pointer-events:none;background:#{r:02x}{g:02x}{b:02x};animation:ce-panel-veil-out 180ms cubic-bezier(0.2,0,0,1) forwards";
-    root.appendChild(veil);
-    var finishVeil = function () {{
-      if (veil.parentNode) veil.parentNode.removeChild(veil);
-    }};
-    veil.addEventListener("animationend", finishVeil, {{ once: true }});
-    setTimeout(finishVeil, 240);
-    var body = document.body;
-    if (body) {{
-      if (body.dataset.ceRevealOverflow === undefined) {{
-        body.dataset.ceRevealOverflow = body.style.overflowX || "";
-      }}
-      body.style.overflowX = "clip";
-      body.style.animation = "none";
-      void body.offsetWidth;
-      body.style.animation = "{anim} 180ms cubic-bezier(0.2,0,0,1)";
-      var finishBody = function () {{
-        body.style.animation = "";
-        if (body.dataset.ceRevealOverflow !== undefined) {{
-          body.style.overflowX = body.dataset.ceRevealOverflow;
-          delete body.dataset.ceRevealOverflow;
-        }}
-      }};
-      body.addEventListener("animationend", finishBody, {{ once: true }});
-      setTimeout(finishBody, 240);
-    }}
-  }} catch (error) {{}}
-}})();"##,
-        r = color.0,
-        g = color.1,
-        b = color.2,
-        anim = if from_right {
-            "ce-panel-body-in-right"
-        } else {
-            "ce-panel-body-in-left"
-        },
-    );
-    let _ = webview.eval(script);
 }
 
 fn park_closed_panels(app: &AppHandle, window: &str, placed: &HashSet<String>) {
