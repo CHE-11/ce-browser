@@ -15,6 +15,27 @@ import { FolderContextMenu } from "./FolderContextMenu";
 
 const EXPANDED_KEY = "ce-boards-expanded";
 const FOLDERS_OPEN_KEY = "ce-boards-folders-open";
+const SIDEBAR_WIDTH_KEY = "ce-boards-sidebar-width";
+const SIDEBAR_DEFAULT = 240;
+const SIDEBAR_MIN = 180;
+const SIDEBAR_MAX = 480;
+
+function clampSidebarWidth(size: number) {
+  return Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, Math.round(size)));
+}
+
+function readSidebarWidth() {
+  try {
+    const raw = localStorage.getItem(SIDEBAR_WIDTH_KEY);
+    if (!raw) {
+      return SIDEBAR_DEFAULT;
+    }
+    const value = Number(raw);
+    return Number.isFinite(value) ? clampSidebarWidth(value) : SIDEBAR_DEFAULT;
+  } catch {
+    return SIDEBAR_DEFAULT;
+  }
+}
 
 /** Where pins were dropped in the sidebar. */
 export type PinDropTarget = { kind: "folder"; id: string } | { kind: "uncategorized" } | { kind: "trash" };
@@ -55,6 +76,9 @@ export function BoardsSidebar({ boards, scope, onScope, renaming, onRenaming, on
   const [menu, setMenu] = useState<{ id: string | null; x: number; y: number } | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [width, setWidth] = useState(readSidebarWidth);
+  const filterInput = useRef<HTMLInputElement>(null);
   const counts = useMemo(() => folderCounts(boards), [boards]);
 
   const library = useMemo(() => {
@@ -89,6 +113,16 @@ export function BoardsSidebar({ boards, scope, onScope, renaming, onRenaming, on
   useEffect(() => {
     localStorage.setItem(FOLDERS_OPEN_KEY, foldersOpen ? "1" : "0");
   }, [foldersOpen]);
+
+  useEffect(() => {
+    localStorage.setItem(SIDEBAR_WIDTH_KEY, String(width));
+  }, [width]);
+
+  useEffect(() => {
+    if (filterOpen) {
+      filterInput.current?.focus();
+    }
+  }, [filterOpen]);
 
   useEffect(() => {
     if (scope.kind !== "folder") {
@@ -273,7 +307,8 @@ export function BoardsSidebar({ boards, scope, onScope, renaming, onRenaming, on
   return (
     <aside
       id="boards-sidebar"
-      className={cn("relative flex w-60 shrink-0 flex-col border-r border-zinc-800 bg-zinc-950", dropTarget === "sidebar" && "ring-2 ring-inset ring-sky-500")}
+      style={{ width }}
+      className={cn("relative flex shrink-0 flex-col border-r border-zinc-800 bg-zinc-950", dropTarget === "sidebar" && "ring-2 ring-inset ring-sky-500")}
       onDragOver={(event) => {
         if (isFileDrag(event)) {
           event.preventDefault();
@@ -293,13 +328,10 @@ export function BoardsSidebar({ boards, scope, onScope, renaming, onRenaming, on
         }
       }}
     >
-      <div id="boards-sidebar-header" className="flex items-center gap-1 px-4 pb-2 pt-4">
-        <h1 id="boards-sidebar-title" className="flex-1 text-base font-semibold">
+      <div id="boards-sidebar-header" className="px-4 pb-2 pt-4">
+        <h1 id="boards-sidebar-title" className="text-base font-semibold">
           Boards
         </h1>
-        <IconButton id="boards-sidebar-new-folder" label="New folder" onClick={() => newFolder(null)}>
-          <FolderPlus aria-hidden />
-        </IconButton>
       </div>
 
       <div
@@ -324,7 +356,7 @@ export function BoardsSidebar({ boards, scope, onScope, renaming, onRenaming, on
 
         <div
           id="boards-folders-header"
-          className={cn("group mt-3 flex h-7 items-center gap-1 rounded-md pl-1 pr-1 text-xs font-medium text-zinc-500", (dropTarget === "root" || dropTarget === "root-files") && "bg-sky-900/60 ring-1 ring-sky-500")}
+          className={cn("mt-3 flex h-7 items-center gap-1 rounded-md pl-1 pr-1 text-xs font-medium text-zinc-500", (dropTarget === "root" || dropTarget === "root-files") && "bg-sky-900/60 ring-1 ring-sky-500")}
           onDragOver={(event) => {
             if (dragHas(event, DRAG_FOLDER) || isFileDrag(event)) {
               event.preventDefault();
@@ -345,10 +377,49 @@ export function BoardsSidebar({ boards, scope, onScope, renaming, onRenaming, on
             {foldersOpen ? <ChevronDown id="boards-folders-toggle-icon" className="size-3.5" aria-hidden /> : <ChevronRight id="boards-folders-toggle-icon" className="size-3.5" aria-hidden />}
             <span id="boards-folders-label">Folders ({boards.folders.length})</span>
           </button>
-          <IconButton id="boards-folders-new" label="New folder" className="size-6 opacity-0 group-hover:opacity-100 focus-visible:opacity-100" onClick={() => newFolder(null)}>
+          <IconButton
+            id="boards-sidebar-filter-toggle"
+            label={filterOpen ? "Hide folder filter" : "Filter folders"}
+            active={filterOpen || filter.trim().length > 0}
+            aria-expanded={filterOpen}
+            aria-controls="boards-sidebar-filter"
+            className="size-6"
+            onClick={() => setFilterOpen((open) => !open)}
+          >
+            <Search id="boards-sidebar-filter-toggle-icon" aria-hidden />
+          </IconButton>
+          <IconButton id="boards-folders-new" label="New folder" className="size-6" onClick={() => newFolder(null)}>
             <FolderPlus aria-hidden />
           </IconButton>
         </div>
+        {filterOpen ? (
+          <label id="boards-sidebar-filter" className="mb-1 flex h-8 items-center gap-2 rounded-md border border-zinc-800 bg-zinc-900 px-2 focus-within:border-sky-500">
+            <Search id="boards-sidebar-filter-icon" className="size-3.5 shrink-0 text-zinc-500" aria-hidden />
+            <input
+              id="boards-sidebar-filter-input"
+              ref={filterInput}
+              value={filter}
+              placeholder="Filter folders"
+              className="min-w-0 flex-1 bg-transparent text-xs text-zinc-100 outline-none placeholder:text-zinc-500"
+              onChange={(event) => setFilter(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  if (filter) {
+                    setFilter("");
+                  } else {
+                    setFilterOpen(false);
+                  }
+                }
+              }}
+            />
+            {filter ? (
+              <button id="boards-sidebar-filter-clear" type="button" aria-label="Clear filter" className="text-zinc-500 hover:text-zinc-200" onClick={() => setFilter("")}>
+                <X id="boards-sidebar-filter-clear-icon" className="size-3.5" aria-hidden />
+              </button>
+            ) : null}
+          </label>
+        ) : null}
 
         {foldersOpen ? (
           boards.folders.length === 0 ? (
@@ -365,26 +436,53 @@ export function BoardsSidebar({ boards, scope, onScope, renaming, onRenaming, on
         ) : null}
       </div>
 
-      <label id="boards-sidebar-filter" className="m-2 flex h-8 items-center gap-2 rounded-md border border-zinc-800 bg-zinc-900 px-2 focus-within:border-sky-500">
-        <Search id="boards-sidebar-filter-icon" className="size-3.5 shrink-0 text-zinc-500" aria-hidden />
-        <input
-          id="boards-sidebar-filter-input"
-          value={filter}
-          placeholder="Filter folders"
-          className="min-w-0 flex-1 bg-transparent text-xs text-zinc-100 outline-none placeholder:text-zinc-500"
-          onChange={(event) => setFilter(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Escape") {
-              setFilter("");
-            }
-          }}
-        />
-        {filter ? (
-          <button id="boards-sidebar-filter-clear" type="button" aria-label="Clear filter" className="text-zinc-500 hover:text-zinc-200" onClick={() => setFilter("")}>
-            <X id="boards-sidebar-filter-clear-icon" className="size-3.5" aria-hidden />
-          </button>
-        ) : null}
-      </label>
+      <div
+        id="boards-sidebar-resize"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize the sidebar"
+        aria-valuemin={SIDEBAR_MIN}
+        aria-valuemax={SIDEBAR_MAX}
+        aria-valuenow={width}
+        tabIndex={0}
+        title="Drag to resize. Double-click to reset. Left and right arrows change the width."
+        className={cn("absolute inset-y-0 -right-0.5 z-10 w-1.5 cursor-col-resize touch-none hover:bg-sky-500/40 focus-visible:bg-sky-500/40 focus-visible:outline-none", focusRing)}
+        onPointerDown={(event) => {
+          if (event.button !== 0) {
+            return;
+          }
+          event.preventDefault();
+          const origin = width;
+          const start = event.clientX;
+          const node = event.currentTarget;
+          node.setPointerCapture(event.pointerId);
+          const move = (ev: globalThis.PointerEvent) => {
+            setWidth(clampSidebarWidth(origin + ev.clientX - start));
+          };
+          const end = () => {
+            node.removeEventListener("pointermove", move);
+            node.removeEventListener("pointerup", end);
+            node.removeEventListener("pointercancel", end);
+          };
+          node.addEventListener("pointermove", move);
+          node.addEventListener("pointerup", end);
+          node.addEventListener("pointercancel", end);
+        }}
+        onDoubleClick={() => setWidth(SIDEBAR_DEFAULT)}
+        onKeyDown={(event) => {
+          const step = event.shiftKey ? 32 : 16;
+          if (event.key === "ArrowRight") {
+            event.preventDefault();
+            setWidth((current) => clampSidebarWidth(current + step));
+          } else if (event.key === "ArrowLeft") {
+            event.preventDefault();
+            setWidth((current) => clampSidebarWidth(current - step));
+          } else if (event.key === "Home") {
+            event.preventDefault();
+            setWidth(SIDEBAR_DEFAULT);
+          }
+        }}
+      />
 
       {menu && menuFolder ? (
         <FolderContextMenu
@@ -430,7 +528,7 @@ export function BoardsSidebar({ boards, scope, onScope, renaming, onRenaming, on
         </ContextMenu>
       ) : null}
       {dropTarget === "sidebar" || dropTarget === "root-files" ? (
-        <p id="boards-sidebar-drop-hint" className="pointer-events-none absolute inset-x-2 bottom-12 rounded-md bg-sky-950/95 px-3 py-2 text-center text-xs text-sky-100 ring-1 ring-sky-500">
+        <p id="boards-sidebar-drop-hint" className="pointer-events-none absolute inset-x-2 bottom-2 rounded-md bg-sky-950/95 px-3 py-2 text-center text-xs text-sky-100 ring-1 ring-sky-500">
           Folders become new folders. Drop on a folder to import into it.
         </p>
       ) : null}
