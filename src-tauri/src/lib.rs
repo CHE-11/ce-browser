@@ -3584,6 +3584,9 @@ pub fn run() {
     debug::stderr::capture();
     system::read_args();
     profiles::read_args();
+    let mut context = tauri::generate_context!();
+    #[cfg(all(windows, debug_assertions))]
+    separate_dev_instance(&mut context);
     tauri::Builder::default()
         // Before the dialog plugin, so its alert/confirm replacement is ignored.
         .plugin(page_dialogs::init())
@@ -4229,6 +4232,34 @@ pub fn run() {
             debug::debug_paths,
             debug::debug_reveal_path
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running tauri application");
+}
+
+/// Debug builds get their own single-instance id and WebView2 folder. Settings stay in the
+/// release app's directories, so a dev window still opens the installed profile's files.
+#[cfg(all(windows, debug_assertions))]
+fn separate_dev_instance(context: &mut tauri::Context<tauri::Wry>) {
+    use tauri::utils::config::{AppDirectoriesOverride, AppDirectoryOverrides};
+    const RELEASE_ID: &str = "com.ce.browser";
+    let config = context.config_mut();
+    config.identifier = format!("{RELEASE_ID}.dev");
+    for window in &mut config.app.windows {
+        window.data_directory = Some(std::path::PathBuf::from("webview-dev"));
+        window.title = format!("{} (dev)", window.title);
+    }
+    let roaming = std::env::var_os("APPDATA").map(std::path::PathBuf::from);
+    let local = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from);
+    let (Some(roaming), Some(local)) = (roaming, local) else {
+        return;
+    };
+    config.app.app_directories_override = Some(AppDirectoriesOverride::Directories(
+        AppDirectoryOverrides {
+            config: Some(roaming.join(RELEASE_ID)),
+            data: Some(roaming.join(RELEASE_ID)),
+            local_data: Some(local.join(RELEASE_ID)),
+            cache: None,
+            log: None,
+        },
+    ));
 }

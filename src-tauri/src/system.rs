@@ -889,10 +889,10 @@ pub fn mark_site_window(app: &AppHandle, window: &tauri::Window, id: &str, name:
         String::new()
     };
     let _ = profiles::mark_model(window, &model, &relaunch, name, &icon);
-    if icon_file_ok(&icon) {
-        if let Ok(image) = tauri::image::Image::from_path(&icon) {
-            let _ = window.set_icon(image);
-        }
+    if icon_file_ok(&icon)
+        && let Some(image) = taskbar_icon_file(&icon)
+    {
+        let _ = window.set_icon(image);
     }
 }
 
@@ -900,11 +900,27 @@ fn icon_file_ok(path: &str) -> bool {
     !path.is_empty() && Path::new(path).is_file()
 }
 
+fn taskbar_icon_file(path: &str) -> Option<tauri::image::Image<'static>> {
+    if cfg!(all(windows, debug_assertions))
+        && let Ok(bytes) = std::fs::read(path)
+        && let Ok(image) = image::load_from_memory(&bytes)
+    {
+        let outlined = crate::profile_icons::yellow_outline(&image.to_rgba8());
+        let (width, height) = outlined.dimensions();
+        return Some(tauri::image::Image::new_owned(
+            outlined.into_raw(),
+            width,
+            height,
+        ));
+    }
+    tauri::image::Image::from_path(path).ok()
+}
+
 fn mark_open_site(app: &AppHandle, site: &SiteApp) {
     let labels = tabs::browser_labels(app);
     if let Some(label) = labels.last() {
         if let Some(window) = app.get_window(label) {
-            let _ = window.set_title(&site.name);
+            let _ = window.set_title(&crate::profiles::dev_window_title(&site.name));
             mark_site_window(app, &window, &site.id, &site.name);
         }
     }
@@ -951,8 +967,10 @@ unsafe fn hotkey_loop(app: &AppHandle, mods: u32, key: u32) {
 fn install_tray(app: &AppHandle) -> Result<(), String> {
     use tauri::image::Image;
     use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
-    let icon = Image::from_bytes(crate::profile_icons::default_png())
-        .map_err(|error| error.to_string())?;
+    let icon = Image::from_bytes(&crate::profile_icons::taskbar_png(
+        crate::profile_icons::default_png(),
+    ))
+    .map_err(|error| error.to_string())?;
     let menu = tray_menu(app)?;
     let tray = TrayIconBuilder::new()
         .icon(icon)

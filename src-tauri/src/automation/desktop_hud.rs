@@ -141,8 +141,8 @@ fn hide(app: &AppHandle) -> bool {
 
 fn create(app: &AppHandle) -> Result<WebviewWindow, String> {
     let url = paths::internal_url(app, "desktop-hud");
-    let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External(url))
-        .title("Desktop use")
+    let builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External(url))
+        .title(crate::profiles::dev_window_title("Desktop use"))
         .inner_size(BAR_WIDTH as f64, BAR_HEIGHT as f64)
         .decorations(false)
         .shadow(false)
@@ -151,9 +151,13 @@ fn create(app: &AppHandle) -> Result<WebviewWindow, String> {
         .focused(false)
         .visible(false)
         .always_on_top(true)
-        .background_color(Color(7, 8, 12, 255))
-        .build()
-        .map_err(|error| error.to_string())?;
+        .background_color(Color(7, 8, 12, 255));
+    #[cfg(all(windows, debug_assertions))]
+    let builder = match paths::dev_window_data_directory(LABEL) {
+        Some(dir) => builder.data_directory(dir),
+        None => builder,
+    };
+    let window = builder.build().map_err(|error| error.to_string())?;
     let _ = remember_hwnd(&window);
     Ok(window)
 }

@@ -67,11 +67,39 @@ pub fn profile_dir(app: &AppHandle) -> PathBuf {
 }
 
 pub fn profile_webview_dir(app: &AppHandle, id: &str) -> PathBuf {
+    #[cfg(all(windows, debug_assertions))]
+    if let Some(dir) = dev_profile_webview_dir(id) {
+        return dir;
+    }
     let root = root_local_dir(app);
     if id == crate::profiles::DEFAULT_ID {
         root.join("profile")
     } else {
         root.join("profiles").join(id)
+    }
+}
+
+/// `%LOCALAPPDATA%\{label}\webview-dev` for a window created in code. A relative
+/// `dataDirectory` resolves the same way, and it does not follow the bundle id, so a debug
+/// build that keeps the release local-data folder still has to pass this absolute path.
+#[cfg(all(windows, debug_assertions))]
+pub fn dev_window_data_directory(label: &str) -> Option<PathBuf> {
+    let local = std::env::var_os("LOCALAPPDATA")?;
+    let label = if label.is_empty() { "main" } else { label };
+    Some(PathBuf::from(local).join(label).join("webview-dev"))
+}
+
+/// Every webview in one profile shares this folder. The default profile uses the main
+/// window's label. Other profiles stay beside it, under `profiles`, so they do not lock
+/// the default folder and a delete still recognizes them.
+#[cfg(all(windows, debug_assertions))]
+fn dev_profile_webview_dir(id: &str) -> Option<PathBuf> {
+    let local = std::env::var_os("LOCALAPPDATA")?;
+    let root = PathBuf::from(local).join("main");
+    if id == crate::profiles::DEFAULT_ID {
+        Some(root.join("webview-dev"))
+    } else {
+        Some(root.join("profiles").join(id))
     }
 }
 
@@ -576,6 +604,24 @@ mod tests {
         );
         let loose = [("https://app.example/auth/login", false)];
         assert_eq!(match_pins(&pins[..1], &loose), vec![PinMatch::Missing]);
+    }
+
+    #[cfg(all(windows, debug_assertions))]
+    #[test]
+    fn a_debug_profile_stays_out_of_the_release_webview_folder() {
+        let dir = super::dev_profile_webview_dir("default").expect("local app data");
+        let text = dir.to_string_lossy().replace('/', "\\");
+        assert!(
+            text.ends_with("\\main\\webview-dev"),
+            "default profile folder was {text}"
+        );
+        assert!(!text.to_ascii_lowercase().contains("com.ce.browser"));
+        let other = super::dev_profile_webview_dir("work").expect("local app data");
+        let other = other.to_string_lossy().replace('/', "\\");
+        assert!(
+            other.ends_with("\\main\\profiles\\work"),
+            "named profile folder was {other}"
+        );
     }
 
     #[test]

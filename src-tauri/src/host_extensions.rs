@@ -3938,7 +3938,7 @@ pub fn open_popout(app: &AppHandle, id: &str) -> Result<(), String> {
     };
     let factor = settings::get(app).ui_zoom_factor();
     let window = WindowBuilder::new(app, &label)
-        .title(&title)
+        .title(crate::profiles::dev_window_title(&title))
         .inner_size(popout.width * factor, popout.height * factor)
         .min_inner_size(popout.min_width * factor, popout.min_height * factor)
         .resizable(popout.resizable)
@@ -3973,7 +3973,9 @@ pub fn open_popout(app: &AppHandle, id: &str) -> Result<(), String> {
             if title.is_empty() || title.eq_ignore_ascii_case("about:blank") {
                 return;
             }
-            let _ = webview.window().set_title(title);
+            let _ = webview
+                .window()
+                .set_title(&crate::profiles::dev_window_title(title));
         })
         .on_new_window(move |url, features| tabs::new_window(&host, None, url, features));
     let webview = match window.add_child(builder, PhysicalPosition::new(0, 0), size) {

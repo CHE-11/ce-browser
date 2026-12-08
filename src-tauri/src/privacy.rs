@@ -1077,9 +1077,12 @@ fn save_containers(app: &AppHandle, containers: &[Container]) -> Result<(), Stri
 }
 
 pub fn container_dir(app: &AppHandle, id: &str) -> std::path::PathBuf {
-    paths::root_local_dir(app)
-        .join("containers")
-        .join(container_id(id))
+    let id = container_id(id);
+    #[cfg(all(windows, debug_assertions))]
+    if let Some(dir) = paths::dev_window_data_directory(&format!("container-{id}")) {
+        return dir;
+    }
+    paths::root_local_dir(app).join("containers").join(id)
 }
 
 #[cfg(test)]

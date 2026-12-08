@@ -177,6 +177,10 @@ pub fn init(app: &AppHandle) {
 }
 
 pub fn window_title(app: &AppHandle) -> String {
+    dev_window_title(profile_window_title(app))
+}
+
+fn profile_window_title(app: &AppHandle) -> String {
     let id = active_id();
     if id == DEFAULT_ID {
         return "ce-browser".into();
@@ -189,9 +193,19 @@ pub fn window_title(app: &AppHandle) -> String {
         .unwrap_or_else(|| "ce-browser".into())
 }
 
+/// Debug windows carry `(dev)` so they are not the installed app's window.
+pub fn dev_window_title(title: impl AsRef<str>) -> String {
+    let title = title.as_ref();
+    if cfg!(all(windows, debug_assertions)) && !title.ends_with(" (dev)") {
+        format!("{title} (dev)")
+    } else {
+        title.to_string()
+    }
+}
+
 pub fn set_process_identity() -> Result<(), String> {
     com_init();
-    let model = HSTRING::from(app_model_id(&active_id()));
+    let model = HSTRING::from(runtime_model_id(&active_id()));
     unsafe { SetCurrentProcessExplicitAppUserModelID(&model) }.map_err(win_err)
 }
 
@@ -199,7 +213,7 @@ pub fn mark_window(window: &tauri::Window) -> Result<(), String> {
     let id = active_id();
     mark_model(
         window,
-        &app_model_id(&id),
+        &runtime_model_id(&id),
         &relaunch_command(&id),
         &relaunch_name(window.app_handle(), &id),
         &relaunch_icon(window.app_handle(), &id),
@@ -477,7 +491,7 @@ pub fn unpin_taskbar(app: &AppHandle, id: &str) -> Result<Vec<ProfileInfo>, Stri
 }
 
 pub fn apply_window_icon(app: &AppHandle, window: &tauri::Window) {
-    let bytes = window_icon_bytes(app);
+    let bytes = crate::profile_icons::taskbar_png(&window_icon_bytes(app));
     let icon = tauri::image::Image::from_bytes(&bytes)
         .or_else(|_| tauri::image::Image::from_bytes(crate::profile_icons::default_png()));
     match icon {
@@ -1329,7 +1343,7 @@ const ERROR_ALREADY_EXISTS: u32 = 183;
 /// Returns false when this profile is already open. The caller should focus that window and exit
 /// before WebView2 tries to open the same profile folder.
 fn hold_profile_mutex(id: &str) -> bool {
-    let name = wide(format!("Local\\ce-browser-profile-{id}"));
+    let name = wide(profile_mutex_name(id));
     unsafe { SetLastError(0) };
     let handle = unsafe { CreateMutexW(std::ptr::null_mut(), 0, name.as_ptr()) };
     let error = unsafe { GetLastError() };
@@ -1400,7 +1414,7 @@ fn profile_id_from_model(model: &str) -> Option<String> {
 
 fn focus_profile_window(id: &str) {
     let mut seek = WindowSeek {
-        model: app_model_id(id),
+        model: runtime_model_id(id),
         found: HWND(std::ptr::null_mut()),
     };
     unsafe {
@@ -1419,7 +1433,7 @@ fn focus_profile_window(id: &str) {
 }
 
 fn profile_is_open(id: &str) -> bool {
-    let name = wide(format!("Local\\ce-browser-profile-{id}"));
+    let name = wide(profile_mutex_name(id));
     let handle = unsafe { OpenMutexW(0x0010_0000, 0, name.as_ptr()) };
     if handle.is_null() {
         return false;
@@ -2098,6 +2112,26 @@ fn app_model_id(id: &str) -> String {
         "com.ce.browser".into()
     } else {
         format!("com.ce.browser.{id}")
+    }
+}
+
+/// Shortcuts keep `app_model_id`. This process uses a `.dev` id so a second debug build
+/// focuses its own window and does not activate the installed app.
+fn runtime_model_id(id: &str) -> String {
+    let model = app_model_id(id);
+    if cfg!(all(windows, debug_assertions)) {
+        format!("{model}.dev")
+    } else {
+        model
+    }
+}
+
+/// The installed app holds `Local\ce-browser-profile-{id}`. A debug build takes the `.dev` name.
+fn profile_mutex_name(id: &str) -> String {
+    if cfg!(all(windows, debug_assertions)) {
+        format!("Local\\ce-browser-profile-{id}.dev")
+    } else {
+        format!("Local\\ce-browser-profile-{id}")
     }
 }
 

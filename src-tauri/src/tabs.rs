@@ -1308,7 +1308,7 @@ pub fn emit_tabs(app: &AppHandle) {
             .and_then(|id| snapshot.tabs.iter().find(|tab| tab.id == id))
             .map(|tab| format!("{} - ce-browser", tab.title))
             .unwrap_or_else(|| "ce-browser".to_string());
-        let _ = window.set_title(&title);
+        let _ = window.set_title(&crate::profiles::dev_window_title(&title));
     }
     let _ = app.emit("tabs-changed", &snapshot);
     session::schedule(app);
@@ -2686,7 +2686,11 @@ fn script_window(
     let host = app.clone();
     let mut builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(blank))
         .initialization_script(webview2::CLONE_MESSAGE_SCRIPT)
-        .title(if extension { "Extension" } else { "ce-browser" })
+        .title(crate::profiles::dev_window_title(if extension {
+            "Extension"
+        } else {
+            "ce-browser"
+        }))
         .inner_size(width, height)
         .min_inner_size(
             (if extension { 420.0 } else { 240.0 }) * factor,
@@ -2699,6 +2703,12 @@ fn script_window(
         .devtools(true)
         .with_environment(environment)
         .on_new_window(move |url, features| new_window(&host, None, url, features));
+    // The opener's environment is the profile that actually loads. Without an explicit
+    // directory, Tauri falls back to the release local-data folder and locks it.
+    #[cfg(all(windows, debug_assertions))]
+    {
+        builder = builder.data_directory(paths::profile_dir(app));
+    }
     if extension {
         builder = builder
             .initialization_script(crate::host_extensions::EXTENSION_TAB_JS)
@@ -2711,7 +2721,7 @@ fn script_window(
                 {
                     return;
                 }
-                let _ = window.set_title(title);
+                let _ = window.set_title(&crate::profiles::dev_window_title(title));
             });
     }
     if let Some(position) = position {
@@ -2943,7 +2953,7 @@ pub fn open_site_window(app: &AppHandle, title: &str, url: &str) -> Result<Strin
         return Err(error);
     }
     if let Some(window) = app.get_window(&label) {
-        let _ = window.set_title(title);
+        let _ = window.set_title(&crate::profiles::dev_window_title(title));
     }
     let _ = create_tab_on(app, &label, Some(url.to_string()), false, None);
     let _ = ensure_bookmarks_host(app, &label);

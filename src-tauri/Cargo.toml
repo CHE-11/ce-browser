@@ -1,6 +1,6 @@
 [package]
 name = "ce-browser"
-version = "0.1.181"
+version = "0.1.182"
 description = "Tabbed WebView2 browser"
 authors = ["you"]
 edition = "2024"

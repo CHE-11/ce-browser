@@ -321,6 +321,83 @@ pub fn preview_file(path: &Path) -> Option<String> {
     encode_png(&small).ok().map(|png| data_url(&png))
 }
 
+/// PNG for a window or tray icon. Debug builds draw a yellow ring so the taskbar
+/// button is not the installed app's icon. The bytes on disk stay unchanged.
+pub fn taskbar_png(bytes: &[u8]) -> Vec<u8> {
+    if !cfg!(all(windows, debug_assertions)) {
+        return bytes.to_vec();
+    }
+    let Ok(image) = image::load_from_memory(bytes) else {
+        return bytes.to_vec();
+    };
+    encode_png(&yellow_outline(&image.to_rgba8())).unwrap_or_else(|_| bytes.to_vec())
+}
+
+/// Shrinks the artwork and paints a yellow stroke around its silhouette.
+pub fn yellow_outline(image: &RgbaImage) -> RgbaImage {
+    let (width, height) = image.dimensions();
+    if width == 0 || height == 0 {
+        return image.clone();
+    }
+    let stroke = (width.min(height) / 12).max(2);
+    let inner_w = width.saturating_sub(stroke.saturating_mul(2)).max(1);
+    let inner_h = height.saturating_sub(stroke.saturating_mul(2)).max(1);
+    let shrunk = image::imageops::resize(image, inner_w, inner_h, FilterType::Lanczos3);
+    let mut artwork = RgbaImage::from_pixel(width, height, Rgba([0, 0, 0, 0]));
+    let origin_x = (width - inner_w) / 2;
+    let origin_y = (height - inner_h) / 2;
+    image::imageops::overlay(&mut artwork, &shrunk, origin_x as i64, origin_y as i64);
+
+    let yellow = Rgba([255, 204, 0, 255]);
+    let mut outlined = RgbaImage::from_pixel(width, height, Rgba([0, 0, 0, 0]));
+    let radius = stroke as i32;
+    let radius_sq = radius * radius;
+    for y in 0..height {
+        for x in 0..width {
+            if !outline_edge(&artwork, x, y) {
+                continue;
+            }
+            let x0 = x as i32 - radius;
+            let y0 = y as i32 - radius;
+            for dy in 0..=radius * 2 {
+                for dx in 0..=radius * 2 {
+                    let ox = dx - radius;
+                    let oy = dy - radius;
+                    if ox * ox + oy * oy > radius_sq {
+                        continue;
+                    }
+                    let px = x0 + dx;
+                    let py = y0 + dy;
+                    if px < 0 || py < 0 || px >= width as i32 || py >= height as i32 {
+                        continue;
+                    }
+                    outlined.put_pixel(px as u32, py as u32, yellow);
+                }
+            }
+        }
+    }
+    image::imageops::overlay(&mut outlined, &artwork, 0, 0);
+    outlined
+}
+
+fn outline_edge(image: &RgbaImage, x: u32, y: u32) -> bool {
+    if image.get_pixel(x, y).0[3] <= 32 {
+        return false;
+    }
+    let (width, height) = image.dimensions();
+    for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+        let nx = x as i32 + dx;
+        let ny = y as i32 + dy;
+        if nx < 0 || ny < 0 || nx >= width as i32 || ny >= height as i32 {
+            return true;
+        }
+        if image.get_pixel(nx as u32, ny as u32).0[3] <= 32 {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn encode_png(image: &RgbaImage) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     image::codecs::png::PngEncoder::new(&mut bytes)
@@ -808,6 +885,32 @@ mod tests {
         for preset in PRESETS {
             assert_eq!(render(preset.id).unwrap().dimensions(), (256, 256));
         }
+    }
+
+    #[test]
+    fn a_dev_outline_rings_the_icon_in_yellow() {
+        let source = image::load_from_memory(default_png()).unwrap().to_rgba8();
+        let outlined = yellow_outline(&source);
+        assert_eq!(outlined.dimensions(), source.dimensions());
+        let yellow = outlined
+            .pixels()
+            .filter(|pixel| {
+                let [red, green, blue, alpha] = pixel.0;
+                alpha > 200 && red > 220 && green > 160 && blue < 40
+            })
+            .count();
+        assert!(yellow > 400, "yellow pixels: {yellow}");
+        let center = outlined.get_pixel(128, 128).0;
+        assert!(
+            center[2] > center[0],
+            "the page in the middle of the icon should stay blue, got {center:?}"
+        );
+        assert!(
+            source
+                .pixels()
+                .zip(outlined.pixels())
+                .any(|(left, right)| left.0 != right.0)
+        );
     }
 
     #[test]
