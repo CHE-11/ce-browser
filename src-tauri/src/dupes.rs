@@ -125,6 +125,8 @@ struct Wanted<'a> {
 
 pub fn find_dupes(app: &AppHandle, id: u32, force: bool) -> Result<ShoppingDupes, String> {
     let page_url = tabs::tab_page_url(app, id).unwrap_or_default();
+    let _guard = crate::search_stop::start("dupes", &page_url);
+    crate::search_stop::check()?;
     let store =
         shopping::store_host(&page_url).ok_or("Open a store's product page to find dupes.")?;
     let product = tools::read_page_price(app, id).ok();
@@ -138,9 +140,11 @@ pub fn find_dupes(app: &AppHandle, id: u32, force: bool) -> Result<ShoppingDupes
     let key = prices::product_key(&page_url, &name);
     if !force {
         if let Some(cached) = fresh_cache(app, &key) {
+            crate::search_stop::check()?;
             return Ok(cached);
         }
     }
+    crate::search_stop::check()?;
     let facts = shopping::page_facts(app, id);
     let current = settings::get(app);
     let region = current.shopping_region.trim().to_string();
@@ -173,6 +177,7 @@ pub fn find_dupes(app: &AppHandle, id: u32, force: bool) -> Result<ShoppingDupes
             |_| {},
         );
         queries = add_ai_queries(app, &current, &name, &brand, price, &currency, queries);
+        crate::search_stop::check()?;
     }
     let matching_steps = usize::from(ai_available);
     report.send(
@@ -188,7 +193,8 @@ pub fn find_dupes(app: &AppHandle, id: u32, force: bool) -> Result<ShoppingDupes
     let readers: Vec<Reader> = (0..shopping::READERS)
         .map_while(|_| Reader::open(app).ok())
         .collect();
-    let gathered = shopping::gather_reported(&readers, &queries, &region, &report);
+    crate::coupons::watch_stop(&readers);
+    let gathered = shopping::gather_reported(&readers, &queries, &region, &report)?;
     if gathered.sources.is_empty() {
         let message = gathered
             .failure
@@ -215,7 +221,9 @@ pub fn find_dupes(app: &AppHandle, id: u32, force: bool) -> Result<ShoppingDupes
             |_| {},
         );
         let mut named = Vec::new();
+        crate::search_stop::check()?;
         if let Some(reply) = ai_pick(app, &current, &name, &brand, price, &currency, &sources) {
+            crate::search_stop::check()?;
             summary = shopping::field(&reply, "summary");
             candidates = picked(&reply, &sources);
             named = named_dupes(&reply);
@@ -247,7 +255,7 @@ pub fn find_dupes(app: &AppHandle, id: u32, force: bool) -> Result<ShoppingDupes
                 "",
                 |progress| progress.steps += extra.len(),
             );
-            let more = shopping::gather_reported(&readers, &extra, &region, &report);
+            let more = shopping::gather_reported(&readers, &extra, &region, &report)?;
             for name in more.skipped {
                 if !skipped.contains(&name) {
                     skipped.push(name);
@@ -323,7 +331,7 @@ pub fn find_dupes(app: &AppHandle, id: u32, force: bool) -> Result<ShoppingDupes
                 cheaper.iter().copied().min_by(f64::total_cmp),
             );
             note
-        });
+        })?;
     drop(readers);
     dupes.sort_by(|left, right| match (left.price, right.price) {
         (Some(left), Some(right)) => left.total_cmp(&right),

@@ -8,11 +8,11 @@ use tauri::AppHandle;
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
-    LLKHF_LOWER_IL_INJECTED, LLKHF_UP, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW,
-    PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL,
-    WH_MOUSE_LL, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN,
-    HHOOK,
+    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT,
+    LLKHF_INJECTED, LLKHF_LOWER_IL_INJECTED, LLKHF_UP, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE,
+    PeekMessageW, PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
+    WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_QUIT,
+    WM_RBUTTONDOWN, WM_SYSKEYDOWN,
 };
 
 use super::flows::{self, FlowStep};
@@ -67,7 +67,10 @@ pub fn flush() {
 unsafe fn hook_loop() {
     let mut message = MSG::default();
     let _ = unsafe { PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE) };
-    THREAD.store(unsafe { windows::Win32::System::Threading::GetCurrentThreadId() }, Ordering::Release);
+    THREAD.store(
+        unsafe { windows::Win32::System::Threading::GetCurrentThreadId() },
+        Ordering::Release,
+    );
     let keyboard = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), None, 0) };
     let mouse = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), None, 0) };
     match (keyboard, mouse) {
@@ -171,14 +174,18 @@ fn note_key(vk: u32) {
             });
         }
         0x20 => typed().lock().expect("teach keys").push(' '),
-        0x30..=0x39 => typed().lock().expect("teach keys").push(char::from_u32(vk).unwrap_or('?')),
+        0x30..=0x39 => typed()
+            .lock()
+            .expect("teach keys")
+            .push(char::from_u32(vk).unwrap_or('?')),
         0x41..=0x5A => {
             let shift = unsafe { (GetAsyncKeyState(0x10) as u16) & 0x8000 != 0 };
             let letter = char::from_u32(vk).unwrap_or('?');
-            typed()
-                .lock()
-                .expect("teach keys")
-                .push(if shift { letter } else { letter.to_ascii_lowercase() });
+            typed().lock().expect("teach keys").push(if shift {
+                letter
+            } else {
+                letter.to_ascii_lowercase()
+            });
         }
         _ => {}
     }

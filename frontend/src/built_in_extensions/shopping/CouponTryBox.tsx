@@ -35,6 +35,7 @@ export function CouponTryBox({
             <p id={`${id}-status`} className="min-w-0 flex-1 truncate text-xs text-zinc-300">
               Trying {Math.min(progress.index + 1, progress.total)} of {progress.total}
               {progress.code ? `: ${progress.code}` : ""}
+              {progress.status === "accepted" ? " · accepted" : ""}
             </p>
             <Button id={`${id}-cancel`} size="xs" variant="ghost" onClick={onCancel}>
               <Square id={`${id}-cancel-icon`} aria-hidden className="size-3" />
@@ -68,9 +69,11 @@ export function CouponTryBox({
           id={`${id}-result`}
           className={cn(
             "text-xs",
-            finished.status === "done" && finished.bestCode && "text-emerald-300",
+            finished.status === "done" && (finished.bestCode || finished.message.startsWith("Accepted:")) && "text-emerald-300",
             finished.status === "error" && "text-amber-300",
-            finished.status !== "error" && !(finished.status === "done" && finished.bestCode) && "text-zinc-400",
+            finished.status !== "error" &&
+              !(finished.status === "done" && (finished.bestCode || finished.message.startsWith("Accepted:"))) &&
+              "text-zinc-400",
           )}
         >
           {finished.message}

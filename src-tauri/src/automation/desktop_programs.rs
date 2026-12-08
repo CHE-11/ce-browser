@@ -298,8 +298,14 @@ fn hidden_programs() -> Vec<(String, String)> {
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
     [
         ("File Explorer", format!(r"{root}\explorer.exe")),
-        ("Windows Script Host", format!(r"{root}\System32\wscript.exe")),
-        ("Console Script Host", format!(r"{root}\System32\cscript.exe")),
+        (
+            "Windows Script Host",
+            format!(r"{root}\System32\wscript.exe"),
+        ),
+        (
+            "Console Script Host",
+            format!(r"{root}\System32\cscript.exe"),
+        ),
         ("RunDLL", format!(r"{root}\System32\rundll32.exe")),
         ("Regsvr32", format!(r"{root}\System32\regsvr32.exe")),
         ("Windows Installer", format!(r"{root}\System32\msiexec.exe")),

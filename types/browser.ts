@@ -414,6 +414,12 @@ export type Coupon = {
   currency: string;
   /** When the code was last applied on the page by `tryCoupons`. */
   testedAt: number;
+  /** Where the code came from: `store`, `site`, `community`, `guess`, or empty. */
+  origin?: string;
+  /** Parsed short discount label such as `20% off` or `Free shipping`. */
+  discount?: string;
+  /** Accepted by checkout even if subtotal did not drop. */
+  accepted?: boolean;
 };
 
 /** Store-wide coupon search from web results and coupon pages. */
@@ -452,9 +458,17 @@ export type CouponSearchProgress = {
   codes: number;
   /** Search results kept so far. */
   results: number;
+  /** Web search run for this step. Empty for a page read. */
+  query: string;
+  /** Page opened for this step. Empty for a web search. */
+  pageUrl: string;
+  /** Addresses kept from this search step. */
+  resultUrls: string[];
+  /** Snapshot of top coupons found so far for live streaming. */
+  foundCoupons?: Coupon[];
 };
 
-export type CouponTryStatus = "trying" | "worked" | "failed" | "done" | "cancelled" | "error";
+export type CouponTryStatus = "trying" | "worked" | "accepted" | "failed" | "done" | "cancelled" | "error";
 
 /** One step of `tryCoupons`, sent as `coupon-try-progress`. */
 export type CouponTryProgress = {
@@ -491,6 +505,16 @@ export type Offer = {
   imageUrl: string;
   /** The confirmed price is under the tracked price. */
   lower: boolean;
+  /** Title read from the offer page or aggregator listing. */
+  title?: string;
+  /** Availability string such as `InStock` or `OutOfStock`. */
+  availability?: string;
+  /** Condition such as `new`, `refurbished`, `open_box`, or `used`. */
+  condition?: string;
+  /** Explicit numeric shipping cost when available (`0.0` for free shipping). */
+  shippingCost?: number | null;
+  /** True when the offer page reports out of stock. */
+  outOfStock?: boolean;
 };
 
 export type ShoppingDeals = {
@@ -576,6 +600,8 @@ export type DealSearchProgress = {
   lower: number;
   bestPrice: number | null;
   currency: string;
+  /** Live confirmed offers discovered so far. */
+  offers?: Offer[];
 };
 
 export type StoragePair = {

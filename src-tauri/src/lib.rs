@@ -57,6 +57,7 @@ mod profile_icons;
 mod profiles;
 mod rewrite;
 mod scripting;
+mod search_stop;
 mod secrets;
 mod session;
 mod settings;
@@ -2062,6 +2063,13 @@ async fn try_coupons(
 #[tauri::command]
 fn cancel_coupon_try() {
     coupons::cancel();
+}
+
+#[tauri::command]
+fn cancel_shopping_search(kind: String, key: String) {
+    if matches!(kind.as_str(), "coupons" | "prices" | "dupes") && !key.is_empty() {
+        search_stop::request(&kind, &key);
+    }
 }
 
 #[tauri::command]
@@ -4076,6 +4084,7 @@ pub fn run() {
             find_coupons,
             try_coupons,
             cancel_coupon_try,
+            cancel_shopping_search,
             set_store_coupon_feedback,
             detect_coupon_field,
             ai_key_status,
@@ -4308,13 +4317,12 @@ fn separate_dev_instance(context: &mut tauri::Context<tauri::Wry>) {
     let (Some(roaming), Some(local)) = (roaming, local) else {
         return;
     };
-    config.app.app_directories_override = Some(AppDirectoriesOverride::Directories(
-        AppDirectoryOverrides {
+    config.app.app_directories_override =
+        Some(AppDirectoriesOverride::Directories(AppDirectoryOverrides {
             config: Some(roaming.join(RELEASE_ID)),
             data: Some(roaming.join(RELEASE_ID)),
             local_data: Some(local.join(RELEASE_ID)),
             cache: None,
             log: None,
-        },
-    ));
+        }));
 }

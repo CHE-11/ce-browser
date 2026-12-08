@@ -359,7 +359,10 @@ pub fn start_demonstration(
     *state().lock().expect("recorder lock") = Some(Recording {
         tab: primary,
         token: token.clone(),
-        start_url: info.as_ref().map(|info| info.url.clone()).unwrap_or_default(),
+        start_url: info
+            .as_ref()
+            .map(|info| info.url.clone())
+            .unwrap_or_default(),
         script: None,
         steps: Vec::new(),
         started,
@@ -401,13 +404,19 @@ pub fn start_demonstration(
         .as_ref()
         .is_some_and(|recording| !recording.watch.is_empty());
     if primary_error.is_some() || (scope != "desktop" && !attached) {
-        let watch = state().lock().expect("recorder lock").take().map(|recording| recording.watch);
+        let watch = state()
+            .lock()
+            .expect("recorder lock")
+            .take()
+            .map(|recording| recording.watch);
         if let Some(watch) = watch {
             for item in watch {
                 detach_page_recorder(app, item.tab, &token, item.script.as_deref());
             }
         }
-        return Err(primary_error.unwrap_or_else(|| "Open a web page to record a demonstration.".into()));
+        return Err(
+            primary_error.unwrap_or_else(|| "Open a web page to record a demonstration.".into())
+        );
     }
     if scope == "desktop" {
         if let Err(error) = super::desktop_teach::start(app.clone()) {
@@ -432,11 +441,8 @@ fn demonstration_tabs(
     if scope == "desktop" {
         return Ok(Vec::new());
     }
-    let anchor = tabs::tab_info(app, tab).or_else(|| {
-        tab_ids
-            .iter()
-            .find_map(|id| tabs::tab_info(app, *id))
-    });
+    let anchor =
+        tabs::tab_info(app, tab).or_else(|| tab_ids.iter().find_map(|id| tabs::tab_info(app, *id)));
     let Some(anchor) = anchor else {
         return Err("Open a web page to record a demonstration.".into());
     };
@@ -479,7 +485,9 @@ fn teachable_page(app: &AppHandle, info: &tabs::TabInfo) -> bool {
     if info.ephemeral || settings::get(app).ai_blocked(&info.url) {
         return false;
     }
-    info.url.starts_with("http://") || info.url.starts_with("https://") || info.url.starts_with("file:")
+    info.url.starts_with("http://")
+        || info.url.starts_with("https://")
+        || info.url.starts_with("file:")
 }
 
 fn attach_page(app: &AppHandle, tab: u32, source: &str) -> Result<Option<String>, String> {
@@ -527,7 +535,10 @@ pub fn on_page_ready(app: &AppHandle, tab: u32) {
         let Some(recording) = guard.as_ref() else {
             return;
         };
-        if recording.scope != "browser" || watches_tab(recording, tab) || !teachable_page(app, &info) {
+        if recording.scope != "browser"
+            || watches_tab(recording, tab)
+            || !teachable_page(app, &info)
+        {
             return;
         }
         recording.token.clone()
@@ -541,12 +552,16 @@ pub fn on_page_ready(app: &AppHandle, tab: u32) {
         let Some(recording) = guard.as_mut() else {
             return;
         };
-        if recording.scope == "browser" && recording.token == token && !watches_tab(recording, tab) {
+        if recording.scope == "browser" && recording.token == token && !watches_tab(recording, tab)
+        {
             if recording.tab == 0 {
                 recording.tab = tab;
                 recording.start_url = info.url;
             }
-            recording.watch.push(WatchedTab { tab, script: identifier });
+            recording.watch.push(WatchedTab {
+                tab,
+                script: identifier,
+            });
         }
     }
     emit_demo(app);
@@ -877,7 +892,10 @@ pub fn remove_step(app: &AppHandle, index: usize) -> Result<(), String> {
 pub fn note_navigate(app: &AppHandle, tab: u32, url: &str) {
     let changed = {
         let mut guard = state().lock().expect("recorder lock");
-        let Some(recording) = guard.as_mut().filter(|recording| watches_tab(recording, tab)) else {
+        let Some(recording) = guard
+            .as_mut()
+            .filter(|recording| watches_tab(recording, tab))
+        else {
             return;
         };
         let step = FlowStep {

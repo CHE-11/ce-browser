@@ -212,16 +212,71 @@ pub fn parse_price(html: &str) -> Option<ProductPrice> {
 /// Shipping text only when the page's structured data says so.
 pub fn shipping_hint(html: &str) -> String {
     let lower = html.to_ascii_lowercase();
-    if lower.contains("freeshipping")
-        || lower.contains("\"shippingrate\"") && lower.contains("\"value\":0")
-        || lower.contains("\"shippingrate\"") && lower.contains("\"value\": 0")
+    if lower.contains("schema.org/freeshipping")
+        || lower.contains("freeshipping") && lower.contains("shipping")
+        || (lower.contains("\"shippingrate\"")
+            && (lower.contains("\"value\":0") || lower.contains("\"value\": 0")))
     {
-        if lower.contains("shipping") {
+        return "Free shipping".into();
+    }
+    if let Some(cost) = shipping_cost(html) {
+        if cost <= 0.0 {
             return "Free shipping".into();
         }
+        return format!("+${cost:.2} shipping");
     }
-    if lower.contains("schema.org/freeshipping") {
-        return "Free shipping".into();
+    if let Some(at) = lower.find("free shipping over $").or_else(|| lower.find("free shipping on orders over $")) {
+        let rest = &lower[at..];
+        if let Some(dollar) = rest.find('$') {
+            if let Some(threshold) = parse_amount(&rest[dollar + 1..rest.len().min(dollar + 16)]) {
+                return format!("Free shipping over ${threshold:.0}");
+            }
+        }
+    }
+    String::new()
+}
+
+/// Numeric shipping cost when structured data provides it (`Some(0.0)` for free shipping).
+pub fn shipping_cost(html: &str) -> Option<f64> {
+    let lower = html.to_ascii_lowercase();
+    if lower.contains("schema.org/freeshipping")
+        || lower.contains("\"freeshipping\":true")
+        || lower.contains("\"freeshipping\": true")
+        || (lower.contains("\"shippingrate\"")
+            && (lower.contains("\"value\":0") || lower.contains("\"value\": 0")))
+    {
+        return Some(0.0);
+    }
+    let idx = lower.find("\"shippingrate\"")?;
+    let window = &lower[idx..(idx + 240).min(lower.len())];
+    let val_idx = window.find("\"value\"")?;
+    let after = &window[val_idx + 7..];
+    let colon = after.find(':')?;
+    let raw = after[colon + 1..].trim_start().trim_start_matches(['"', '\'']);
+    parse_amount(raw).filter(|value| *value >= 0.0 && *value < 1000.0)
+}
+
+/// Product condition inferred from JSON-LD `itemCondition` or the title.
+pub fn condition_hint(title: &str, html: &str) -> String {
+    let lower_html = html.to_ascii_lowercase();
+    if lower_html.contains("refurbishedcondition") {
+        return "refurbished".into();
+    }
+    if lower_html.contains("usedcondition") || lower_html.contains("damagedcondition") {
+        return "used".into();
+    }
+    if lower_html.contains("newcondition") {
+        return "new".into();
+    }
+    let lower_title = title.to_ascii_lowercase();
+    if lower_title.contains("open box") || lower_title.contains("open-box") {
+        return "open_box".into();
+    }
+    if lower_title.contains("refurbished") || lower_title.contains("renewed") {
+        return "refurbished".into();
+    }
+    if lower_title.contains("pre-owned") || lower_title.contains("preowned") || lower_title.contains(" used ") {
+        return "used".into();
     }
     String::new()
 }
@@ -683,7 +738,7 @@ fn format_money(price: f64, currency: &str) -> String {
     }
 }
 
-fn is_out_of_stock(availability: &str) -> bool {
+pub(crate) fn is_out_of_stock(availability: &str) -> bool {
     let lower = availability
         .to_ascii_lowercase()
         .replace([' ', '_', '-'], "");
@@ -1055,7 +1110,7 @@ fn price_from_meta(html: &str) -> Option<ProductPrice> {
     ))
 }
 
-/// Brand, GTIN, MPN and SKU from schema.org Product JSON-LD. Other markup is ignored.
+/// Brand, GTIN, MPN and SKU from schema.org Product JSON-LD, microdata, and meta tags.
 pub fn product_facts(html: &str) -> ProductFacts {
     let mut facts = ProductFacts::default();
     let lower = html.to_ascii_lowercase();
@@ -1076,8 +1131,204 @@ pub fn product_facts(html: &str) -> ProductFacts {
         search = &search[end..];
         search_lower = &search_lower[end..];
     }
+    if facts.gtin.is_empty() {
+        for key in ["gtin13", "gtin12", "gtin14", "gtin8", "gtin"] {
+            if let Some(value) = itemprop_value(html, key) {
+                let digits: String = value
+                    .chars()
+                    .filter(|character| character.is_ascii_digit())
+                    .collect();
+                if (8..=14).contains(&digits.len()) {
+                    facts.gtin = digits;
+                    break;
+                }
+            }
+        }
+    }
+    if facts.mpn.is_empty() {
+        if let Some(mpn) = itemprop_value(html, "mpn") {
+            facts.mpn = mpn.chars().take(40).collect();
+        }
+    }
+    if facts.sku.is_empty() {
+        if let Some(sku) = itemprop_value(html, "sku")
+            .or_else(|| meta_content(html, "product:retailer_item_id"))
+        {
+            facts.sku = sku.chars().take(40).collect();
+        }
+    }
+    if facts.brand.is_empty() {
+        if let Some(brand) = itemprop_value(html, "brand")
+            .or_else(|| meta_content(html, "product:brand"))
+            .or_else(|| meta_content(html, "og:brand"))
+        {
+            facts.brand = brand.chars().take(80).collect();
+        }
+    }
     facts
 }
+
+/// Product facts enriched with URL identifiers (such as an Amazon ASIN from `/dp/B0...`).
+pub fn product_facts_with_url(url: &str, html: &str) -> ProductFacts {
+    let mut facts = product_facts(html);
+    if facts.sku.is_empty() {
+        if let Some(asin) = amazon_asin(url) {
+            facts.sku = asin;
+        }
+    }
+    facts
+}
+
+fn amazon_asin(url: &str) -> Option<String> {
+    let parsed = Url::parse(url).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    if !host.contains("amazon.") {
+        return None;
+    }
+    let segments: Vec<&str> = parsed.path().split('/').filter(|s| !s.is_empty()).collect();
+    for pair in segments.windows(2) {
+        if matches!(pair[0], "dp" | "product") {
+            let candidate = pair[1];
+            if candidate.len() == 10
+                && candidate.chars().all(|c| c.is_ascii_alphanumeric())
+                && candidate.starts_with('B')
+            {
+                return Some(candidate.to_ascii_uppercase());
+            }
+        }
+    }
+    None
+}
+
+/// Extracts an alphanumeric model number (such as `WH-1000XM5` or `MX3S`) from a product title.
+pub fn extract_model_number(title: &str) -> Option<String> {
+    const UNIT_SUFFIXES: &[&str] = &[
+        "GB", "TB", "MB", "KB", "GHZ", "MHZ", "HZ", "MAH", "WH", "OZ", "ML", "MG", "KG", "LB",
+        "LBS", "IN", "FT", "CM", "MM", "MP", "FPS", "RPM", "BTU", "LED", "LCD", "OLED", "QLED",
+        "USB", "HDMI", "PACK", "PCS", "PC", "CT", "GEN", "TH", "ST", "ND", "RD", "K", "P", "W",
+        "V", "A", "MM",
+    ];
+    for raw in title.split_whitespace() {
+        let token = raw.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-');
+        if !(4..=18).contains(&token.len()) {
+            continue;
+        }
+        if !token.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            continue;
+        }
+        let has_alpha = token.chars().any(|c| c.is_ascii_alphabetic());
+        let has_digit = token.chars().any(|c| c.is_ascii_digit());
+        if !(has_alpha && has_digit) {
+            continue;
+        }
+        let upper = token.to_ascii_uppercase();
+        let digits_prefix = upper.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+        let alpha_suffix = &upper[digits_prefix.len()..];
+        if !digits_prefix.is_empty()
+            && digits_prefix.chars().all(|c| c.is_ascii_digit())
+            && UNIT_SUFFIXES.contains(&alpha_suffix)
+        {
+            continue;
+        }
+        let alpha_prefix = upper.trim_end_matches(|c: char| c.is_ascii_digit());
+        if matches!(alpha_prefix, "USB" | "PCI" | "PCIE" | "HDMI" | "GEN" | "VER" | "V" | "MK") {
+            continue;
+        }
+        return Some(token.to_string());
+    }
+    None
+}
+
+/// Evaluates inside a settled store page to extract rendered DOM price, availability, and facts.
+pub(crate) const STORE_PRICE_SCRIPT: &str = r##"(function () {
+  function clean(s) { return (s || "").replace(/\s+/g, " ").trim(); }
+  function parseAmt(raw) {
+    if (!raw) return null;
+    var m = String(raw).replace(/\u00a0/g, " ").match(/([$£€¥₹])?\s*(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:[.,]\d{1,2})?)/);
+    if (!m) return null;
+    var num = parseFloat(m[2].replace(/,/g, ""));
+    if (!isFinite(num) || num <= 0 || num >= 10000000) return null;
+    var cur = m[1] === "$" ? "USD" : m[1] === "£" ? "GBP" : m[1] === "€" ? "EUR" : "";
+    return { price: num, currency: cur };
+  }
+  var price = null, currency = "", title = "", imageUrl = "", availability = "", shipping = "", condition = "", gtin = "", mpn = "", brand = "";
+  var scripts = document.querySelectorAll('script[type="application/ld+json"]');
+  for (var i = 0; i < scripts.length; i++) {
+    try {
+      var data = JSON.parse(scripts[i].textContent || "");
+      var queue = Array.isArray(data) ? data.slice() : [data];
+      while (queue.length) {
+        var node = queue.shift();
+        if (!node || typeof node !== "object") continue;
+        if (Array.isArray(node["@graph"])) queue.push.apply(queue, node["@graph"]);
+        var types = [].concat(node["@type"] || []).map(function (t) { return String(t).toLowerCase(); });
+        if (types.indexOf("product") > -1 || node.offers) {
+          if (!title && typeof node.name === "string") title = clean(node.name);
+          if (!gtin) gtin = String(node.gtin13 || node.gtin12 || node.gtin || node.gtin14 || "").replace(/\D/g, "");
+          if (!mpn && typeof node.mpn === "string") mpn = clean(node.mpn);
+          if (!brand && node.brand) brand = clean(typeof node.brand === "string" ? node.brand : node.brand.name);
+          if (!imageUrl && node.image) {
+            imageUrl = typeof node.image === "string" ? node.image : (Array.isArray(node.image) ? (typeof node.image[0] === "string" ? node.image[0] : (node.image[0] && node.image[0].url)) : node.image.url) || "";
+          }
+          var offers = Array.isArray(node.offers) ? node.offers : (node.offers ? [node.offers] : []);
+          for (var j = 0; j < offers.length; j++) {
+            var o = offers[j];
+            if (!o) continue;
+            var p = o.price || o.lowPrice || (o.priceSpecification && o.priceSpecification.price);
+            if (!price && p != null) {
+              var parsed = parseAmt(p);
+              if (parsed) {
+                price = parsed.price;
+                currency = clean(o.priceCurrency) || parsed.currency;
+              }
+            }
+            if (!availability && o.availability) availability = String(o.availability).split("/").pop() || "";
+            if (!condition && o.itemCondition) {
+              var c = String(o.itemCondition).toLowerCase();
+              if (c.indexOf("refurbished") > -1) condition = "refurbished";
+              else if (c.indexOf("used") > -1) condition = "used";
+              else if (c.indexOf("new") > -1) condition = "new";
+            }
+          }
+        }
+      }
+    } catch (e) {}
+  }
+  if (!price) {
+    var selectors = [
+      "#corePriceDisplay_desktop_feature_div .priceToPay .a-offscreen",
+      "#corePrice_feature_div .priceToPay .a-offscreen",
+      ".priceToPay .a-offscreen",
+      "[data-testid='price-wrap'] [itemprop='price']",
+      "[data-test='product-price']",
+      ".priceView-hero-price span[aria-hidden='true']",
+      ".x-price-primary span.ux-textspans",
+      "[itemprop='price']"
+    ];
+    for (var s = 0; s < selectors.length; s++) {
+      var el = document.querySelector(selectors[s]);
+      if (!el) continue;
+      var txt = el.getAttribute("content") || el.innerText || "";
+      if (/\/mo|month|save|was/i.test(txt)) continue;
+      var parsed = parseAmt(txt);
+      if (parsed) {
+        price = parsed.price;
+        if (!currency) currency = parsed.currency;
+        break;
+      }
+    }
+  }
+  if (!title) {
+    var ogTitle = document.querySelector('meta[property="og:title"]');
+    var h1 = document.querySelector("h1");
+    title = clean((ogTitle && ogTitle.content) || (h1 && h1.innerText) || document.title);
+  }
+  if (!imageUrl) {
+    var ogImg = document.querySelector('meta[property="og:image"]');
+    if (ogImg) imageUrl = ogImg.content || "";
+  }
+  return { price: price, currency: currency, title: title, imageUrl: imageUrl, availability: availability, condition: condition, shipping: shipping, gtin: gtin, mpn: mpn, brand: brand };
+})()"##;
 
 fn fill_facts(value: &serde_json::Value, facts: &mut ProductFacts) {
     if let Some(array) = value.as_array() {
@@ -1394,6 +1645,9 @@ fn itemprop_value(html: &str, name: &str) -> Option<String> {
 
 fn price_from_dom(html: &str) -> Option<ProductPrice> {
     let lower = html.to_ascii_lowercase();
+    if let Some(price) = amazon_dom_price(html, &lower) {
+        return Some(price);
+    }
     let mut from = 0;
     while let Some(rel) = lower[from..].find("price") {
         let at = from + rel;
@@ -1407,13 +1661,21 @@ fn price_from_dom(html: &str) -> Option<ProductPrice> {
         let tag = &lower[tag_start..=tag_end];
         from = tag_end + 1;
         let interesting =
-            (tag.contains("data-testid") || tag.contains("class=")) && tag.contains("price");
-        if !interesting {
+            (tag.contains("data-testid") || tag.contains("data-test") || tag.contains("class="))
+                && tag.contains("price");
+        if !interesting || dom_price_noise(tag) {
             continue;
         }
         let rest = &html[tag_end + 1..];
         let text_end = rest.find('<').unwrap_or(rest.len()).min(80);
         let text = rest[..text_end].trim();
+        let text_lower = text.to_ascii_lowercase();
+        if text_lower.contains("/mo")
+            || text_lower.contains("month")
+            || text_lower.contains("save ")
+        {
+            continue;
+        }
         if let Some(price) = parse_amount(text) {
             return Some(filled(
                 String::new(),
@@ -1426,6 +1688,52 @@ fn price_from_dom(html: &str) -> Option<ProductPrice> {
         }
     }
     None
+}
+
+fn dom_price_noise(tag: &str) -> bool {
+    tag.starts_with("<del")
+        || tag.starts_with("<s ")
+        || tag.starts_with("<s>")
+        || [
+            "was-price",
+            "wasprice",
+            "old-price",
+            "oldprice",
+            "list-price",
+            "listprice",
+            "strike",
+            "line-through",
+            "compare",
+            "monthly",
+            "installment",
+            "save",
+            "shipping",
+            "original",
+            "regular",
+            "msrp",
+        ]
+        .iter()
+        .any(|word| tag.contains(word))
+}
+
+fn amazon_dom_price(html: &str, lower: &str) -> Option<ProductPrice> {
+    let anchor = lower
+        .find("pricetopay")
+        .or_else(|| lower.find("coreprice"))?;
+    let window_end = (anchor + 2000).min(html.len());
+    let off = lower[anchor..window_end].find("a-offscreen")? + anchor;
+    let open = html[off..window_end].find('>')? + off + 1;
+    let close = html[open..window_end].find('<')? + open;
+    let text = html[open..close].trim();
+    let price = parse_amount(text)?;
+    Some(filled(
+        String::new(),
+        price,
+        currency_hint(text),
+        String::new(),
+        None,
+        String::new(),
+    ))
 }
 
 fn currency_hint(text: &str) -> String {
@@ -1656,5 +1964,43 @@ mod tests {
         assert!(item.alert_drop_armed);
         assert!(item.alert_target_armed);
         assert!(item.alert_stock_armed);
+    }
+
+    #[test]
+    fn facts_read_microdata_meta_asin_and_model_numbers() {
+        let html = r#"<meta property="product:brand" content="Sony">
+            <span itemprop="gtin13" content="027242925601"></span>
+            <span itemprop="mpn">WH1000XM5</span>"#;
+        let facts = super::product_facts_with_url("https://www.amazon.com/dp/B09XS7JWHH", html);
+        assert_eq!(facts.brand, "Sony");
+        assert_eq!(facts.gtin, "027242925601");
+        assert_eq!(facts.mpn, "WH1000XM5");
+        assert_eq!(facts.sku, "B09XS7JWHH");
+
+        assert_eq!(
+            super::extract_model_number("Sony WH-1000XM5 Wireless Headphones 30hr 16GB").as_deref(),
+            Some("WH-1000XM5")
+        );
+        assert_eq!(
+            super::extract_model_number("Blue Ceramic Mug 12oz 2026 Edition"),
+            None
+        );
+    }
+
+    #[test]
+    fn dom_price_skips_was_and_monthly_and_reads_shipping_and_condition() {
+        let html = r#"<div class="was-price">$199.99</div>
+            <div class="monthly-price">$16.66/mo</div>
+            <div class="product-price">$149.00</div>
+            <script type="application/ld+json">{"@type":"Offer","itemCondition":"https://schema.org/RefurbishedCondition","shippingDetails":{"shippingRate":{"value":5.99}}}</script>"#;
+        let parsed = parse_price(html).expect("price");
+        assert_eq!(parsed.price, 149.0);
+        assert_eq!(super::shipping_cost(html), Some(5.99));
+        assert_eq!(shipping_hint(html), "+$5.99 shipping");
+        assert_eq!(super::condition_hint("Headphones", html), "refurbished");
+        assert_eq!(
+            super::condition_hint("Sony WH-1000XM5 (Open Box)", ""),
+            "open_box"
+        );
     }
 }

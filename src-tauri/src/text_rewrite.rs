@@ -219,7 +219,9 @@ fn user_message(text: &str, context: &[RewriteContext]) -> String {
 
 fn tone_phrase(formality: &str) -> &'static str {
     match formality {
-        "formal" => "Use a formal, polished tone with complete sentences and no contractions or slang.",
+        "formal" => {
+            "Use a formal, polished tone with complete sentences and no contractions or slang."
+        }
         "neutral" => "Use a clear, neutral tone that is neither stiff nor casual.",
         "informal" => "Use a relaxed, friendly, conversational tone. Contractions are fine.",
         _ => "Use a professional business tone: courteous, confident and direct.",
@@ -228,10 +230,16 @@ fn tone_phrase(formality: &str) -> &'static str {
 
 fn format_phrase(format: &str) -> &'static str {
     match format {
-        "detailed" => "Expand it into a fuller version that explains each point clearly, without inventing facts.",
-        "bullets" => "Present it as a short list of bullet points starting with \"- \", one idea per bullet.",
+        "detailed" => {
+            "Expand it into a fuller version that explains each point clearly, without inventing facts."
+        }
+        "bullets" => {
+            "Present it as a short list of bullet points starting with \"- \", one idea per bullet."
+        }
         "shorter" => "Make it as short as possible while keeping every essential point.",
-        _ => "Keep it concise: remove filler and repetition, and keep it about the same length or shorter.",
+        _ => {
+            "Keep it concise: remove filler and repetition, and keep it about the same length or shorter."
+        }
     }
 }
 
@@ -461,7 +469,9 @@ mod tests {
         let message = user_message("can we talk", &context);
         assert!(message.starts_with("Context"));
         assert!(message.contains("[Note from the user]\nReplying to my manager"));
-        assert!(message.contains("[Web page the user is looking at: Q3 plan]\nLaunch moved to May"));
+        assert!(
+            message.contains("[Web page the user is looking at: Q3 plan]\nLaunch moved to May")
+        );
         assert!(message.ends_with("=== Text to rewrite ===\ncan we talk"));
     }
 

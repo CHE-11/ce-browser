@@ -22,11 +22,11 @@ pub use prompt::preview_prompt_context;
 pub use runs::{
     AgentAccess, AgentRun, ArenaEntry, ArenaSession, ForkOptions, HelperMessage, PlanItem,
     StartOptions, allow_risk, answer, clear, clear_dialog, cockpit, continue_run, delete,
-    edit_message, end_idle_sessions, fork_at, init, note_dialog, pick_arena_winner, rate_step,
-    reply, resume, run_assertions, run_detail, run_for_tab, run_tab, runs, session,
-    session_checkpoint, session_gate, session_step, set_access, set_assertions, set_autonomy,
-    set_promoted_flow, set_run_gold, slice_flow_steps, start_arena, start_with, steer_helpers,
-    desktop_session_active, stop, stop_arena, stop_children, stop_desktop, stop_focused, tab_closed,
+    desktop_session_active, edit_message, end_idle_sessions, fork_at, init, note_dialog,
+    pick_arena_winner, rate_step, reply, resume, run_assertions, run_detail, run_for_tab, run_tab,
+    runs, session, session_checkpoint, session_gate, session_step, set_access, set_assertions,
+    set_autonomy, set_promoted_flow, set_run_gold, slice_flow_steps, start_arena, start_with,
+    steer_helpers, stop, stop_arena, stop_children, stop_desktop, stop_focused, tab_closed,
     take_over, update_plan,
 };
 pub use tools::data::{AgentDiagnostics, capture_diagnostics};

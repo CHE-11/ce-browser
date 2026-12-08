@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Bookmark, Check, Crosshair, ExternalLink } from "lucide-react";
+import { Bookmark, Check, Crosshair, ExternalLink, WandSparkles } from "lucide-react";
+import { Button } from "@/components/Button";
 import { IconButton } from "@/components/IconButton";
 import {
   addPriceUrl,
@@ -121,8 +122,9 @@ export function ShoppingPanel() {
         }
       })
       .catch((reason: unknown) => {
-        if (urlRef.current === forUrl) {
-          setError(errorText(reason));
+        const message = errorText(reason);
+        if (urlRef.current === forUrl && message !== "stopped") {
+          setError(message);
         }
       })
       .finally(() => {
@@ -187,6 +189,8 @@ export function ShoppingPanel() {
               dupes={dupes}
               savedCodes={savedCodes}
               onSaveCode={saveFoundCode}
+              wallet={wallet.wallet}
+              onTryCode={coupons.tryCode}
               onTrack={(offerUrl) => {
                 void addPriceUrl(offerUrl)
                   .then(setItems)
@@ -194,9 +198,21 @@ export function ShoppingPanel() {
               }}
             />
             {coupons.field?.found && !coupons.search && !coupons.busy ? (
-              <p id="shopping-coupon-field-hint" className="text-xs text-emerald-300">
-                This page has a coupon field. Find Coupons, then try them all here.
-              </p>
+              <div id="shopping-coupon-field-hint" className="flex flex-col gap-2 rounded-md border border-emerald-900/60 bg-emerald-950/30 px-2.5 py-2">
+                <p id="shopping-coupon-field-text" className="text-xs text-emerald-300">
+                  Coupon field detected on this page.
+                </p>
+                <Button
+                  id="shopping-find-and-try"
+                  size="xs"
+                  variant="primary"
+                  disabled={coupons.trying}
+                  onClick={() => coupons.findAndTry(savedCodes)}
+                >
+                  <WandSparkles id="shopping-find-and-try-icon" aria-hidden className="size-3.5" />
+                  Find & Try Codes
+                </Button>
+              </div>
             ) : null}
           </>
         ) : null}

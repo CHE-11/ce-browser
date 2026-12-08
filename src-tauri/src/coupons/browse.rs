@@ -1,6 +1,6 @@
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -12,8 +12,8 @@ use crate::{tabs, webview2};
 
 static NEXT_READER: AtomicU32 = AtomicU32::new(1);
 
-const SETTLE: Duration = Duration::from_millis(1200);
-const POLL: Duration = Duration::from_millis(800);
+const SETTLE: Duration = Duration::from_millis(900);
+const POLL: Duration = Duration::from_millis(750);
 
 /// Cloudflare and similar checks pass on their own in a real browser after a few seconds.
 /// A captcha that needs a click stays and the page counts as blocked.
@@ -46,6 +46,18 @@ pub struct Page {
     /// Address after redirects.
     pub url: String,
     pub html: String,
+    /// Optional structured data evaluated inside the settled page DOM.
+    pub extra: serde_json::Value,
+}
+
+impl Page {
+    pub fn plain(url: String, html: String) -> Self {
+        Self {
+            url,
+            html,
+            extra: serde_json::Value::Null,
+        }
+    }
 }
 
 /// A webview parked off the window that loads pages with the browser's own profile, so search
@@ -53,6 +65,8 @@ pub struct Page {
 pub struct Reader {
     webview: Webview,
     loads: Mutex<Receiver<String>>,
+    /// Set by the search that owns this reader, so Stop is noticed on the reader thread.
+    halt: Mutex<Option<Arc<dyn Fn() -> bool + Send + Sync>>>,
 }
 
 impl Reader {
@@ -84,11 +98,59 @@ impl Reader {
         Ok(Self {
             webview,
             loads: Mutex::new(loads),
+            halt: Mutex::new(None),
         })
+    }
+
+    /// Stops `read` within a poll once `check` is true.
+    pub fn halt_when(&self, check: impl Fn() -> bool + Send + Sync + 'static) {
+        if let Ok(mut halt) = self.halt.lock() {
+            *halt = Some(Arc::new(check));
+        }
+    }
+
+    fn halted(&self) -> bool {
+        self.halt
+            .lock()
+            .ok()
+            .and_then(|halt| halt.as_ref().map(|check| check()))
+            .unwrap_or(false)
+    }
+
+    fn wait(&self, total: Duration) -> Result<(), String> {
+        let step = Duration::from_millis(200);
+        let deadline = Instant::now() + total;
+        while Instant::now() < deadline {
+            if self.halted() {
+                return Err(crate::search_stop::STOPPED.into());
+            }
+            let slice = step.min(deadline.saturating_duration_since(Instant::now()));
+            if !slice.is_zero() {
+                std::thread::sleep(slice);
+            }
+        }
+        if self.halted() {
+            Err(crate::search_stop::STOPPED.into())
+        } else {
+            Ok(())
+        }
     }
 
     /// Loads `address` and returns its HTML once the page has settled.
     pub fn read(&self, address: &str, timeout: Duration) -> Result<Page, String> {
+        self.read_with_script(address, timeout, None)
+    }
+
+    /// Loads `address`, waits for it to settle, and optionally evaluates `extra_script` on the settled DOM.
+    pub fn read_with_script(
+        &self,
+        address: &str,
+        timeout: Duration,
+        extra_script: Option<&str>,
+    ) -> Result<Page, String> {
+        if self.halted() {
+            return Err(crate::search_stop::STOPPED.into());
+        }
         let target = Url::parse(address).map_err(|_| "That address isn't valid.".to_string())?;
         let loads = self
             .loads
@@ -100,14 +162,30 @@ impl Reader {
             .map_err(|error| format!("Couldn't open the page. {error}"))?;
         let deadline = Instant::now() + timeout;
         loop {
-            match loads.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            if self.halted() {
+                return Err(crate::search_stop::STOPPED.into());
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err("The page took too long to load.".into());
+            }
+            match loads.recv_timeout(Duration::from_millis(400).min(remaining)) {
                 Ok(url) if url.starts_with("http") => break,
                 Ok(_) => {}
-                Err(_) => return Err("The page took too long to load.".into()),
+                Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() >= deadline => {
+                    return Err("The page took too long to load.".into());
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err("The page took too long to load.".into());
+                }
             }
         }
         let mut settled = false;
         loop {
+            if self.halted() {
+                return Err(crate::search_stop::STOPPED.into());
+            }
             let snapshot = webview2::evaluate(&self.webview, SNAPSHOT, Duration::from_secs(8), "")
                 .ok()
                 .and_then(|value| serde_json::from_value::<Snapshot>(value).ok());
@@ -117,21 +195,44 @@ impl Reader {
                 }
                 if snapshot.ready && !snapshot.challenge {
                     if settled {
+                        let extra = match extra_script {
+                            Some(script) => webview2::evaluate(
+                                &self.webview,
+                                script,
+                                Duration::from_secs(6),
+                                "",
+                            )
+                            .unwrap_or(serde_json::Value::Null),
+                            None => serde_json::Value::Null,
+                        };
                         return Ok(Page {
                             url: snapshot.url,
                             html: snapshot.html,
+                            extra,
                         });
                     }
                     settled = true;
-                    std::thread::sleep(SETTLE);
+                    self.wait(SETTLE)?;
                     continue;
                 }
             }
             if Instant::now() >= deadline {
                 return Err("The page asked for a check.".into());
             }
-            std::thread::sleep(POLL);
+            self.wait(POLL)?;
         }
+    }
+}
+
+/// Points each reader at the search running on this thread, so Stop cuts a page load short.
+pub fn watch_stop(readers: &[Reader]) {
+    let Some((kind, key, generation)) = crate::search_stop::current() else {
+        return;
+    };
+    for reader in readers {
+        let kind = kind.clone();
+        let key = key.clone();
+        reader.halt_when(move || crate::search_stop::stopped(&kind, &key, generation));
     }
 }
 

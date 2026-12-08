@@ -127,8 +127,9 @@ export function ShoppingPage({ params }: { params: URLSearchParams }) {
         setCompareDeals(next);
       })
       .catch((reason: unknown) => {
-        if (compareRequest.current === item.id) {
-          setCompareError(errorText(reason));
+        const message = errorText(reason);
+        if (compareRequest.current === item.id && message !== "stopped") {
+          setCompareError(message);
         }
       })
       .finally(() => {
@@ -146,7 +147,12 @@ export function ShoppingPage({ params }: { params: URLSearchParams }) {
     resetDealProgress(selected.url);
     void findDealsForProduct(selected.url, selected.title, force)
       .then(setDeals)
-      .catch((reason: unknown) => setError(errorText(reason)))
+      .catch((reason: unknown) => {
+        const message = errorText(reason);
+        if (message !== "stopped") {
+          setError(message);
+        }
+      })
       .finally(() => setDealsBusy(false));
   };
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { findDupes } from "@/lib/browser-client";
+import { cancelShoppingSearch, findDupes } from "@/lib/browser-client";
 import type { ShoppingDupes } from "@type/browser";
 import { errorText } from "../use-page-tool";
 import { resetDealProgress } from "./use-deal-progress";
@@ -40,8 +40,9 @@ export function useDupes(tabId: number | undefined, url: string) {
           }
         })
         .catch((reason: unknown) => {
-          if (urlRef.current === forUrl) {
-            setError(errorText(reason));
+          const message = errorText(reason);
+          if (urlRef.current === forUrl && message !== "stopped") {
+            setError(message);
           }
         })
         .finally(() => {
@@ -54,7 +55,14 @@ export function useDupes(tabId: number | undefined, url: string) {
     [tabId, url],
   );
 
-  return { dupes, busy, error, find };
+  const stop = useCallback(() => {
+    if (!url) {
+      return;
+    }
+    void cancelShoppingSearch("dupes", url);
+  }, [url]);
+
+  return { dupes, busy, error, find, stop };
 }
 
 export type DupesState = ReturnType<typeof useDupes>;

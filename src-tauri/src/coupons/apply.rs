@@ -8,7 +8,7 @@ use super::{CouponSearch, Outcome};
 use crate::{tabs, webview2};
 
 const SCRIPT: &str = include_str!("checkout.js");
-const MAX_CODES: usize = 25;
+const MAX_CODES: usize = 40;
 const POLL: Duration = Duration::from_millis(500);
 const SETTLE: Duration = Duration::from_secs(8);
 const EVAL_TIMEOUT: Duration = Duration::from_secs(10);
@@ -27,7 +27,7 @@ pub struct CouponTryProgress {
     pub index: usize,
     pub total: usize,
     pub code: String,
-    /// `trying`, `worked`, `failed`, `done`, `cancelled` or `error`.
+    /// `trying`, `worked`, `accepted`, `failed`, `done`, `cancelled` or `error`.
     pub status: String,
     pub saving: Option<f64>,
     pub best_code: String,
@@ -133,6 +133,7 @@ fn clear(app: &AppHandle, id: u32) -> Option<f64> {
 
 enum Attempt {
     Saved(f64),
+    Accepted(String),
     Rejected(String),
 }
 
@@ -176,6 +177,9 @@ fn attempt(app: &AppHandle, id: u32, code: &str, baseline: f64) -> Attempt {
         if !state.success.is_empty() && state.success != before.success {
             accepted = state.success;
         }
+        if !accepted.is_empty() && !dropped && started.elapsed() >= Duration::from_secs(3) {
+            return Attempt::Accepted(accepted);
+        }
     }
     if let Some(total) = last.filter(|total| *total < baseline - 0.005) {
         return Attempt::Saved(baseline - total);
@@ -183,7 +187,7 @@ fn attempt(app: &AppHandle, id: u32, code: &str, baseline: f64) -> Attempt {
     if accepted.is_empty() {
         Attempt::Rejected("The total did not change.".into())
     } else {
-        Attempt::Rejected("Accepted, but the total did not go down.".into())
+        Attempt::Accepted(accepted)
     }
 }
 
@@ -259,6 +263,8 @@ pub fn try_codes(app: &AppHandle, id: u32, codes: Vec<String>) -> Result<CouponS
 
     let mut outcomes: Vec<Outcome> = Vec::new();
     let mut applied: Option<String> = None;
+    let mut accepted_codes: Vec<String> = Vec::new();
+    let mut saved_codes: Vec<(String, f64)> = Vec::new();
     let mut stopped = false;
     for (index, code) in codes.iter().enumerate() {
         if cancelled() {
@@ -283,8 +289,10 @@ pub fn try_codes(app: &AppHandle, id: u32, codes: Vec<String>) -> Result<CouponS
                 outcomes.push(Outcome {
                     code: code.clone(),
                     worked: true,
+                    accepted: false,
                     saving: Some(saving),
                 });
+                saved_codes.push((code.clone(), saving));
                 applied = Some(code.clone());
                 progress.status = "worked".into();
                 progress.saving = Some(saving);
@@ -293,6 +301,22 @@ pub fn try_codes(app: &AppHandle, id: u32, codes: Vec<String>) -> Result<CouponS
                     progress.best_code = code.clone();
                 }
             }
+            Attempt::Accepted(msg) => {
+                outcomes.push(Outcome {
+                    code: code.clone(),
+                    worked: false,
+                    accepted: true,
+                    saving: None,
+                });
+                accepted_codes.push(code.clone());
+                applied = Some(code.clone());
+                progress.status = "accepted".into();
+                progress.message = if msg.is_empty() {
+                    "Accepted (check shipping or cart perks)".into()
+                } else {
+                    msg
+                };
+            }
             Attempt::Rejected(reason) => {
                 if stopped {
                     break;
@@ -300,6 +324,7 @@ pub fn try_codes(app: &AppHandle, id: u32, codes: Vec<String>) -> Result<CouponS
                 outcomes.push(Outcome {
                     code: code.clone(),
                     worked: false,
+                    accepted: false,
                     saving: None,
                 });
                 progress.status = "failed".into();
@@ -326,8 +351,60 @@ pub fn try_codes(app: &AppHandle, id: u32, codes: Vec<String>) -> Result<CouponS
             }
             kept = matches!(attempt(app, id, &best, baseline), Attempt::Saved(_));
         }
+        let mut total_saving = best_saving;
+        let mut stacked: Vec<String> = Vec::new();
+        if kept {
+            saved_codes.sort_by(|a, b| b.1.total_cmp(&a.1));
+            let stack_candidates: Vec<String> = saved_codes
+                .iter()
+                .map(|(c, _)| c.clone())
+                .chain(accepted_codes.iter().cloned())
+                .filter(|c| !c.eq_ignore_ascii_case(&best))
+                .take(3)
+                .collect();
+            let mut current_total = read(app, id, false)
+                .ok()
+                .and_then(|s| s.total)
+                .unwrap_or((baseline - best_saving).max(0.0));
+            for extra in stack_candidates {
+                if cancelled() {
+                    break;
+                }
+                match attempt(app, id, &extra, current_total) {
+                    Attempt::Saved(extra_saving) => {
+                        current_total = (current_total - extra_saving).max(0.0);
+                        total_saving = (baseline - current_total).max(best_saving);
+                        progress.best_saving = Some(total_saving);
+                        stacked.push(extra);
+                        break;
+                    }
+                    Attempt::Accepted(_) => {
+                        let now_total = read(app, id, false).ok().and_then(|s| s.total);
+                        if now_total.is_some_and(|t| t <= current_total + 0.005) {
+                            stacked.push(extra);
+                            break;
+                        }
+                        clear(app, id);
+                        let _ = attempt(app, id, &best, baseline);
+                    }
+                    Attempt::Rejected(_) => {
+                        let now_total = read(app, id, false).ok().and_then(|s| s.total);
+                        if now_total.is_some_and(|t| t > current_total + 0.005) {
+                            clear(app, id);
+                            let _ = attempt(app, id, &best, baseline);
+                        }
+                    }
+                }
+            }
+        }
         progress.status = "done".into();
-        progress.message = if kept {
+        progress.message = if kept && !stacked.is_empty() {
+            format!(
+                "Stacked {best} + {} saved {}, applied.",
+                stacked.join(" + "),
+                money(total_saving, &currency)
+            )
+        } else if kept {
             format!(
                 "Best: {best} saved {}, applied.",
                 money(best_saving, &currency)
@@ -337,6 +414,25 @@ pub fn try_codes(app: &AppHandle, id: u32, codes: Vec<String>) -> Result<CouponS
                 "Best: {best} saved {}, but it could not be applied again. Enter it by hand.",
                 money(best_saving, &currency)
             )
+        };
+    } else if let Some(first_accepted) = accepted_codes.first() {
+        let kept = applied
+            .as_deref()
+            .is_some_and(|code| code.eq_ignore_ascii_case(first_accepted))
+            || {
+                if applied.is_some() {
+                    clear(app, id);
+                }
+                matches!(
+                    attempt(app, id, first_accepted, baseline),
+                    Attempt::Accepted(_)
+                )
+            };
+        progress.status = "done".into();
+        progress.message = if kept {
+            format!("Accepted: {first_accepted} (check shipping or cart perks).")
+        } else {
+            format!("Accepted {first_accepted}, but it could not be re-applied. Enter it by hand.")
         };
     } else {
         progress.status = "done".into();

@@ -916,6 +916,11 @@ export function cancelCouponTry() {
   return invoke<void>("cancel_coupon_try");
 }
 
+/** Stops the coupon, price, or dupe search identified by `key` (a store host or page URL). */
+export function cancelShoppingSearch(kind: "coupons" | "prices" | "dupes", key: string) {
+  return invoke<void>("cancel_shopping_search", { kind, key });
+}
+
 export function setStoreCouponFeedback(store: string, code: string, action: "tried" | "worked" | "failed") {
   return invoke<CouponSearch>("set_store_coupon_feedback", { store, code, action });
 }

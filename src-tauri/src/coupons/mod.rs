@@ -10,7 +10,7 @@ use tauri::AppHandle;
 use crate::shopping::{self, Coupon, CouponFeedback, SearchResult, ShoppingFile};
 
 pub use apply::{CouponField, cancel, detect_field, try_codes};
-pub(crate) use browse::Reader;
+pub(crate) use browse::{Reader, watch_stop};
 pub use search::find_coupons;
 pub(crate) use search::search_everywhere;
 
@@ -154,6 +154,7 @@ fn view(
             coupon.tried_at = item.tried_at;
             coupon.worked = item.worked;
             coupon.failed = item.failed;
+            coupon.accepted = item.accepted || coupon.accepted;
             coupon.saving = item.saving.or(coupon.saving);
             if item.saving.is_some() {
                 coupon.tested_at = item.tried_at;
@@ -174,26 +175,44 @@ fn view(
     }
 }
 
-/// Worked codes first, largest saving first among them. Failed codes last. More sources ranks higher.
+/// Worked codes first (largest saving first), then accepted perks, store-page and high-value
+/// multi-source codes, common guesses, and failed codes last.
 pub(crate) fn sort_coupons(coupons: &mut [Coupon]) {
-    let rank = |coupon: &Coupon| {
+    let tier = |coupon: &Coupon| -> u8 {
         if coupon.worked {
             0
-        } else if coupon.failed {
-            2
-        } else {
+        } else if coupon.accepted {
             1
+        } else if coupon.failed {
+            4
+        } else if coupon.origin == "guess" {
+            3
+        } else {
+            2
         }
     };
+    let value_score = |coupon: &Coupon| -> i32 {
+        let mut score = (coupon.sources.min(5) as i32) * 100 + search::discount_score(&coupon.discount);
+        if coupon.origin == "store" {
+            score += 500;
+        } else if coupon.origin == "community" {
+            score += 50;
+        }
+        if coupon.expiry == "May be expired" {
+            score -= 300;
+        }
+        score
+    };
     coupons.sort_by(|left, right| {
-        rank(left)
-            .cmp(&rank(right))
+        tier(left)
+            .cmp(&tier(right))
             .then_with(|| {
                 right
                     .saving
                     .unwrap_or(0.0)
                     .total_cmp(&left.saving.unwrap_or(0.0))
             })
+            .then_with(|| value_score(right).cmp(&value_score(left)))
             .then(right.sources.cmp(&left.sources))
     });
 }
@@ -235,6 +254,7 @@ fn remember(
 pub(crate) struct Outcome {
     pub(crate) code: String,
     pub(crate) worked: bool,
+    pub(crate) accepted: bool,
     pub(crate) saving: Option<f64>,
 }
 
@@ -253,8 +273,9 @@ fn record(
             code: outcome.code.clone(),
             tried_at: now,
             worked: outcome.worked,
-            failed: !outcome.worked,
+            failed: !outcome.worked && !outcome.accepted,
             saving: outcome.saving,
+            accepted: outcome.accepted,
         };
         match feedback
             .iter_mut()
@@ -288,12 +309,14 @@ fn record(
             coupon.saving = outcome.saving;
             coupon.currency = currency.to_string();
             coupon.tested_at = now;
+            coupon.accepted = outcome.accepted;
         } else {
             entry.coupons.push(Coupon {
                 code: outcome.code.clone(),
                 saving: outcome.saving,
                 currency: currency.to_string(),
                 tested_at: now,
+                accepted: outcome.accepted,
                 ..Coupon::default()
             });
         }
@@ -343,6 +366,7 @@ pub fn set_feedback(
         "failed" => {
             item.worked = false;
             item.failed = true;
+            item.accepted = false;
             item.saving = None;
         }
         _ => return Err("Choose tried, worked, or failed.".into()),
@@ -361,6 +385,7 @@ pub fn set_feedback(
             .filter(|coupon| coupon.code.eq_ignore_ascii_case(code))
         {
             coupon.saving = None;
+            coupon.accepted = false;
         }
     }
     let ai_available = crate::ai::available(app, &crate::settings::get(app));
@@ -472,5 +497,38 @@ mod tests {
         sort_coupons(&mut coupons);
         let order: Vec<&str> = coupons.iter().map(|coupon| coupon.code.as_str()).collect();
         assert_eq!(order, ["BIG", "SMALL", "MANY", "FEW", "FAILED"]);
+    }
+
+    #[test]
+    fn store_accepted_and_high_discount_rank_ahead_of_guesses() {
+        let mut coupons = vec![
+            Coupon {
+                code: "GUESS10".into(),
+                origin: "guess".into(),
+                sources: 1,
+                ..Coupon::default()
+            },
+            Coupon {
+                code: "LOW".into(),
+                sources: 1,
+                discount: "5% off".into(),
+                ..Coupon::default()
+            },
+            Coupon {
+                code: "STORE20".into(),
+                origin: "store".into(),
+                sources: 1,
+                discount: "20% off".into(),
+                ..Coupon::default()
+            },
+            Coupon {
+                code: "FREESHIP".into(),
+                accepted: true,
+                ..Coupon::default()
+            },
+        ];
+        sort_coupons(&mut coupons);
+        let order: Vec<&str> = coupons.iter().map(|coupon| coupon.code.as_str()).collect();
+        assert_eq!(order, ["FREESHIP", "STORE20", "LOW", "GUESS10"]);
     }
 }

@@ -2,7 +2,7 @@
 // Wrapped by coupons/apply.rs in an async function that calls one of the functions below.
 // It never submits a form and never clicks order, payment or checkout buttons.
 
-var FIELD_WORDS = /coupon|promo|discount|voucher|offer.?code|redeem|reduction|rabatt|gutschein|cupon|codice|code.?promo/i;
+var FIELD_WORDS = /coupon|promo|discount|voucher|offer.?code|redeem|reduction|rabatt|gutschein|cupon|codice|code.?promo|gift.?or.?promo|promo.?or.?gift|discount.?code/i;
 var GIFT_WORDS = /gift.?card|giftcard|gift.?cert/i;
 var FIELD_SKIP = /e-?mail|search|zip|postal|phone|tel\b|newsletter|card.?number|cc-?number|cvv|cvc|password|first.?name|last.?name|address|city|state|country|quantity|qty/i;
 var APPLY_WORDS = /^\s*(apply|redeem|submit|add|use|go|ok|validate|activate|anwenden|einlösen|appliquer|aplicar|applica)\b|^\s*[›»→>]\s*$/i;
@@ -10,7 +10,7 @@ var DANGER_WORDS = /place.?order|pay\b|pay now|purchase|buy|checkout|check out|c
 var REMOVE_WORDS = /^\s*(remove|delete|clear|×|✕|✖|x)\s*$|remove.{0,20}(coupon|promo|code|discount|voucher)|(coupon|promo|code|discount|voucher).{0,20}remove/i;
 var TOGGLE_WORDS = /(have|add|enter|apply|use|got).{0,25}(promo|coupon|discount|voucher)|^\s*(promo|coupon|discount|voucher)( or gift card)?( code)?s?\s*[+?:]?\s*$/i;
 var ERROR_WORDS = /invalid|not valid|isn.t valid|is not a valid|not applicable|doesn.t apply|does not apply|cannot be applied|can.t be applied|could not be applied|couldn.t be applied|unable to apply|expired|not eligible|ineligible|not recognized|not recognised|not found|no longer|does not exist|doesn.t exist|minimum|requirements|isn.t available|not available|try again|incorrect|unknown code|already been used|can.t be used|cannot be used/i;
-var SUCCESS_WORDS = /applied|you saved|you.re saving|discount added|code added|success/i;
+var SUCCESS_WORDS = /applied|you saved|you.re saving|discount added|code added|success|free shipping|shipping discounted|promo applied|coupon applied|discount applied|gift added/i;
 var TOTAL_STRONG = /grand.?total|order.?total|estimated.?total|total.?due|amount.?due|you.?pay|total.?to.?pay|final.?total|total.?price|order.?summary.?total/i;
 var TOTAL_PLAIN = /\btotal\b/i;
 var TOTAL_SKIP = /sub.?total|savings|you.?saved|discount|tax|vat|shipping|delivery|items?.?total|points|rewards|gift/i;

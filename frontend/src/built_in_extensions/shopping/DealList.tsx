@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
-import { Crosshair, ExternalLink } from "lucide-react";
+import { Crosshair, ExternalLink, Square } from "lucide-react";
 import { Button } from "@/components/Button";
 import { IconButton } from "@/components/IconButton";
-import { createTab, setCouponFeedback } from "@/lib/browser-client";
-import type { CouponSearch, ShoppingDeals } from "@type/browser";
+import { cn } from "@/lib/cn";
+import { cancelShoppingSearch, createTab, setCouponFeedback } from "@/lib/browser-client";
+import type { CouponSearch, Offer, ShoppingDeals, Wallet } from "@type/browser";
 import { CouponList } from "./CouponList";
 import { CouponSearchStatus } from "./CouponSearchStatus";
 import { DealSearchStatus } from "./DealSearchStatus";
@@ -12,13 +13,28 @@ import { absoluteImage, formatPrice, hostOf } from "./format";
 import type { CouponsState } from "./use-coupons";
 import { useDealProgress } from "./use-deal-progress";
 import type { DupesState } from "./use-dupes";
+import { walletForHost } from "./use-wallet";
+import { giftCardTotal } from "./wallet-format";
 
 type Focus = "coupons" | "prices" | "dupes";
 
-/** The cheapest confirmed offer under this page's price, and how much it saves. */
+function conditionLabel(condition?: string) {
+  if (condition === "refurbished") {
+    return "Refurbished";
+  }
+  if (condition === "open_box") {
+    return "Open Box";
+  }
+  if (condition === "used") {
+    return "Used";
+  }
+  return "";
+}
+
+/** The cheapest verified in-stock confirmed offer under this page's price, and how much it saves. */
 function bestDeal(deals: ShoppingDeals) {
   const current = deals.product?.price;
-  const best = deals.offers.find((offer) => offer.lower && offer.price !== null);
+  const best = deals.offers.find((offer) => offer.verified && !offer.outOfStock && offer.lower && offer.price !== null);
   if (!best || best.price === null || !current) {
     return null;
   }
@@ -71,6 +87,123 @@ function BestDeal({ id, deals }: { id: string; deals: ShoppingDeals }) {
   );
 }
 
+function OfferRow({
+  id,
+  offer,
+  fallbackCurrency,
+  wallet,
+  onTrack,
+}: {
+  id: string;
+  offer: Offer;
+  fallbackCurrency: string;
+  wallet?: Wallet;
+  onTrack?: (url: string) => void;
+}) {
+  const storeHost = offer.store || hostOf(offer.url);
+  const siteWallet = wallet && storeHost ? walletForHost(wallet, storeHost) : null;
+  const cardBadge = siteWallet && siteWallet.giftCards.length > 0 ? `${giftCardTotal(siteWallet.giftCards)} gift card` : "";
+  const couponBadge =
+    siteWallet && siteWallet.coupons.length > 0
+      ? `${siteWallet.coupons.length} ${siteWallet.coupons.length === 1 ? "coupon" : "coupons"} saved`
+      : "";
+  const condition = conditionLabel(offer.condition);
+
+  return (
+    <li id={id} className={cn("rounded-md bg-zinc-900 px-2 py-1.5", offer.outOfStock && "opacity-60")}>
+      <div id={`${id}-row`} className="flex items-center gap-1">
+        {!offer.variantMismatch && offer.imageUrl ? (
+          <img
+            id={`${id}-image`}
+            src={absoluteImage(offer.imageUrl, offer.url)}
+            alt=""
+            className="size-12 shrink-0 rounded bg-zinc-800 object-contain"
+          />
+        ) : null}
+        <button
+          id={`${id}-open`}
+          type="button"
+          className="flex min-w-0 flex-1 items-center gap-2 text-left hover:text-sky-300"
+          onClick={() => void createTab(offer.url)}
+        >
+          <span id={`${id}-text`} className="min-w-0 flex-1">
+            <span id={`${id}-store`} className="flex flex-wrap items-center gap-1 text-sm">
+              <span id={`${id}-store-name`} className="truncate">
+                {storeHost}
+              </span>
+              {!offer.verified ? (
+                <span id={`${id}-unverified`} className="text-xs text-zinc-500">
+                  · unverified
+                </span>
+              ) : null}
+              {offer.lower && !offer.outOfStock ? (
+                <span id={`${id}-lower`} className="text-xs text-emerald-400">
+                  · lower
+                </span>
+              ) : null}
+              {offer.outOfStock ? (
+                <span id={`${id}-oos`} className="rounded bg-zinc-800 px-1 text-[10px] text-amber-300">
+                  Out of stock
+                </span>
+              ) : null}
+              {condition ? (
+                <span id={`${id}-condition`} className="rounded bg-sky-950 px-1 text-[10px] text-sky-300">
+                  {condition}
+                </span>
+              ) : null}
+              {offer.variantMismatch ? (
+                <span id={`${id}-variant`} className="text-xs text-zinc-400">
+                  · check variant
+                </span>
+              ) : null}
+            </span>
+            {offer.note || offer.shipping ? (
+              <span id={`${id}-note`} className="block truncate text-xs text-zinc-400">
+                {[offer.note, offer.shipping].filter(Boolean).join(" · ")}
+              </span>
+            ) : null}
+            {cardBadge || couponBadge ? (
+              <span id={`${id}-wallet`} className="mt-0.5 flex flex-wrap gap-1">
+                {cardBadge ? (
+                  <span id={`${id}-wallet-card`} className="rounded bg-emerald-950 px-1 text-[10px] text-emerald-300">
+                    {cardBadge}
+                  </span>
+                ) : null}
+                {couponBadge ? (
+                  <span id={`${id}-wallet-coupons`} className="rounded bg-sky-950 px-1 text-[10px] text-sky-300">
+                    {couponBadge}
+                  </span>
+                ) : null}
+              </span>
+            ) : null}
+          </span>
+          <span
+            id={`${id}-price`}
+            className={offer.lower && !offer.outOfStock ? "shrink-0 text-sm font-medium text-emerald-300" : "shrink-0 text-sm font-medium"}
+          >
+            {formatPrice(offer.price, offer.currency || fallbackCurrency)}
+          </span>
+        </button>
+        <button
+          id={`${id}-link`}
+          type="button"
+          className="inline-flex size-6 shrink-0 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-100"
+          aria-label="Open offer"
+          title="Open offer"
+          onClick={() => void createTab(offer.url)}
+        >
+          <ExternalLink id={`${id}-icon`} aria-hidden className="size-3.5" />
+        </button>
+        {onTrack ? (
+          <IconButton id={`${id}-track`} label="Track" className="size-6 text-zinc-500" onClick={() => onTrack(offer.url)}>
+            <Crosshair id={`${id}-track-icon`} aria-hidden />
+          </IconButton>
+        ) : null}
+      </div>
+    </li>
+  );
+}
+
 export function DealList({
   id,
   deals,
@@ -84,6 +217,8 @@ export function DealList({
   onSaveCode,
   progressUrl = "",
   dupes,
+  wallet,
+  onTryCode,
 }: {
   id: string;
   deals: ShoppingDeals | null;
@@ -104,9 +239,16 @@ export function DealList({
   progressUrl?: string;
   /** Find Dupes for an open tab. Without it, there is no Find Dupes button. */
   dupes?: DupesState;
+  /** Full saved wallet across stores, used to highlight offers with saved gift cards or coupons. */
+  wallet?: Wallet;
+  /** Tests a custom code directly from the coupon list. */
+  onTryCode?: (code: string) => void;
 }) {
   const dealProgress = useDealProgress(progressUrl);
   const dupeProgress = useDealProgress(progressUrl, "dupes");
+  const [inStockOnly, setInStockOnly] = useState(false);
+  const [newOnly, setNewOnly] = useState(false);
+  const [hideVariants, setHideVariants] = useState(false);
   const [focus, setFocus] = useState<Focus | null>(() => {
     if (pricesOnly) {
       return "prices";
@@ -151,15 +293,54 @@ export function DealList({
 
   const couponSearch = coupons ? coupons.search : dealCoupons(deals);
   const couponBusy = coupons ? coupons.busy : busy;
+  const liveCoupons = coupons?.liveCoupons ?? [];
   const dupeResult = dupes?.dupes ?? null;
   const dupesBusy = Boolean(dupes?.busy);
   const checkedAt = focus === "coupons" ? couponSearch?.checkedAt : focus === "dupes" ? dupeResult?.checkedAt : deals?.checkedAt;
   const minutes = checkedAt ? Math.max(0, Math.round((Date.now() - checkedAt) / 60000)) : null;
-  const showingCoupons = Boolean(focus === "coupons" && couponSearch && !hidden);
+  const showingCoupons = Boolean(
+    focus === "coupons" && !hidden && (couponSearch || (couponBusy && liveCoupons.length > 0)),
+  );
   const showingPrices = Boolean(focus === "prices" && deals && !hidden);
   const showingDupes = Boolean(focus === "dupes" && dupeResult && !hidden);
   const showing = showingCoupons || showingPrices || showingDupes;
   const searching = (focus === "coupons" && couponBusy) || (focus === "prices" && busy) || (focus === "dupes" && dupesBusy);
+  const couponSearching = coupons ? coupons.busy : busy && focus === "coupons";
+  const priceSearching = busy && (Boolean(coupons) || pricesOnly || focus === "prices");
+  const dupeSearching = dupesBusy;
+  const couponBadgeCount = couponBusy ? liveCoupons.length : (couponSearch?.coupons.length ?? 0);
+  const lowerOffersCount = deals ? deals.offers.filter((offer) => offer.lower && !offer.outOfStock).length : 0;
+  const verifiedOffers = deals ? deals.offers.filter((offer) => offer.verified) : [];
+  const unverifiedOffers = deals ? deals.offers.filter((offer) => !offer.verified) : [];
+  const liveOffers = dealProgress.progress?.offers ?? [];
+  const filteredVerified = verifiedOffers.filter((offer) => {
+    if (inStockOnly && offer.outOfStock) {
+      return false;
+    }
+    if (newOnly && offer.condition && offer.condition !== "new") {
+      return false;
+    }
+    if (hideVariants && offer.variantMismatch) {
+      return false;
+    }
+    return true;
+  });
+  const showOfferFilters =
+    verifiedOffers.some((offer) => offer.outOfStock || (offer.condition && offer.condition !== "new") || offer.variantMismatch);
+
+  const stopSearch = (next: Focus) => {
+    if (next === "coupons" && coupons) {
+      coupons.stop();
+      return;
+    }
+    if (next === "dupes" && dupes) {
+      dupes.stop();
+      return;
+    }
+    if (progressUrl) {
+      void cancelShoppingSearch("prices", progressUrl);
+    }
+  };
 
   const choose = (next: Focus) => {
     const current = next === "coupons" ? couponSearch : next === "dupes" ? dupeResult : deals;
@@ -194,24 +375,64 @@ export function DealList({
               id={`${id}-coupons-find`}
               className="flex-1"
               variant={focus === "coupons" ? "primary" : "secondary"}
-              disabled={couponBusy || Boolean(coupons?.trying)}
-              onClick={() => choose("coupons")}
+              disabled={!couponSearching && (couponBusy || Boolean(coupons?.trying))}
+              onClick={() => (couponSearching ? stopSearch("coupons") : choose("coupons"))}
             >
-              {couponBusy && focus === "coupons" ? "Searching…" : showingCoupons ? "Search again" : "Find Coupons"}
+              {couponSearching ? (
+                <>
+                  <Square id={`${id}-coupons-stop`} aria-hidden className="size-3 fill-current" />
+                  Stop
+                </>
+              ) : showingCoupons ? (
+                "Search again"
+              ) : couponBadgeCount > 0 ? (
+                `Find Coupons (${couponBadgeCount})`
+              ) : (
+                "Find Coupons"
+              )}
             </Button>
           )}
-          <Button id={`${id}-prices-find`} className="flex-1" variant={focus === "prices" ? "primary" : "secondary"} disabled={busy} onClick={() => choose("prices")}>
-            {busy && focus === "prices" ? "Searching…" : pricesOnly && deals ? "Search again" : "Compare Prices"}
+          <Button
+            id={`${id}-prices-find`}
+            className="flex-1"
+            variant={focus === "prices" ? "primary" : "secondary"}
+            disabled={busy && !priceSearching}
+            onClick={() => (priceSearching ? stopSearch("prices") : choose("prices"))}
+          >
+            {priceSearching ? (
+              <>
+                <Square id={`${id}-prices-stop`} aria-hidden className="size-3 fill-current" />
+                Stop
+              </>
+            ) : pricesOnly && deals ? (
+              "Search again"
+            ) : lowerOffersCount > 0 ? (
+              `Compare Prices (${lowerOffersCount} lower)`
+            ) : deals && deals.offers.length > 0 ? (
+              `Compare Prices (${deals.offers.length})`
+            ) : (
+              "Compare Prices"
+            )}
           </Button>
           {dupes && !pricesOnly ? (
             <Button
               id={`${id}-dupes-find`}
               className="flex-1"
               variant={focus === "dupes" ? "primary" : "secondary"}
-              disabled={dupesBusy}
-              onClick={() => choose("dupes")}
+              onClick={() => (dupeSearching ? stopSearch("dupes") : choose("dupes"))}
             >
-              {dupesBusy && focus === "dupes" ? "Searching…" : showingDupes ? "Search again" : "Find Dupes"}
+              {dupeSearching ? (
+                <>
+                  <Square id={`${id}-dupes-stop`} aria-hidden className="size-3 fill-current" />
+                  Stop
+                </>
+              ) : showingDupes ? (
+                "Search again"
+              ) : dupeResult && dupeResult.dupes.length > 0 ? (
+                `Find Dupes (${dupeResult.dupes.length})`
+              ) : (
+                "Find Dupes"
+              )}
             </Button>
           ) : null}
         </div>
@@ -238,11 +459,30 @@ export function DealList({
       {focus === "prices" && progressUrl && (busy || !hidden) ? (
         <DealSearchStatus id={`${id}-price-search`} live={busy} progress={dealProgress.progress} log={dealProgress.log} />
       ) : null}
+      {focus === "prices" && busy && !hidden && liveOffers.length > 0 ? (
+        <section id={`${id}-live-offers`} className="flex flex-col gap-1">
+          <h3 id={`${id}-live-offers-title`} className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
+            Confirmed so far
+          </h3>
+          <ul id={`${id}-live-offer-list`} className="flex flex-col gap-1">
+            {liveOffers.map((offer, index) => (
+              <OfferRow
+                id={`${id}-live-offer-${index}`}
+                key={`live-${offer.url}`}
+                offer={offer}
+                fallbackCurrency={dealProgress.progress?.currency || ""}
+                wallet={wallet}
+                onTrack={onTrack}
+              />
+            ))}
+          </ul>
+        </section>
+      ) : null}
       {focus === "dupes" && progressUrl && (dupesBusy || !hidden) ? (
         <DealSearchStatus id={`${id}-dupe-search`} live={dupesBusy} progress={dupeProgress.progress} log={dupeProgress.log} />
       ) : null}
       {showingDupes && dupeResult ? <DupeList id={`${id}-dupes`} result={dupeResult} onTrack={onTrack} /> : null}
-      {showingCoupons && couponSearch ? (
+      {showingCoupons ? (
         coupons ? (
           <CouponList
             id={`${id}-coupon-results`}
@@ -250,11 +490,14 @@ export function DealList({
             progress={coupons.progress}
             trying={coupons.trying}
             fieldFound={Boolean(coupons.field?.found)}
-            onTryAll={coupons.tryAll}
+            onTryAll={() => coupons.tryAll(savedCodes)}
             onCancel={coupons.cancel}
             onMark={coupons.mark}
             savedCodes={savedCodes}
             onSave={onSaveCode}
+            liveCoupons={liveCoupons}
+            busy={coupons.busy}
+            onTryCode={onTryCode}
           />
         ) : (
           <CouponList
@@ -287,78 +530,98 @@ export function DealList({
         <>
           <section id={`${id}-offers`} className="flex flex-col gap-1">
             <h3 id={`${id}-offers-title`} className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
-              {deals.offers.some((offer) => offer.verified) ? "Verified prices" : "Unverified prices"}
+              {verifiedOffers.length > 0 ? "Verified prices" : "Offers"}
             </h3>
             {deals.searchNote ? (
               <p id={`${id}-search-note`} className="text-xs text-zinc-500">
                 {deals.searchNote}
               </p>
             ) : null}
-            {deals.offers.length > 0 && deals.product?.price && !deals.offers.some((offer) => offer.lower) ? (
+            {showOfferFilters ? (
+              <div id={`${id}-offer-filters`} className="flex flex-wrap gap-1 py-0.5">
+                {verifiedOffers.some((o) => o.outOfStock) ? (
+                  <button
+                    id={`${id}-filter-instock`}
+                    type="button"
+                    className={cn(
+                      "rounded px-1.5 py-0.5 text-[11px]",
+                      inStockOnly ? "bg-sky-900 text-sky-200" : "bg-zinc-900 text-zinc-400 hover:text-zinc-200",
+                    )}
+                    onClick={() => setInStockOnly((v) => !v)}
+                  >
+                    In stock
+                  </button>
+                ) : null}
+                {verifiedOffers.some((o) => o.condition && o.condition !== "new") ? (
+                  <button
+                    id={`${id}-filter-new`}
+                    type="button"
+                    className={cn(
+                      "rounded px-1.5 py-0.5 text-[11px]",
+                      newOnly ? "bg-sky-900 text-sky-200" : "bg-zinc-900 text-zinc-400 hover:text-zinc-200",
+                    )}
+                    onClick={() => setNewOnly((v) => !v)}
+                  >
+                    New only
+                  </button>
+                ) : null}
+                {verifiedOffers.some((o) => o.variantMismatch) ? (
+                  <button
+                    id={`${id}-filter-variants`}
+                    type="button"
+                    className={cn(
+                      "rounded px-1.5 py-0.5 text-[11px]",
+                      hideVariants ? "bg-sky-900 text-sky-200" : "bg-zinc-900 text-zinc-400 hover:text-zinc-200",
+                    )}
+                    onClick={() => setHideVariants((v) => !v)}
+                  >
+                    Hide variants
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+            {deals.offers.length > 0 && deals.product?.price && !deals.offers.some((offer) => offer.lower && !offer.outOfStock) ? (
               <p id={`${id}-offers-none-lower`} className="text-xs text-zinc-400">
                 None of these are lower than {formatPrice(deals.product.price, deals.product.currency)} here.
               </p>
             ) : null}
-            {deals.offers.length === 0 ? (
+            {filteredVerified.length === 0 && unverifiedOffers.length === 0 ? (
               <p id={`${id}-offers-empty`} className="text-sm text-zinc-500">
                 {pricesOnly ? "No price could be confirmed." : "No lower price found."}
               </p>
-            ) : (
+            ) : filteredVerified.length > 0 ? (
               <ul id={`${id}-offer-list`} className="flex flex-col gap-1">
-                {deals.offers.map((offer, index) => (
-                  <li id={`${id}-offer-${index}`} key={offer.url} className="rounded-md bg-zinc-900 px-2 py-1.5">
-                    <div id={`${id}-offer-row-${index}`} className="flex items-center gap-1">
-                      {!offer.variantMismatch && offer.imageUrl ? (
-                        <img
-                          id={`${id}-offer-image-${index}`}
-                          src={absoluteImage(offer.imageUrl, offer.url)}
-                          alt=""
-                          className="size-12 shrink-0 rounded bg-zinc-800 object-contain"
-                        />
-                      ) : null}
-                      <button
-                        id={`${id}-offer-open-${index}`}
-                        type="button"
-                        className="flex min-w-0 flex-1 items-center gap-2 text-left hover:text-sky-300"
-                        onClick={() => void createTab(offer.url)}
-                      >
-                        <span id={`${id}-offer-text-${index}`} className="min-w-0 flex-1">
-                          <span id={`${id}-offer-store-${index}`} className="block truncate text-sm">
-                            {offer.store || hostOf(offer.url)}
-                            {offer.verified ? "" : " · unverified"}
-                            {offer.lower ? " · lower" : ""}
-                            {offer.variantMismatch ? " · may be a different variant" : ""}
-                          </span>
-                          {offer.note || offer.shipping ? (
-                            <span id={`${id}-offer-note-${index}`} className="block truncate text-xs text-zinc-400">
-                              {[offer.note, offer.shipping].filter(Boolean).join(" · ")}
-                            </span>
-                          ) : null}
-                        </span>
-                        <span id={`${id}-offer-price-${index}`} className={offer.lower ? "shrink-0 text-sm font-medium text-emerald-300" : "shrink-0 text-sm font-medium"}>
-                          {formatPrice(offer.price, offer.currency || deals.product?.currency || "")}
-                        </span>
-                      </button>
-                      <button
-                        id={`${id}-offer-link-${index}`}
-                        type="button"
-                        className="inline-flex size-6 shrink-0 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-100"
-                        aria-label="Open offer"
-                        title="Open offer"
-                        onClick={() => void createTab(offer.url)}
-                      >
-                        <ExternalLink id={`${id}-offer-icon-${index}`} aria-hidden className="size-3.5" />
-                      </button>
-                      {onTrack ? (
-                        <IconButton id={`${id}-offer-track-${index}`} label="Track" className="size-6 text-zinc-500" onClick={() => onTrack(offer.url)}>
-                          <Crosshair id={`${id}-offer-track-icon-${index}`} aria-hidden />
-                        </IconButton>
-                      ) : null}
-                    </div>
-                  </li>
+                {filteredVerified.map((offer, index) => (
+                  <OfferRow
+                    id={`${id}-offer-${index}`}
+                    key={offer.url}
+                    offer={offer}
+                    fallbackCurrency={deals.product?.currency || ""}
+                    wallet={wallet}
+                    onTrack={onTrack}
+                  />
                 ))}
               </ul>
-            )}
+            ) : null}
+            {unverifiedOffers.length > 0 ? (
+              <details id={`${id}-unverified-details`} className="mt-1 rounded-md border border-zinc-800 px-2 py-1" open={filteredVerified.length === 0}>
+                <summary id={`${id}-unverified-summary`} className="cursor-pointer text-xs text-zinc-400 hover:text-zinc-200">
+                  More offers (unverified · {unverifiedOffers.length})
+                </summary>
+                <ul id={`${id}-unverified-list`} className="mt-1.5 flex flex-col gap-1">
+                  {unverifiedOffers.map((offer, index) => (
+                    <OfferRow
+                      id={`${id}-unverified-offer-${index}`}
+                      key={`unverified-${offer.url}`}
+                      offer={offer}
+                      fallbackCurrency={deals.product?.currency || ""}
+                      wallet={wallet}
+                      onTrack={onTrack}
+                    />
+                  ))}
+                </ul>
+              </details>
+            ) : null}
           </section>
           <p id={`${id}-prices-note`} className="text-[11px] text-zinc-500">
             Prices come from web search results and may have expired.

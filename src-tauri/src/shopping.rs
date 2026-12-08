@@ -16,19 +16,30 @@ use crate::{files, paths, settings, tabs, webview2};
 const SEARCH_URL: &str = "https://html.duckduckgo.com/html/";
 const BING_URL: &str = "https://www.bing.com/search";
 const BRAVE_URL: &str = "https://search.brave.com/search";
-const RESULTS_PER_QUERY: usize = 8;
-const MAX_QUERIES: usize = 14;
+const RESULTS_PER_QUERY: usize = 14;
+const MAX_QUERIES: usize = 18;
 /// Offers shown after the search.
-const CONFIRM_LIMIT: usize = 12;
+const CONFIRM_LIMIT: usize = 20;
 /// Store pages opened to confirm a price.
-pub(crate) const READ_LIMIT: usize = 20;
+pub(crate) const READ_LIMIT: usize = 30;
 /// Pages that refused a plain request and are opened again in the browser.
-const BROWSER_LIMIT: usize = 8;
+const BROWSER_LIMIT: usize = 18;
 /// Background pages open at once.
-pub(crate) const READERS: usize = 2;
+pub(crate) const READERS: usize = 3;
 const READ_TIMEOUT: Duration = Duration::from_secs(20);
 const FETCH_BATCH: usize = 4;
-pub(crate) const STORES: [&str; 6] = ["amazon", "walmart", "bestbuy", "target", "ebay", "newegg"];
+pub(crate) const STORES: [&str; 10] = [
+    "amazon",
+    "walmart",
+    "bestbuy",
+    "target",
+    "ebay",
+    "newegg",
+    "bhphotovideo",
+    "costco",
+    "homedepot",
+    "rei",
+];
 pub(crate) const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -56,6 +67,12 @@ pub struct Coupon {
     pub currency: String,
     /// When the code was last applied on the page by `try_coupons`.
     pub tested_at: u64,
+    /// Where the code came from: `store`, `site`, `community`, `guess`, or empty.
+    pub origin: String,
+    /// Parsed short discount label such as `20% off` or `Free shipping`.
+    pub discount: String,
+    /// Accepted by checkout (e.g. free shipping or perk) even if subtotal did not drop.
+    pub accepted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -73,6 +90,16 @@ pub struct Offer {
     pub image_url: String,
     /// The confirmed price is under the tracked price.
     pub lower: bool,
+    /// Title read from the offer page or aggregator listing.
+    pub title: String,
+    /// Availability string such as `InStock` or `OutOfStock`.
+    pub availability: String,
+    /// Condition such as `new`, `refurbished`, `open_box`, or `used`.
+    pub condition: String,
+    /// Explicit numeric shipping cost when available (`0.0` for free shipping).
+    pub shipping_cost: Option<f64>,
+    /// True when the offer page reports out of stock.
+    pub out_of_stock: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -125,6 +152,8 @@ pub struct DealSearchProgress {
     pub lower: usize,
     pub best_price: Option<f64>,
     pub currency: String,
+    /// Live confirmed offers discovered so far.
+    pub offers: Vec<Offer>,
 }
 
 pub(crate) struct DealReporter<'a> {
@@ -158,6 +187,13 @@ impl<'a> DealReporter<'a> {
         progress.prices = prices;
         progress.lower = lower;
         progress.best_price = best;
+    }
+
+    pub(crate) fn push_offers(&self, offers: &[Offer]) {
+        let mut sorted = offers.to_vec();
+        sort_offers(&mut sorted);
+        sorted.truncate(CONFIRM_LIMIT);
+        self.progress.borrow_mut().offers = sorted;
     }
 
     pub(crate) fn send(
@@ -223,27 +259,47 @@ pub(crate) struct CouponFeedback {
     pub(crate) worked: bool,
     pub(crate) failed: bool,
     pub(crate) saving: Option<f64>,
+    pub(crate) accepted: bool,
 }
 
 pub fn find_deals(app: &AppHandle, id: u32, force: bool) -> Result<ShoppingDeals, String> {
     let page_url = tabs::tab_page_url(app, id).unwrap_or_default();
+    let _guard = crate::search_stop::start("prices", &page_url);
+    crate::search_stop::check()?;
     let product = tools::read_page_price(app, id).ok();
+    crate::search_stop::check()?;
     let name = match product.as_ref().map(|item| item.title.trim()) {
         Some(title) if !title.is_empty() => clean_name(title),
         _ => clean_name(&page_name(app, id)?),
     };
-    let facts = page_facts(app, id);
+    crate::search_stop::check()?;
+    let mut facts = page_facts_with_url(app, id, &page_url);
+    if facts.mpn.is_empty() {
+        if let Some(model) = prices::extract_model_number(&name) {
+            facts.mpn = model;
+        }
+    }
+    crate::search_stop::check()?;
     run_deals(app, &page_url, &name, product, facts, force)
 }
 
 /// Brand, GTIN and MPN from the open tab, so other stores can be searched by identifier.
 pub(crate) fn page_facts(app: &AppHandle, id: u32) -> prices::ProductFacts {
+    let page_url = tabs::tab_page_url(app, id).unwrap_or_default();
+    page_facts_with_url(app, id, &page_url)
+}
+
+fn page_facts_with_url(app: &AppHandle, id: u32, page_url: &str) -> prices::ProductFacts {
     let Some(webview) = tabs::page_view(app, id) else {
         return prices::ProductFacts::default();
     };
     webview2::evaluate(&webview, PAGE_HTML_SCRIPT, Duration::from_secs(8), "")
         .ok()
-        .and_then(|value| value.as_str().map(prices::product_facts))
+        .and_then(|value| {
+            value
+                .as_str()
+                .map(|html| prices::product_facts_with_url(page_url, html))
+        })
         .unwrap_or_default()
 }
 
@@ -253,7 +309,10 @@ pub fn find_deals_for_product(
     title: &str,
     force: bool,
 ) -> Result<ShoppingDeals, String> {
+    let _guard = crate::search_stop::start("prices", url);
+    crate::search_stop::check()?;
     let loaded = prices::preview_page(url).ok();
+    crate::search_stop::check()?;
     let facts = loaded
         .as_ref()
         .map(|page| page.facts.clone())
@@ -349,25 +408,23 @@ fn run_deals(
     let key = prices::product_key(page_url, name);
     if !force {
         if let Some(cached) = fresh_cache(app, &key) {
+            crate::search_stop::check()?;
             return Ok(cached);
         }
     }
+    crate::search_stop::check()?;
     let current = settings::get(app);
     let region = current.shopping_region.trim().to_string();
     let ai_available = crate::ai::available(app, &current);
     let current_price = product.as_ref().map(|item| item.price);
-    let report = DealReporter::new(
-        app,
-        "prices",
-        page_url,
-        &store,
-        product
-            .as_ref()
-            .map(|item| item.currency.as_str())
-            .unwrap_or(""),
-    );
+    let current_currency = product
+        .as_ref()
+        .map(|item| item.currency.as_str())
+        .unwrap_or("")
+        .to_string();
+    let report = DealReporter::new(app, "prices", page_url, &store, &current_currency);
     let room = if ai_available {
-        MAX_QUERIES - 4
+        MAX_QUERIES - 6
     } else {
         MAX_QUERIES
     };
@@ -381,6 +438,7 @@ fn run_deals(
             |_| {},
         );
         queries = add_ai_queries(app, &current, name, &store, &facts, queries);
+        crate::search_stop::check()?;
     }
     let matching_steps = usize::from(ai_available);
     report.send(
@@ -395,36 +453,62 @@ fn run_deals(
         "",
         "",
         |progress| {
-            progress.steps = queries.len() + matching_steps + READ_LIMIT;
+            progress.steps = queries.len() + 2 + matching_steps + READ_LIMIT;
         },
     );
     let readers: Vec<Reader> = (0..READERS).map_while(|_| Reader::open(app).ok()).collect();
-    let gathered = gather_reported(&readers, &queries, &region, &report);
-    if gathered.sources.is_empty() {
+    coupons::watch_stop(&readers);
+    let gathered = gather_reported(&readers, &queries, &region, &report)?;
+    let agg = aggregator_search(
+        &readers,
+        name,
+        &store,
+        page_url,
+        &facts,
+        current_price,
+        &current_currency,
+        &report,
+    )?;
+    if gathered.sources.is_empty() && agg.sources.is_empty() && agg.offers.is_empty() {
         let message = gathered
             .failure
             .unwrap_or_else(|| "The web search found nothing for this product.".into());
         report.send("error", message.clone(), "", "blocked", |_| {});
         return Err(message);
     }
-    let sources = gathered.sources;
+    let mut sources = gathered.sources;
+    for extra in agg.sources {
+        if !sources
+            .iter()
+            .any(|kept| same_url(&kept.url, &extra.url))
+        {
+            sources.push(extra);
+        }
+    }
     let skipped = gathered.skipped;
 
+    let store_sources: Vec<SearchResult> = sources
+        .iter()
+        .filter(|source| !is_non_store_result(source))
+        .cloned()
+        .collect();
     let mut coupons = extract_coupons(&sources);
     let mut summary = String::new();
     let mut picked = None;
-    if ai_available {
+    if ai_available && !store_sources.is_empty() {
         report.send(
             "matching",
             format!(
                 "Asking the assistant which of {} results sell this product",
-                sources.len().min(24)
+                store_sources.len().min(45)
             ),
             "",
             "",
             |_| {},
         );
-        if let Some(parsed) = ai_pick(app, &current, name, &store, &facts, &sources) {
+        crate::search_stop::check()?;
+        if let Some(parsed) = ai_pick(app, &current, name, &store, &facts, &store_sources) {
+            crate::search_stop::check()?;
             summary = parsed
                 .get("summary")
                 .and_then(|item| item.as_str())
@@ -435,7 +519,7 @@ fn run_deals(
             if !grounded.is_empty() {
                 coupons = grounded;
             }
-            let urls = picked_urls(&parsed, &sources);
+            let urls = picked_urls(&parsed, &store_sources);
             if !urls.is_empty() {
                 picked = Some(urls);
             }
@@ -452,7 +536,7 @@ fn run_deals(
             |progress| progress.step = step,
         );
     }
-    let ranked = rank_candidates(&sources, page_url, &facts);
+    let ranked = rank_candidates(&store_sources, page_url, &facts);
     let candidates = match picked {
         Some(picked) => with_priced_results(picked, &ranked),
         None => ranked,
@@ -474,13 +558,23 @@ fn run_deals(
         &candidates,
         page_url,
         current_price,
+        &current_currency,
         name,
         &facts,
         &report,
-    );
+    )?;
     drop(readers);
-    let offers = confirmed.offers;
-    let pages_read = confirmed.pages_read;
+    let mut offers = confirmed.offers;
+    let pages_read = confirmed.pages_read + agg.pages_read;
+    append_unverified_offers(
+        &mut offers,
+        &agg.offers,
+        &store_sources,
+        page_url,
+        current_price,
+        &current_currency,
+        name,
+    );
     report.send(
         "done",
         done_message(&offers, current_price),
@@ -624,7 +718,7 @@ pub(crate) fn code_tokens(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut current = String::new();
     for character in text.chars() {
-        if character.is_ascii_alphanumeric() {
+        if character.is_ascii_alphanumeric() || character == '-' || character == '_' {
             current.push(character);
         } else {
             consider_code(&mut out, &current);
@@ -635,11 +729,18 @@ pub(crate) fn code_tokens(text: &str) -> Vec<String> {
     out
 }
 
-fn consider_code(out: &mut Vec<String>, token: &str) {
+fn consider_code(out: &mut Vec<String>, raw: &str) {
+    let token = raw.trim_matches(|c: char| c == '-' || c == '_');
     if token.len() < 3 || token.len() > 30 || token.chars().any(char::is_whitespace) {
         return;
     }
-    if token.chars().all(|character| character.is_ascii_digit()) {
+    if token.contains("--") || token.contains("__") {
+        return;
+    }
+    if token
+        .chars()
+        .all(|character| character.is_ascii_digit() || character == '-' || character == '_')
+    {
         return;
     }
     let letters_upper = token
@@ -766,10 +867,11 @@ fn confirm_offers(
     candidates: &[SearchResult],
     page_url: &str,
     current_price: Option<f64>,
+    current_currency: &str,
     name: &str,
     facts: &prices::ProductFacts,
     report: &DealReporter,
-) -> Confirmed {
+) -> Result<Confirmed, String> {
     let urls: Vec<String> = candidates.iter().map(|source| source.url.clone()).collect();
     let mut kept: Vec<Offer> = Vec::new();
     let pages_read = read_store_pages(readers, &urls, report, |fetched, page_facts, host| {
@@ -779,13 +881,14 @@ fn confirm_offers(
             page_facts,
             page_url,
             current_price,
+            current_currency,
             name,
             facts,
             host,
         );
         let lower: Vec<f64> = kept
             .iter()
-            .filter(|offer| offer.lower)
+            .filter(|offer| offer.lower && !offer.out_of_stock)
             .filter_map(|offer| offer.price)
             .collect();
         report.tally(
@@ -793,17 +896,36 @@ fn confirm_offers(
             lower.len(),
             lower.iter().copied().min_by(f64::total_cmp),
         );
+        report.push_offers(&kept);
         note
-    });
-    kept.sort_by(|left, right| match (left.price, right.price) {
-        (Some(left), Some(right)) => left.total_cmp(&right),
-        _ => std::cmp::Ordering::Equal,
-    });
+    })?;
+    sort_offers(&mut kept);
     kept.truncate(CONFIRM_LIMIT);
-    Confirmed {
+    Ok(Confirmed {
         offers: kept,
         pages_read,
-    }
+    })
+}
+
+pub(crate) fn sort_offers(offers: &mut [Offer]) {
+    offers.sort_by(|left, right| {
+        left.verified
+            .cmp(&right.verified)
+            .reverse()
+            .then(left.out_of_stock.cmp(&right.out_of_stock))
+            .then(left.variant_mismatch.cmp(&right.variant_mismatch))
+            .then_with(|| {
+                let left_total = left
+                    .price
+                    .map(|p| p + left.shipping_cost.unwrap_or(0.0))
+                    .unwrap_or(f64::MAX);
+                let right_total = right
+                    .price
+                    .map(|p| p + right.shipping_cost.unwrap_or(0.0))
+                    .unwrap_or(f64::MAX);
+                left_total.total_cmp(&right_total)
+            })
+    });
 }
 
 /// Opens each store page with a plain request, then reopens the ones that refused in the
@@ -814,7 +936,7 @@ pub(crate) fn read_store_pages(
     urls: &[String],
     report: &DealReporter,
     mut record: impl FnMut(FetchedOffer, &prices::ProductFacts, &str) -> (String, &'static str),
-) -> u32 {
+) -> Result<u32, String> {
     let mut pages_read = 0;
     let mut finish = |url: &str, page: Result<(FetchedOffer, prices::ProductFacts), OfferError>| {
         let host = store_host(url).unwrap_or_else(|| url.to_string());
@@ -829,6 +951,7 @@ pub(crate) fn read_store_pages(
             }
             Err(OfferError::Blocked) => (format!("{host} asked for a check"), "blocked"),
             Err(OfferError::Unreachable) => (format!("Couldn't open {host}"), "blocked"),
+            Err(OfferError::Stopped) => (String::new(), "empty"),
         };
         let step = report.step() + 1;
         report.send("reading", message, &host, outcome, |progress| {
@@ -838,6 +961,7 @@ pub(crate) fn read_store_pages(
 
     let mut retry: Vec<String> = Vec::new();
     for chunk in urls.chunks(FETCH_BATCH) {
+        crate::search_stop::check()?;
         let fetched = std::thread::scope(|scope| {
             let handles: Vec<_> = chunk
                 .iter()
@@ -871,6 +995,7 @@ pub(crate) fn read_store_pages(
         );
     }
     for chunk in retry.chunks(readers.len().max(1)) {
+        crate::search_stop::check()?;
         let pages = std::thread::scope(|scope| {
             let handles: Vec<_> = chunk
                 .iter()
@@ -878,15 +1003,20 @@ pub(crate) fn read_store_pages(
                 .map(|(url, reader)| {
                     scope.spawn(move || {
                         let page = reader
-                            .read(url, READ_TIMEOUT)
+                            .read_with_script(url, READ_TIMEOUT, Some(prices::STORE_PRICE_SCRIPT))
                             .map_err(|error| {
-                                if error.contains("asked for a check") {
+                                if crate::search_stop::is_stopped(&error) {
+                                    OfferError::Stopped
+                                } else if error.contains("asked for a check") {
                                     OfferError::Blocked
                                 } else {
                                     OfferError::Unreachable
                                 }
-                            })
-                            .and_then(|page| offer_from_html(page.url, &page.html));
+                            });
+                        let page = page.and_then(|page| {
+                            offer_from_html(page.url.clone(), &page.html)
+                                .or_else(|_| offer_from_script(page.url, &page.html, &page.extra))
+                        });
                         (url.as_str(), page)
                     })
                 })
@@ -897,10 +1027,19 @@ pub(crate) fn read_store_pages(
                 .collect::<Vec<_>>()
         });
         for (url, page) in pages {
+            if matches!(page, Err(OfferError::Stopped)) {
+                return Err(crate::search_stop::STOPPED.into());
+            }
             finish(url, page);
         }
     }
-    pages_read
+    Ok(pages_read)
+}
+
+fn currencies_compatible(left: &str, right: &str) -> bool {
+    let left = left.trim();
+    let right = right.trim();
+    left.is_empty() || right.is_empty() || left.eq_ignore_ascii_case(right)
 }
 
 /// Adds the price read from one store page, and describes it for the progress list.
@@ -911,6 +1050,7 @@ fn record_offer(
     page_facts: &prices::ProductFacts,
     page_url: &str,
     current_price: Option<f64>,
+    current_currency: &str,
     name: &str,
     facts: &prices::ProductFacts,
     host: &str,
@@ -920,14 +1060,22 @@ fn record_offer(
     {
         return (format!("{host}: the page you are on"), "empty");
     }
-    if kept.iter().any(|offer| offer.url == fetched.url) {
+    if kept.iter().any(|offer| same_url(&offer.url, &fetched.url)) {
         return (format!("{host}: already checked"), "empty");
     }
     let same = same_catalog(facts, page_facts);
     let mismatch = !same && variant_mismatch(name, &fetched.title);
-    let lower = current_price.is_some_and(|current| fetched.price < current);
+    let out_of_stock = prices::is_out_of_stock(&fetched.availability);
+    let same_currency = currencies_compatible(&fetched.currency, current_currency);
+    let lower = !out_of_stock
+        && same_currency
+        && current_price.is_some_and(|current| fetched.price < current);
     let mut message = format!("{host}: {}", price_label(fetched.price, &fetched.currency));
-    if lower {
+    if out_of_stock {
+        message.push_str(", out of stock");
+    } else if !same_currency {
+        message.push_str(", different currency");
+    } else if lower {
         message.push_str(", lower");
     } else if current_price.is_some() {
         message.push_str(", not lower");
@@ -937,7 +1085,7 @@ fn record_offer(
     } else if mismatch {
         message.push_str(" · may be a different variant");
     }
-    let outcome = if lower || current_price.is_none() {
+    let outcome = if lower || (current_price.is_none() && !out_of_stock) {
         "ok"
     } else {
         "empty"
@@ -957,6 +1105,11 @@ fn record_offer(
         shipping: fetched.shipping,
         image_url: fetched.image_url,
         lower,
+        title: fetched.title,
+        availability: fetched.availability,
+        condition: fetched.condition,
+        shipping_cost: fetched.shipping_cost,
+        out_of_stock,
     });
     (message, outcome)
 }
@@ -973,7 +1126,10 @@ pub(crate) fn price_label(price: f64, currency: &str) -> String {
 
 /// The line the progress list ends on.
 fn done_message(offers: &[Offer], current_price: Option<f64>) -> String {
-    let lower: Vec<&Offer> = offers.iter().filter(|offer| offer.lower).collect();
+    let lower: Vec<&Offer> = offers
+        .iter()
+        .filter(|offer| offer.lower && !offer.out_of_stock)
+        .collect();
     if let (Some(best), Some(current)) = (lower.first(), current_price) {
         let price = best.price.unwrap_or(current);
         let store = if best.store.is_empty() {
@@ -1032,12 +1188,16 @@ pub(crate) struct FetchedOffer {
     pub(crate) currency: String,
     pub(crate) shipping: String,
     pub(crate) image_url: String,
+    pub(crate) availability: String,
+    pub(crate) condition: String,
+    pub(crate) shipping_cost: Option<f64>,
 }
 
 enum OfferError {
     Unreachable,
     Blocked,
     NoPrice,
+    Stopped,
 }
 
 fn fetch_offer(url: &str) -> Result<(FetchedOffer, prices::ProductFacts), OfferError> {
@@ -1067,16 +1227,79 @@ fn offer_from_html(
     let product = prices::parse_price(html)
         .filter(|product| product.price > 0.0)
         .ok_or(OfferError::NoPrice)?;
+    let facts = prices::product_facts_with_url(&url, html);
+    let shipping = prices::shipping_hint(html);
+    let shipping_cost = prices::shipping_cost(html);
+    let condition = prices::condition_hint(&product.title, html);
     Ok((
         FetchedOffer {
             url,
             title: product.title,
             price: product.price,
             currency: product.currency,
-            shipping: prices::shipping_hint(html),
+            shipping,
             image_url: product.image_url,
+            availability: product.availability,
+            condition,
+            shipping_cost,
         },
-        prices::product_facts(html),
+        facts,
+    ))
+}
+
+fn offer_from_script(
+    url: String,
+    html: &str,
+    extra: &serde_json::Value,
+) -> Result<(FetchedOffer, prices::ProductFacts), OfferError> {
+    let price = extra
+        .get("price")
+        .and_then(|v| v.as_f64())
+        .filter(|price| *price > 0.0)
+        .ok_or(OfferError::NoPrice)?;
+    let title = field(extra, "title");
+    let mut facts = prices::product_facts_with_url(&url, html);
+    if facts.gtin.is_empty() {
+        let gtin = field(extra, "gtin");
+        if (8..=14).contains(&gtin.len()) {
+            facts.gtin = gtin;
+        }
+    }
+    if facts.mpn.is_empty() {
+        facts.mpn = field(extra, "mpn");
+    }
+    if facts.brand.is_empty() {
+        facts.brand = field(extra, "brand");
+    }
+    let condition = {
+        let from_script = field(extra, "condition");
+        if from_script.is_empty() {
+            prices::condition_hint(&title, html)
+        } else {
+            from_script
+        }
+    };
+    let shipping = {
+        let from_script = field(extra, "shipping");
+        if from_script.is_empty() {
+            prices::shipping_hint(html)
+        } else {
+            from_script
+        }
+    };
+    Ok((
+        FetchedOffer {
+            url,
+            title,
+            price,
+            currency: field(extra, "currency"),
+            shipping,
+            image_url: field(extra, "imageUrl"),
+            availability: field(extra, "availability"),
+            condition,
+            shipping_cost: prices::shipping_cost(html),
+        },
+        facts,
     ))
 }
 
@@ -1142,6 +1365,52 @@ pub(crate) struct Gathered {
     pub(crate) failure: Option<String>,
 }
 
+/// Strips store suffixes and promo noise into a concise 4-8 word search title.
+pub(crate) fn concise_name(name: &str, brand: &str) -> String {
+    let mut base = name
+        .split(" | ")
+        .next()
+        .unwrap_or(name)
+        .split(" : ")
+        .next()
+        .unwrap_or(name);
+    for suffix in [
+        " - Amazon.com",
+        " - Walmart.com",
+        " - Best Buy",
+        " - Target",
+        " - eBay",
+        " - Newegg.com",
+        " - B&H Photo",
+        " - Costco",
+    ] {
+        if let Some(idx) = base.to_ascii_lowercase().find(&suffix.to_ascii_lowercase()) {
+            base = &base[..idx];
+        }
+    }
+    let mut cleaned = String::with_capacity(base.len());
+    let mut depth = 0usize;
+    for ch in base.chars() {
+        match ch {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => cleaned.push(ch),
+            _ => {}
+        }
+    }
+    let words: Vec<&str> = cleaned.split_whitespace().take(8).collect();
+    let mut joined = words.join(" ");
+    let brand = brand.trim();
+    if !brand.is_empty()
+        && !joined
+            .to_ascii_lowercase()
+            .contains(&brand.to_ascii_lowercase())
+    {
+        joined = format!("{brand} {joined}");
+    }
+    joined.chars().take(68).collect()
+}
+
 fn build_queries(
     name: &str,
     store: &str,
@@ -1149,15 +1418,18 @@ fn build_queries(
     competitors: &[String],
     limit: usize,
 ) -> Vec<String> {
-    let quoted = format!("\"{name}\"");
-    let mut queries = vec![
-        format!("{store} coupon code"),
-        format!("{name} coupon"),
-        format!("{quoted} price -site:{store}"),
-        format!("{quoted} buy -site:{store}"),
-    ];
-    if let Some((_, identifier)) = facts.identifier() {
+    let concise = concise_name(name, &facts.brand);
+    let core = if concise.is_empty() {
+        name.to_string()
+    } else {
+        concise
+    };
+    let mut queries = Vec::new();
+    if let Some((kind, identifier)) = facts.identifier() {
         queries.push(identifier.to_string());
+        if kind != "SKU" {
+            queries.push(format!("\"{identifier}\" price -site:{store}"));
+        }
     }
     if !facts.mpn.is_empty() {
         let model = if facts.brand.is_empty() {
@@ -1169,14 +1441,14 @@ fn build_queries(
             queries.push(model);
         }
     }
-    for shop in STORES {
-        if queries.len() >= limit {
-            break;
+    for candidate in [
+        format!("{core} price -site:{store}"),
+        format!("{core} buy -site:{store}"),
+        format!("\"{core}\" -site:{store}"),
+    ] {
+        if !queries.iter().any(|q| q.eq_ignore_ascii_case(&candidate)) {
+            queries.push(candidate);
         }
-        if store.contains(shop) {
-            continue;
-        }
-        queries.push(format!("{quoted} {shop}"));
     }
     for host in competitors {
         if queries.len() >= limit {
@@ -1186,7 +1458,16 @@ fn build_queries(
         if host.is_empty() || store.contains(host) {
             continue;
         }
-        queries.push(format!("{quoted} {host}"));
+        queries.push(format!("{core} {host}"));
+    }
+    for shop in STORES {
+        if queries.len() >= limit {
+            break;
+        }
+        if store.contains(shop) {
+            continue;
+        }
+        queries.push(format!("{core} {shop}"));
     }
     queries.truncate(limit);
     queries
@@ -1206,7 +1487,7 @@ fn add_ai_queries(
         .unwrap_or_else(|| "none".into());
     let prompt = format!(
         "Product: {name}\nBrand: {}\nIdentifier: {identifier}\nCurrent store: {store}\n\
-Reply with one JSON object {{\"queries\": [\"...\"]}} of up to 4 short web searches for this exact product at other stores. Do not include prices or URLs.",
+Reply with one JSON object {{\"queries\": [\"...\"]}} of up to 6 short web searches to find this exact product at category-specific authorized retailers, discount outlets, or reputable open-box/refurbished sellers (e.g. B&H, Adorama, Back Market, REI, Home Depot, Newegg, Swappa when relevant). Do not include prices, coupons, or URLs.",
         if facts.brand.is_empty() {
             "unknown"
         } else {
@@ -1230,7 +1511,7 @@ Reply with one JSON object {{\"queries\": [\"...\"]}} of up to 4 short web searc
     let Some(items) = parsed.get("queries").and_then(|item| item.as_array()) else {
         return queries;
     };
-    for item in items.iter().take(4) {
+    for item in items.iter().take(6) {
         let Some(query) = item.as_str().map(str::trim) else {
             continue;
         };
@@ -1252,7 +1533,7 @@ pub(crate) fn gather_reported(
     queries: &[String],
     region: &str,
     report: &DealReporter,
-) -> Gathered {
+) -> Result<Gathered, String> {
     let offset = report.step();
     gather_with(
         queries,
@@ -1316,17 +1597,19 @@ pub(crate) fn gather_with(
     search: impl Fn(&str) -> Searched,
     mut before: impl FnMut(usize, &str),
     mut after: impl FnMut(QueryReport),
-) -> Gathered {
+) -> Result<Gathered, String> {
     let mut sources = Vec::new();
     let mut skipped = Vec::new();
     let mut failure = None;
     for (index, query) in queries.iter().enumerate() {
+        crate::search_stop::check()?;
         before(index, query);
         let searched = search(query);
+        crate::search_stop::check()?;
         after(QueryReport {
             index,
             query,
-            engine: searched.engine,
+            engine: searched.engine.as_deref(),
             results: &searched.results,
             skipped: &searched.skipped,
         });
@@ -1348,11 +1631,11 @@ pub(crate) fn gather_with(
             }
         }
     }
-    Gathered {
+    Ok(Gathered {
         sources,
         skipped,
         failure,
-    }
+    })
 }
 
 pub(crate) fn engine_failure(skipped: &[String]) -> String {
@@ -1374,12 +1657,17 @@ pub(crate) fn engine_failure(skipped: &[String]) -> String {
 pub(crate) struct Searched {
     pub(crate) results: Vec<SearchResult>,
     pub(crate) skipped: Vec<String>,
-    pub(crate) engine: Option<&'static str>,
+    pub(crate) engine: Option<String>,
 }
 
 pub(crate) type Attempt<'a> = (
     &'static str,
     &'a dyn Fn() -> Result<Vec<SearchResult>, String>,
+);
+
+pub(crate) type SyncAttempt<'a> = (
+    &'static str,
+    &'a (dyn Fn() -> Result<Vec<SearchResult>, String> + Sync),
 );
 
 pub(crate) const DUCKDUCKGO: &str = "DuckDuckGo";
@@ -1419,12 +1707,92 @@ pub(crate) fn guarded(
 /// Engines are asked in order and the first with relevant results wins. A blocked engine is skipped.
 pub(crate) fn search_query(query: &str, region: &str) -> Searched {
     let duckduckgo = guarded("duckduckgo-http", || search_duckduckgo(query, region));
-    let bing = guarded("bing-http", || search_bing(query));
-    let brave = guarded("brave-http", || search_brave(query));
+    let bing = guarded("bing-http", || search_bing(query, region));
+    let brave = guarded("brave-http", || search_brave(query, region));
     combine_engines(
         query,
         &[(DUCKDUCKGO, &duckduckgo), (BING, &bing), (BRAVE, &brave)],
     )
+}
+
+/// Queries DuckDuckGo, Bing, and Brave in parallel over HTTP and merges deduplicated relevant results.
+pub(crate) fn search_query_multi(query: &str, region: &str) -> Searched {
+    let duckduckgo = guarded("duckduckgo-http", || search_duckduckgo(query, region));
+    let bing = guarded("bing-http", || search_bing(query, region));
+    let brave = guarded("brave-http", || search_brave(query, region));
+    combine_engines_multi(
+        query,
+        &[(DUCKDUCKGO, &duckduckgo), (BING, &bing), (BRAVE, &brave)],
+    )
+}
+
+/// Queries every attempt in parallel and merges unique relevant results by canonical URL.
+pub(crate) fn combine_engines_multi(query: &str, attempts: &[SyncAttempt]) -> Searched {
+    let terms = query_terms(query);
+    let halted = std::sync::atomic::AtomicBool::new(crate::search_stop::halted());
+    let outcomes: Vec<(&'static str, Result<Vec<SearchResult>, String>)> =
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = attempts
+                .iter()
+                .map(|(name, run)| {
+                    scope.spawn(|| {
+                        if halted.load(std::sync::atomic::Ordering::Acquire) {
+                            return (*name, Err(crate::search_stop::STOPPED.to_string()));
+                        }
+                        (*name, run())
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .filter_map(|handle| handle.join().ok())
+                .collect()
+        });
+    let mut merged: Vec<SearchResult> = Vec::new();
+    let mut skipped: Vec<String> = Vec::new();
+    let mut engines: Vec<&'static str> = Vec::new();
+    for (name, outcome) in outcomes {
+        match outcome {
+            Err(error) if crate::search_stop::is_stopped(&error) => {
+                return Searched {
+                    results: Vec::new(),
+                    skipped,
+                    engine: None,
+                };
+            }
+            Ok(results) => {
+                let mut any = false;
+                for result in results.into_iter().filter(|result| relevant(result, &terms)) {
+                    let dup = merged.iter().any(|kept| {
+                        same_url(&kept.url, &result.url)
+                            || (prices::canonical_url(&kept.url).is_some()
+                                && prices::canonical_url(&kept.url)
+                                    == prices::canonical_url(&result.url))
+                    });
+                    if !dup {
+                        merged.push(result);
+                        any = true;
+                    }
+                }
+                if any {
+                    engines.push(name);
+                }
+            }
+            Err(_) => {
+                if !skipped.iter().any(|skip| skip == name) {
+                    skipped.push(name.to_string());
+                }
+            }
+        }
+    }
+    for name in &engines {
+        skipped.retain(|skip| skip != name);
+    }
+    Searched {
+        results: merged,
+        skipped,
+        engine: (!engines.is_empty()).then(|| engines.join(" + ")),
+    }
 }
 
 /// Engines can answer a bot with unrelated pages, so results must mention the query.
@@ -1432,7 +1800,21 @@ pub(crate) fn combine_engines(query: &str, attempts: &[Attempt]) -> Searched {
     let terms = query_terms(query);
     let mut skipped: Vec<String> = Vec::new();
     for (name, run) in attempts {
+        if crate::search_stop::halted() {
+            return Searched {
+                results: Vec::new(),
+                skipped,
+                engine: None,
+            };
+        }
         match run() {
+            Err(error) if crate::search_stop::is_stopped(&error) => {
+                return Searched {
+                    results: Vec::new(),
+                    skipped,
+                    engine: None,
+                };
+            }
             Ok(results) => {
                 let kept: Vec<SearchResult> = results
                     .into_iter()
@@ -1443,7 +1825,7 @@ pub(crate) fn combine_engines(query: &str, attempts: &[Attempt]) -> Searched {
                     return Searched {
                         results: kept,
                         skipped,
-                        engine: Some(name),
+                        engine: Some((*name).to_string()),
                     };
                 }
             }
@@ -1512,12 +1894,12 @@ fn search_duckduckgo(query: &str, region: &str) -> Result<Vec<SearchResult>, Str
     )
 }
 
-fn search_bing(query: &str) -> Result<Vec<SearchResult>, String> {
-    engine_results(BING, &fetch_search(&engine_url(BING, query, ""))?)
+fn search_bing(query: &str, region: &str) -> Result<Vec<SearchResult>, String> {
+    engine_results(BING, &fetch_search(&engine_url(BING, query, region))?)
 }
 
-fn search_brave(query: &str) -> Result<Vec<SearchResult>, String> {
-    engine_results(BRAVE, &fetch_search(&engine_url(BRAVE, query, ""))?)
+fn search_brave(query: &str, region: &str) -> Result<Vec<SearchResult>, String> {
+    engine_results(BRAVE, &fetch_search(&engine_url(BRAVE, query, region))?)
 }
 
 /// Address of an engine's results page for `query`.
@@ -1531,6 +1913,11 @@ pub(crate) fn engine_url(engine: &str, query: &str, region: &str) -> String {
     url.query_pairs_mut().append_pair("q", query);
     if engine == DUCKDUCKGO && !region.is_empty() {
         url.query_pairs_mut().append_pair("kl", region);
+    } else if engine == BING && !region.is_empty() {
+        let country = region.split('-').next().unwrap_or("").trim();
+        if country.len() == 2 {
+            url.query_pairs_mut().append_pair("cc", country);
+        }
     }
     url.to_string()
 }
@@ -1755,10 +2142,408 @@ pub(crate) fn skip_host(url: &str) -> bool {
             "facebook.com",
             "pinterest.com",
             "wikipedia.org",
+            "rtings.com",
+            "wirecutter.com",
+            "cnet.com",
+            "techradar.com",
+            "tomsguide.com",
+            "theverge.com",
+            "engadget.com",
+            "pcmag.com",
+            "consumerreports.org",
+            "retailmenot.com",
+            "couponfollow.com",
+            "dealspotr.com",
+            "couponbirds.com",
+            "simplycodes.com",
+            "wethrift.com",
+            "knoji.com",
+            "dontpayfull.com",
+            "coupons.com",
+            "slickdeals.net",
+            "groupon.com",
         ]
         .iter()
         .any(|blocked| host == *blocked || host.ends_with(&format!(".{blocked}")))
     })
+}
+
+pub(crate) fn is_non_store_result(source: &SearchResult) -> bool {
+    if skip_host(&source.url) {
+        return true;
+    }
+    let lower_url = source.url.to_ascii_lowercase();
+    let lower_title = source.title.to_ascii_lowercase();
+    ["/review/", "/reviews/", "/best-"]
+        .iter()
+        .any(|seg| lower_url.contains(seg))
+        || (lower_title.contains(" review") && !lower_title.contains("customer review"))
+}
+
+struct Aggregated {
+    sources: Vec<SearchResult>,
+    offers: Vec<Offer>,
+    pages_read: u32,
+}
+
+const AGGREGATOR_SCRIPT: &str = r#"(function () {
+  var items = [];
+  var bingCards = document.querySelectorAll(".br-item, .br-card, [data-tag='product'], li.br-item");
+  for (var i = 0; i < bingCards.length && items.length < 18; i++) {
+    var card = bingCards[i];
+    var link = card.querySelector("a[href^='http']");
+    var titleEl = card.querySelector(".br-title, h3, [title], a[href^='http']");
+    var priceEl = card.querySelector(".br-price, .pd-price, [class*='price' i]");
+    var sellerEl = card.querySelector(".br-seller, .br-sellers, [class*='seller' i], [class*='merchant' i]");
+    var img = card.querySelector("img[src^='http']");
+    if (!link || !priceEl) continue;
+    items.push({
+      url: link.href,
+      title: ((titleEl && (titleEl.getAttribute("title") || titleEl.innerText)) || "").replace(/\s+/g, " ").trim(),
+      priceText: (priceEl.innerText || "").replace(/\s+/g, " ").trim(),
+      seller: ((sellerEl && sellerEl.innerText) || "").replace(/\s+/g, " ").trim(),
+      imageUrl: img ? img.src : ""
+    });
+  }
+  var ebayItems = document.querySelectorAll("li.s-item, li.s-card");
+  for (var j = 0; j < ebayItems.length && items.length < 28; j++) {
+    var row = ebayItems[j];
+    var a = row.querySelector("a.s-item__link, a.s-card__link");
+    var t = row.querySelector(".s-item__title, .s-card__title");
+    var p = row.querySelector(".s-item__price, .s-card__price");
+    var s = row.querySelector(".s-item__shipping, .s-item__logisticsCost, [class*='shipping' i]");
+    var c = row.querySelector(".SECONDARY_INFO, [class*='subtitle' i]");
+    var eImg = row.querySelector("img");
+    if (!a || !p) continue;
+    var title = (t && t.innerText || "").replace(/^New Listing/i, "").replace(/\s+/g, " ").trim();
+    if (!title || /^shop on ebay/i.test(title)) continue;
+    items.push({
+      url: a.href.split("?")[0],
+      title: title,
+      priceText: (p.innerText || "").replace(/\s+/g, " ").trim(),
+      seller: "ebay.com",
+      shippingText: (s && s.innerText || "").replace(/\s+/g, " ").trim(),
+      conditionText: (c && c.innerText || "").replace(/\s+/g, " ").trim(),
+      imageUrl: eImg ? (eImg.src || "") : ""
+    });
+  }
+  return items;
+})()"#;
+
+fn aggregator_search(
+    readers: &[Reader],
+    name: &str,
+    store: &str,
+    page_url: &str,
+    facts: &prices::ProductFacts,
+    current_price: Option<f64>,
+    current_currency: &str,
+    report: &DealReporter,
+) -> Result<Aggregated, String> {
+    let mut out = Aggregated {
+        sources: Vec::new(),
+        offers: Vec::new(),
+        pages_read: 0,
+    };
+    if readers.is_empty() {
+        return Ok(out);
+    }
+    let query = match facts.identifier() {
+        Some(("GTIN", gtin)) => gtin.to_string(),
+        _ => concise_name(name, &facts.brand),
+    };
+    let mut targets: Vec<(&'static str, String)> = Vec::new();
+    if let Ok(mut bing_shop) = url::Url::parse("https://www.bing.com/shop") {
+        bing_shop.query_pairs_mut().append_pair("q", &query);
+        targets.push(("Bing Shopping", bing_shop.to_string()));
+    }
+    if !store.contains("ebay.") {
+        if let Ok(mut ebay) = url::Url::parse("https://www.ebay.com/sch/i.html") {
+            ebay.query_pairs_mut()
+                .append_pair("_nkw", &query)
+                .append_pair("_sop", "15")
+                .append_pair("LH_BIN", "1");
+            targets.push(("eBay", ebay.to_string()));
+        }
+    }
+    for (label, target_url) in targets {
+        crate::search_stop::check()?;
+        let step = report.step() + 1;
+        report.send(
+            "searching",
+            format!("Checking {label} for “{query}”"),
+            label,
+            "",
+            |_| {},
+        );
+        let Some(reader) = readers.first() else {
+            break;
+        };
+        let page = reader.read_with_script(&target_url, READ_TIMEOUT, Some(AGGREGATOR_SCRIPT));
+        match page {
+            Ok(page) => {
+                out.pages_read += 1;
+                let parsed = parse_aggregator_items(
+                    &page.html,
+                    &page.extra,
+                    label,
+                    page_url,
+                    current_price,
+                    current_currency,
+                    name,
+                );
+                let count = parsed.sources.len() + parsed.offers.len();
+                for s in parsed.sources {
+                    if !out.sources.iter().any(|kept| same_url(&kept.url, &s.url)) {
+                        out.sources.push(s);
+                    }
+                }
+                for o in parsed.offers {
+                    if !out.offers.iter().any(|kept| same_url(&kept.url, &o.url)) {
+                        out.offers.push(o);
+                    }
+                }
+                report.send(
+                    "searching",
+                    format!("{label}: {count} merchant listings"),
+                    label,
+                    if count > 0 { "ok" } else { "empty" },
+                    |progress| progress.step = step,
+                );
+            }
+            Err(error) if crate::search_stop::is_stopped(&error) => {
+                return Err(crate::search_stop::STOPPED.into());
+            }
+            Err(_) => {
+                report.send(
+                    "searching",
+                    format!("{label} asked for a check"),
+                    label,
+                    "blocked",
+                    |progress| progress.step = step,
+                );
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn parse_aggregator_items(
+    html: &str,
+    extra: &serde_json::Value,
+    label: &str,
+    page_url: &str,
+    current_price: Option<f64>,
+    current_currency: &str,
+    name: &str,
+) -> Aggregated {
+    let mut out = Aggregated {
+        sources: Vec::new(),
+        offers: Vec::new(),
+        pages_read: 0,
+    };
+    let mut raw_items: Vec<(String, String, String, String, String, String, String)> = Vec::new();
+    if let Some(items) = extra.as_array() {
+        for item in items {
+            let url = field(item, "url");
+            let title = field(item, "title");
+            let price_text = field(item, "priceText");
+            let seller = field(item, "seller");
+            let shipping_text = field(item, "shippingText");
+            let condition_text = field(item, "conditionText");
+            let image_url = field(item, "imageUrl");
+            if !url.is_empty() && !title.is_empty() && !price_text.is_empty() {
+                raw_items.push((
+                    url,
+                    title,
+                    price_text,
+                    seller,
+                    shipping_text,
+                    condition_text,
+                    image_url,
+                ));
+            }
+        }
+    }
+    if raw_items.is_empty() && label == "eBay" {
+        for block in parse_ebay_html(html, 12) {
+            raw_items.push(block);
+        }
+    }
+    let current_host = store_host(page_url);
+    for (raw_url, title, price_text, seller, shipping_text, condition_text, image_url) in raw_items
+    {
+        let url = bing_target(&raw_url).unwrap_or(raw_url);
+        let Some(host) = store_host(&url) else {
+            continue;
+        };
+        if same_url(&url, page_url) || Some(host.clone()) == current_host {
+            continue;
+        }
+        let Some(price) = snippet_price(&price_text) else {
+            continue;
+        };
+        let currency = currency_hint(&price_text);
+        let mismatch = variant_mismatch(name, &title);
+        if mismatch {
+            continue;
+        }
+        let shipping_lower = shipping_text.to_ascii_lowercase();
+        let (shipping, shipping_cost) = if shipping_lower.contains("free") {
+            ("Free shipping".to_string(), Some(0.0))
+        } else if let Some(cost) = snippet_price(&shipping_text) {
+            (format!("+${cost:.2} shipping"), Some(cost))
+        } else {
+            (String::new(), None)
+        };
+        let condition = prices::condition_hint(&format!("{title} {condition_text}"), "");
+        let lower = currencies_compatible(&currency, current_currency)
+            && current_price.is_some_and(|current| price < current);
+        let store_name = if !host.contains("bing.com") {
+            host.clone()
+        } else if !seller.is_empty() {
+            seller.clone()
+        } else {
+            host.clone()
+        };
+        if !host.contains("bing.com") {
+            out.sources.push(SearchResult {
+                title: title.clone(),
+                url: url.clone(),
+                snippet: format!("{price_text} {shipping}").trim().to_string(),
+            });
+        }
+        out.offers.push(Offer {
+            store: store_name,
+            price: Some(price),
+            currency,
+            url,
+            note: format!("Via {label}"),
+            verified: false,
+            variant_mismatch: false,
+            shipping,
+            image_url,
+            lower,
+            title,
+            availability: String::new(),
+            condition,
+            shipping_cost,
+            out_of_stock: false,
+        });
+    }
+    out
+}
+
+fn parse_ebay_html(
+    html: &str,
+    limit: usize,
+) -> Vec<(String, String, String, String, String, String, String)> {
+    let mut out = Vec::new();
+    let mut offset = 0;
+    while out.len() < limit {
+        let Some(found) = html[offset..].find("s-item__title") else {
+            break;
+        };
+        let at = offset + found;
+        let block_start = html[..at].rfind("<li").unwrap_or(at);
+        let block_end = html[at..]
+            .find("</li>")
+            .map(|len| at + len)
+            .unwrap_or(html.len());
+        let block = &html[block_start..block_end];
+        offset = at + 13;
+        let Some(url) = first_href(block) else {
+            continue;
+        };
+        let title = marked_text(block, "s-item__title").unwrap_or_default();
+        if title.is_empty() || title.to_ascii_lowercase().starts_with("shop on ebay") {
+            continue;
+        }
+        let price_text = marked_text(block, "s-item__price").unwrap_or_default();
+        let shipping_text = marked_text(block, "s-item__shipping").unwrap_or_default();
+        let condition_text = marked_text(block, "SECONDARY_INFO").unwrap_or_default();
+        if !price_text.is_empty() {
+            out.push((
+                url,
+                title,
+                price_text,
+                "ebay.com".into(),
+                shipping_text,
+                condition_text,
+                String::new(),
+            ));
+        }
+    }
+    out
+}
+
+fn append_unverified_offers(
+    offers: &mut Vec<Offer>,
+    aggregator_offers: &[Offer],
+    sources: &[SearchResult],
+    page_url: &str,
+    current_price: Option<f64>,
+    current_currency: &str,
+    name: &str,
+) {
+    let mut added = 0usize;
+    for agg in aggregator_offers {
+        if added >= 6 {
+            break;
+        }
+        if same_url(&agg.url, page_url)
+            || offers
+                .iter()
+                .any(|kept| same_url(&kept.url, &agg.url) || (!agg.store.is_empty() && kept.store == agg.store))
+        {
+            continue;
+        }
+        offers.push(agg.clone());
+        added += 1;
+    }
+    for source in sources {
+        if added >= 6 {
+            break;
+        }
+        let Some(host) = store_host(&source.url) else {
+            continue;
+        };
+        if same_url(&source.url, page_url)
+            || offers
+                .iter()
+                .any(|kept| same_url(&kept.url, &source.url) || kept.store == host)
+        {
+            continue;
+        }
+        let Some(price) = snippet_price(&source.snippet).or_else(|| snippet_price(&source.title))
+        else {
+            continue;
+        };
+        if variant_mismatch(name, &source.title) {
+            continue;
+        }
+        let currency = currency_hint(&format!("{} {}", source.title, source.snippet));
+        let lower = currencies_compatible(&currency, current_currency)
+            && current_price.is_some_and(|current| price < current);
+        offers.push(Offer {
+            store: host,
+            price: Some(price),
+            currency,
+            url: source.url.clone(),
+            note: "From search snippet".into(),
+            verified: false,
+            variant_mismatch: false,
+            shipping: String::new(),
+            image_url: String::new(),
+            lower,
+            title: source.title.clone(),
+            availability: String::new(),
+            condition: prices::condition_hint(&source.title, ""),
+            shipping_cost: None,
+            out_of_stock: false,
+        });
+        added += 1;
+    }
 }
 
 fn picked_urls(reply: &serde_json::Value, sources: &[SearchResult]) -> Vec<SearchResult> {
@@ -1799,13 +2584,14 @@ fn ai_pick(
         .map(|(kind, value)| format!("{kind} {value}"))
         .unwrap_or_else(|| "none".into());
     let mut results = String::new();
-    for (index, result) in sources.iter().take(24).enumerate() {
+    for (index, result) in sources.iter().take(45).enumerate() {
+        let snippet: String = result.snippet.chars().take(140).collect();
         results.push_str(&format!(
             "[{}] {}\nURL: {}\n{}\n\n",
             index + 1,
             result.title,
             result.url,
-            result.snippet
+            snippet
         ));
     }
     let prompt = format!(
@@ -2317,7 +3103,7 @@ mod tests {
         assert_eq!(searched.results.len(), 1);
         assert_eq!(searched.results[0].url, "https://other.test/mug");
         assert_eq!(searched.skipped, vec!["DuckDuckGo".to_string()]);
-        assert_eq!(searched.engine, Some("Bing"));
+        assert_eq!(searched.engine.as_deref(), Some("Bing"));
     }
 
     #[test]
@@ -2356,7 +3142,7 @@ mod tests {
             "site:retailmenot.com katinusa.com",
             &[("Bing", &junk), ("Brave", &real)],
         );
-        assert_eq!(searched.engine, Some("Brave"));
+        assert_eq!(searched.engine.as_deref(), Some("Brave"));
         assert_eq!(searched.results[0].url, "https://coupons.test/katinusa");
         assert!(super::query_terms("0012345678905").is_empty());
     }
@@ -2460,5 +3246,90 @@ mod tests {
         assert!(!accept_confirmed_price(16.0, Some(14.0)));
         assert!(accept_confirmed_price(9.5, Some(14.0)));
         assert!(!accept_confirmed_price(0.0, Some(14.0)));
+    }
+
+    #[test]
+    fn multi_engine_merges_and_deduplicates_results() {
+        let a = || {
+            Ok(vec![
+                SearchResult {
+                    title: "Blue Mug A".into(),
+                    url: "https://a.test/mug?utm_source=1".into(),
+                    snippet: "$9.99".into(),
+                },
+                SearchResult {
+                    title: "Blue Mug B".into(),
+                    url: "https://b.test/mug".into(),
+                    snippet: "$10.50".into(),
+                },
+            ])
+        };
+        let b = || {
+            Ok(vec![
+                SearchResult {
+                    title: "Blue Mug A dup".into(),
+                    url: "https://www.a.test/mug".into(),
+                    snippet: "$9.99".into(),
+                },
+                SearchResult {
+                    title: "Blue Mug C".into(),
+                    url: "https://c.test/mug".into(),
+                    snippet: "$8.99".into(),
+                },
+            ])
+        };
+        let blocked = || Err("captcha".to_string());
+        let merged = super::combine_engines_multi(
+            "Blue Mug price",
+            &[("DuckDuckGo", &a), ("Bing", &b), ("Brave", &blocked)],
+        );
+        assert_eq!(merged.results.len(), 3);
+        assert_eq!(merged.engine.as_deref(), Some("DuckDuckGo + Bing"));
+        assert_eq!(merged.skipped, vec!["Brave"]);
+    }
+
+    #[test]
+    fn compare_prices_skips_coupon_queries_and_concises_titles() {
+        let concise = super::concise_name(
+            "WH-1000XM5 Wireless Industry Leading Noise Canceling Headphones (Black, 2025) - Amazon.com",
+            "Sony",
+        );
+        assert!(concise.starts_with("Sony "));
+        assert!(!concise.contains("Amazon"));
+        assert!(!concise.contains("Black, 2025"));
+
+        let queries = build_queries(
+            "Sony WH-1000XM5 Wireless Headphones",
+            "amazon.com",
+            &crate::prices::ProductFacts::default(),
+            &[],
+            12,
+        );
+        assert!(queries.iter().all(|q| !q.contains("coupon")));
+    }
+
+    #[test]
+    fn non_store_results_and_currency_mismatch_are_handled() {
+        assert!(super::is_non_store_result(&SearchResult {
+            title: "Sony WH-1000XM5 Review".into(),
+            url: "https://www.rtings.com/headphones/reviews/sony/wh-1000xm5".into(),
+            snippet: "Great headphones".into(),
+        }));
+        assert!(super::currencies_compatible("USD", ""));
+        assert!(super::currencies_compatible("USD", "usd"));
+        assert!(!super::currencies_compatible("GBP", "USD"));
+        assert!(super::code_tokens("Use SAVE-20 or VIP_15").contains(&"SAVE-20".to_string()));
+        assert!(super::code_tokens("Use SAVE-20 or VIP_15").contains(&"VIP_15".to_string()));
+    }
+
+    #[test]
+    fn ebay_html_listings_are_parsed() {
+        let html = r#"<ul><li class="s-item"><a href="https://www.ebay.com/itm/123">View</a><div class="s-item__title">Blue Ceramic Mug 12oz</div><span class="s-item__price">$11.99</span><span class="s-item__shipping">Free shipping</span><span class="SECONDARY_INFO">Open box</span></li></ul>"#;
+        let parsed = super::parse_ebay_html(html, 5);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].0, "https://www.ebay.com/itm/123");
+        assert_eq!(parsed[0].2, "$11.99");
+        assert_eq!(parsed[0].4, "Free shipping");
+        assert_eq!(parsed[0].5, "Open box");
     }
 }

@@ -2436,7 +2436,10 @@ pub fn step_label(step: &FlowStep, vars: &BTreeMap<String, String>) -> String {
             if step.note.trim().is_empty() {
                 format!("Desktop {verb} at {place}")
             } else {
-                format!("Desktop {verb} in {} at {place}", clip(step.note.trim(), 40))
+                format!(
+                    "Desktop {verb} in {} at {place}",
+                    clip(step.note.trim(), 40)
+                )
             }
         }
         "desktopDrag" => "Desktop drag".into(),
