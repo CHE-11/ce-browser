@@ -71,6 +71,7 @@ mod sync_conflicts;
 mod system;
 mod tab_sleep;
 mod tabs;
+mod text_rewrite;
 mod thumbnails;
 mod tools;
 mod undo;
@@ -621,6 +622,13 @@ async fn close_popup(app: AppHandle, webview: Webview, scope: Option<String>) {
         // inside it whose labels (`ui`, `tab-3`) differ from the window's.
         _ if popup::is_popup_label(label) => popup::close_all(&app, label, true),
         _ => popup::close_all(&app, webview.window().label(), true),
+    }
+}
+
+#[tauri::command]
+async fn set_popup_pinned(app: AppHandle, webview: Webview, pinned: bool) {
+    if popup::is_popup_label(webview.label()) {
+        popup::set_pinned(&app, webview.label(), pinned);
     }
 }
 
@@ -1604,6 +1612,47 @@ fn save_password_settings(
 #[tauri::command]
 fn copy_text(text: String) -> Result<(), String> {
     ocr::copy_text(&text)
+}
+
+#[tauri::command]
+fn clipboard_text() -> Result<String, String> {
+    ocr::read_text()
+}
+
+#[tauri::command]
+fn rewrite_settings(app: AppHandle) -> text_rewrite::RewriteSettings {
+    text_rewrite::get(&app)
+}
+
+#[tauri::command]
+fn save_rewrite_settings(
+    app: AppHandle,
+    settings: text_rewrite::RewriteSettings,
+) -> Result<text_rewrite::RewriteSettings, String> {
+    text_rewrite::save(&app, settings)
+}
+
+#[tauri::command]
+async fn rewrite_text(
+    app: AppHandle,
+    text: String,
+    formality: String,
+    format: String,
+    model: Option<String>,
+    context: Option<Vec<text_rewrite::RewriteContext>>,
+) -> Result<String, String> {
+    let model = model.unwrap_or_default();
+    let context = context.unwrap_or_default();
+    blocking(move || text_rewrite::run(&app, &text, &formality, &format, &model, &context)).await
+}
+
+#[tauri::command]
+async fn rewrite_page_context(
+    app: AppHandle,
+    id: u32,
+    selection: bool,
+) -> Result<text_rewrite::RewriteContext, String> {
+    blocking(move || text_rewrite::page_context(&app, id, selection)).await
 }
 
 #[tauri::command]
@@ -3832,6 +3881,7 @@ pub fn run() {
             open_popup,
             close_popup,
             popup_measured,
+            set_popup_pinned,
             resize_popup,
             popup_current,
             capture_page_png,
@@ -3957,6 +4007,11 @@ pub fn run() {
             password_settings,
             save_password_settings,
             copy_text,
+            clipboard_text,
+            rewrite_settings,
+            save_rewrite_settings,
+            rewrite_text,
+            rewrite_page_context,
             show_notice,
             reading_stats,
             network_speed,

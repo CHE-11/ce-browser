@@ -11,6 +11,7 @@ import {
   ImageDown,
   ListTree,
   Palette,
+  PenLine,
   Route,
   SwatchBook,
   Type,
@@ -177,6 +178,13 @@ export const BUILTIN_TOOLS: BuiltinTool[] = [
     name: "Password",
     description: "Generate a password.",
     icon: KeyRound,
+  },
+  {
+    id: "rewrite",
+    name: "Rewrite",
+    description: "Rewrite the copied text with AI in a tone and format you pick.",
+    icon: PenLine,
+    anywhere: true,
   },
   {
     id: "shopping",

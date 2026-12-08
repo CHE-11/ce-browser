@@ -109,6 +109,10 @@ import type {
   HistoryItem,
   Keyword,
   PasswordSettings,
+  RewriteContext,
+  RewriteFormality,
+  RewriteFormat,
+  RewriteSettings,
   ShortcutBinding,
   PageCaptureResult,
   PageMedia,
@@ -512,6 +516,29 @@ export function savePasswordSettings(settings: PasswordSettings) {
 
 export function copyText(text: string) {
   return invoke<void>("copy_text", { text });
+}
+
+/** The text on the Windows clipboard. Rejects when it holds no text. */
+export function clipboardText() {
+  return invoke<string>("clipboard_text");
+}
+
+export function rewriteSettings() {
+  return invoke<RewriteSettings>("rewrite_settings");
+}
+
+export function saveRewriteSettings(settings: RewriteSettings) {
+  return invoke<RewriteSettings>("save_rewrite_settings", { settings });
+}
+
+/** Rewrites `text` with the active AI provider in the chosen tone and format. A blank `model` uses the one from Settings. */
+export function rewriteText(text: string, formality: RewriteFormality, format: RewriteFormat, model: string, context: RewriteContext[]) {
+  return invoke<string>("rewrite_text", { text, formality, format, model, context });
+}
+
+/** The text of tab `id`, or the text selected in it, as context for Rewrite. */
+export function rewritePageContext(id: number, selection: boolean) {
+  return invoke<RewriteContext>("rewrite_page_context", { id, selection });
 }
 
 export function showNotice(message: string) {
@@ -1322,6 +1349,11 @@ export function openPopup(kind: PopupKind, anchor: PopupAnchor, options: PopupOp
 /** Closes every popup of this window. */
 export function closePopup() {
   return invoke<void>("close_popup");
+}
+
+/** Keeps the calling popup open when focus leaves it. Escape or its own close still close it. */
+export function setPopupPinned(pinned: boolean) {
+  return invoke<void>("set_popup_pinned", { pinned });
 }
 
 /** Closes the popup this page is in and the submenus opened from it. */

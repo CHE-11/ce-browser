@@ -36,6 +36,7 @@ import { PageControlsPopover } from "../../built_in_extensions/page-controls/Pag
 import { PasswordPopover } from "../../built_in_extensions/password/Password";
 import { PrintPdfPopover } from "../../built_in_extensions/print-to-pdf/PrintPdfPopover";
 import { ReadingPopover } from "../../built_in_extensions/reading/Reading";
+import { RewritePopover } from "../../built_in_extensions/rewrite/RewritePopover";
 import { SavedPrompt } from "../../built_in_extensions/shopping/SavedPrompt";
 import { SelectionTranslatePopover } from "../../built_in_extensions/translate/SelectionTranslate";
 import { TranslatePopover } from "../../built_in_extensions/translate/Translate";
@@ -264,6 +265,8 @@ function PopupContent({ popup, params }: PopupPageProps) {
       return <TranslatePopover params={params} />;
     case "password":
       return <PasswordPopover />;
+    case "rewrite":
+      return <RewritePopover params={params} />;
     case "reading":
       return <ReadingPopover params={params} />;
     case "extension-pin":

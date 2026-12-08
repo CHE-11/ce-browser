@@ -205,6 +205,8 @@ struct Level {
     size: Option<(f64, f64)>,
     shown: bool,
     ext_url: Option<String>,
+    /// The popup asked to stay open when focus leaves it. Escape or its own close still close it.
+    pinned: bool,
 }
 
 impl Level {
@@ -880,6 +882,7 @@ fn open_at(
                 size: None,
                 shown: false,
                 ext_url: ext_url.as_ref().map(|url| url.as_str().to_string()),
+                pinned: false,
             });
         }
     });
@@ -1596,6 +1599,21 @@ fn point_on_anchor(anchor: Bounds, x: f64, y: f64) -> bool {
         && y < anchor.bottom() + SLOP
 }
 
+/// Keeps popup `label` open when focus leaves it, or lets a blur close it again.
+pub fn set_pinned(app: &AppHandle, label: &str, pinned: bool) {
+    let window = owner_of(label);
+    with(app, |state| {
+        let level = state
+            .stacks
+            .get_mut(&window)?
+            .levels
+            .iter_mut()
+            .find(|level| level.label == label)?;
+        level.pinned = pinned;
+        Some(())
+    });
+}
+
 /// A popup's page lost focus. The stack closes unless focus went to another of its windows.
 /// Popups that never took focus, like the omnibox, are closed by whoever opened them.
 pub fn lost_focus(app: &AppHandle, label: &str) {
@@ -1603,7 +1621,10 @@ pub fn lost_focus(app: &AppHandle, label: &str) {
     let watched = with(app, |state| {
         let stack = state.stacks.get(&window)?;
         let first = stack.levels.first()?;
-        (first.focus && stack.levels.iter().any(|level| level.label == label)).then_some(())
+        (first.focus
+            && !stack.levels.iter().any(|level| level.pinned)
+            && stack.levels.iter().any(|level| level.label == label))
+        .then_some(())
     });
     if watched.is_none() {
         return;
@@ -1639,6 +1660,7 @@ fn close_unless_focused(app: &AppHandle, window: String) {
             state
                 .stacks
                 .get(&window)
+                .filter(|stack| !stack.levels.iter().any(|level| level.pinned))
                 .map(|stack| {
                     stack
                         .levels

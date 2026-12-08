@@ -143,6 +143,7 @@ function toolReplacesPalette(id: string, hasTab: boolean) {
     case "theme-picker":
     case "style-picker":
     case "network-speed":
+    case "rewrite":
       return true;
     default:
       return hasTab;
@@ -286,6 +287,9 @@ export function CommandPalette() {
         }
         if (tool.id === "rewrites") {
           return createTab("ce://rewrites");
+        }
+        if (tool.id === "rewrite") {
+          return openHere(tool.id, active ? tabParams(active) : "");
         }
         if (
           tool.id === "font-picker" ||

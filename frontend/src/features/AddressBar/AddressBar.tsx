@@ -1114,7 +1114,7 @@ export function AddressBar({ snapshot, bookmarks, downloads, history, extensions
 
   const toolbarExtensions = extensions.filter((extension) => extension.enabled);
   const hostIds = hostToolbarIds(useHostExtensions().extensions);
-  const { address: addressExtensions, ab: fieldExtensions, all: toolbarOrderIds } = splitToolbar(settings, [
+  const { address: addressExtensions, ab: fieldExtensions, tools: secondaryExtensions, all: toolbarOrderIds } = splitToolbar(settings, [
     ...toolbarExtensions.map((extension) => extension.id),
     ...hostIds,
   ]);
@@ -1444,6 +1444,7 @@ export function AddressBar({ snapshot, bookmarks, downloads, history, extensions
 
       <AddressBarExtensions
         addressExtensions={addressExtensions}
+        hasSecondaryExtensions={secondaryExtensions.length > 0}
         toolbarExtensions={toolbarExtensions}
         activeTab={activeTab}
         settings={settings}

@@ -854,6 +854,7 @@ export type PopupKind =
   | "network-speed"
   | "translate"
   | "password"
+  | "rewrite"
   | "reading"
   | "toast"
   | "tab-search"
@@ -1618,6 +1619,27 @@ export type PasswordSettings = {
   avoidAmbiguous: boolean;
   /** Characters to leave out, separated by commas. */
   exclude: string;
+};
+
+export type RewriteFormality = "business" | "formal" | "neutral" | "informal";
+
+export type RewriteFormat = "concise" | "detailed" | "bullets" | "shorter";
+
+/** Presets last picked in the Rewrite popover. */
+export type RewriteSettings = {
+  formality: RewriteFormality;
+  format: RewriteFormat;
+  /** Model id from the active provider. Blank uses the model from Settings. */
+  model: string;
+};
+
+export type RewriteContextKind = "note" | "page" | "selection";
+
+/** Background attached to a rewrite. The model reads it but only rewrites the main text. */
+export type RewriteContext = {
+  kind: RewriteContextKind;
+  label: string;
+  text: string;
 };
 
 export type Keyword = {

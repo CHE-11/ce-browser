@@ -80,6 +80,51 @@ pub fn copy_text(text: &str) -> Result<(), String> {
     }])
 }
 
+/// The text on the Windows clipboard. Another app can hold the clipboard for a moment, so
+/// opening it is retried briefly.
+pub fn read_text() -> Result<String, String> {
+    use windows::Win32::Foundation::HGLOBAL;
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+    };
+    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    use windows::Win32::System::Ole::CF_UNICODETEXT;
+    const EMPTY: &str = "Copy some text first.";
+    let format = u32::from(CF_UNICODETEXT.0);
+    unsafe {
+        let mut opened = OpenClipboard(None).is_ok();
+        for _ in 0..5 {
+            if opened {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            opened = OpenClipboard(None).is_ok();
+        }
+        if !opened {
+            return Err("The clipboard is busy. Try again.".into());
+        }
+        let result = (|| {
+            if IsClipboardFormatAvailable(format).is_err() {
+                return Err(EMPTY.to_string());
+            }
+            let handle = GetClipboardData(format).map_err(|_| EMPTY.to_string())?;
+            let memory = HGLOBAL(handle.0);
+            let pointer = GlobalLock(memory);
+            if pointer.is_null() {
+                return Err(EMPTY.to_string());
+            }
+            let units = GlobalSize(memory) / 2;
+            let wide = std::slice::from_raw_parts(pointer.cast::<u16>(), units);
+            let end = wide.iter().position(|unit| *unit == 0).unwrap_or(units);
+            let text = String::from_utf16_lossy(&wide[..end]);
+            let _ = GlobalUnlock(memory);
+            Ok(text)
+        })();
+        let _ = CloseClipboard();
+        result
+    }
+}
+
 /// Copies `url` as plain text and as an HTML link labeled with `title`.
 ///
 /// A rich-text paste shows the title. A plain paste, including the address bar, still gets the URL.

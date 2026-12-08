@@ -9,6 +9,7 @@ import { PasswordButton } from "./password/Password";
 import { MediaHubButton } from "./media/MediaHubButton";
 import { PrintPdfButton } from "./print-to-pdf/PrintPdfButton";
 import { ReadingButton } from "./reading/Reading";
+import { RewriteButton } from "./rewrite/RewriteButton";
 import { ShoppingButton } from "./shopping/ShoppingButton";
 import { TranslateButton } from "./translate/Translate";
 import { WhatRunsButton } from "./what-runs/WhatRunsButton";
@@ -75,6 +76,8 @@ export function ToolbarIcon({ id, activeTab, settings }: { id: string; activeTab
       return <PasswordButton activeTab={activeTab} />;
     case "shopping":
       return <ShoppingButton activeTab={activeTab} />;
+    case "rewrite":
+      return <RewriteButton activeTab={activeTab} />;
     case "reading":
       return <ReadingButton activeTab={activeTab} />;
     case "agent":

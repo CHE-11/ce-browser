@@ -8,6 +8,7 @@ import { ToolbarEntry } from "../Extensions/ExtensionsToolbar";
 
 type AddressBarExtensionsProps = {
   addressExtensions: string[];
+  hasSecondaryExtensions: boolean;
   toolbarExtensions: ExtensionInfo[];
   activeTab: TabInfo | undefined;
   settings: BrowserSettings | null;
@@ -16,6 +17,7 @@ type AddressBarExtensionsProps = {
 
 export function AddressBarExtensions({
   addressExtensions,
+  hasSecondaryExtensions,
   toolbarExtensions,
   activeTab,
   settings,
@@ -100,19 +102,21 @@ export function AddressBarExtensions({
           onDragEnd={clearDrag}
         />
       ))}
-      <IconButton
-        id="address-secondary-toolbar"
-        label={
-          toolsOpen
-            ? "Hide secondary extensions toolbar (Ctrl+Shift+T)"
-            : "Show secondary extensions toolbar (Ctrl+Shift+T)"
-        }
-        active={toolsOpen}
-        disabled={!settings}
-        onClick={toggleToolsToolbar}
-      >
-        <PanelRight id="address-secondary-toolbar-icon" aria-hidden />
-      </IconButton>
+      {hasSecondaryExtensions ? (
+        <IconButton
+          id="address-secondary-toolbar"
+          label={
+            toolsOpen
+              ? "Hide secondary extensions toolbar (Ctrl+Shift+T)"
+              : "Show secondary extensions toolbar (Ctrl+Shift+T)"
+          }
+          active={toolsOpen}
+          disabled={!settings}
+          onClick={toggleToolsToolbar}
+        >
+          <PanelRight id="address-secondary-toolbar-icon" aria-hidden />
+        </IconButton>
+      ) : null}
       <IconButton
         id="address-extensions-page"
         label="Extensions"
