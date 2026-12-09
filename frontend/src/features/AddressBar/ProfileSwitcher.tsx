@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Check, Plus, Settings } from "lucide-react";
+import { Check, Plus, Settings, VenetianMask } from "lucide-react";
 import type { BrowserProfile } from "@type/browser";
 import { Menu, MenuItem, MenuSeparator } from "@/components/Menu";
 import { PopupFrame } from "@/components/PopupFrame";
@@ -59,10 +59,13 @@ export function ProfileSwitcher() {
     void createTab(`ce://settings?focus=${encodeURIComponent(focus)}`).finally(() => void closeThisPopup());
   };
 
+  const stored = (profiles ?? []).filter((profile) => !profile.ephemeral);
+  const guest = (profiles ?? []).find((profile) => profile.ephemeral);
+
   return (
     <PopupFrame id="profile-switcher" width="menu" ready={profiles !== null}>
       <Menu id="profile-switcher-menu" label="Profiles">
-        {(profiles ?? []).map((profile) => (
+        {stored.map((profile) => (
           <button
             key={profile.id}
             id={`profile-switcher-${profile.id}`}
@@ -94,6 +97,35 @@ export function ProfileSwitcher() {
             ) : null}
           </button>
         ))}
+        {stored.length > 0 ? <MenuSeparator id="profile-switcher-guest-separator" /> : null}
+        <button
+          id="profile-switcher-guest"
+          type="button"
+          role="menuitem"
+          data-label="Guest"
+          aria-current={guest?.current ? "true" : undefined}
+          disabled={opening !== null}
+          title="Private window. Extensions, history, and site data are discarded when it closes."
+          className={cn(
+            "flex w-full items-center gap-2.5 rounded-lg text-left text-zinc-100 hover:bg-zinc-800 disabled:opacity-40",
+            menuRowClass,
+            focusRow,
+            guest?.current && "bg-zinc-800",
+          )}
+          onClick={() => (guest?.current ? void closeThisPopup() : open("guest"))}
+        >
+          <VenetianMask id="profile-switcher-guest-icon" className="size-5 shrink-0 text-violet-300" aria-hidden />
+          <span id="profile-switcher-guest-name" className="min-w-0 flex-1 truncate">
+            Guest
+          </span>
+          {guest?.current ? (
+            <Check id="profile-switcher-guest-check" className="size-3.5 shrink-0 text-violet-300" aria-hidden />
+          ) : (
+            <span id="profile-switcher-guest-note" className="shrink-0 text-xs text-zinc-500">
+              Private
+            </span>
+          )}
+        </button>
         <MenuSeparator id="profile-switcher-separator" />
         <MenuItem
           id="profile-switcher-new"

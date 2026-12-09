@@ -91,6 +91,9 @@ pub fn init(app: &AppHandle) {
 }
 
 pub fn schedule(app: &AppHandle) {
+    if crate::guest::active() {
+        return;
+    }
     let Some(saver) = app.try_state::<SessionSaver>() else {
         return;
     };
@@ -100,12 +103,18 @@ pub fn schedule(app: &AppHandle) {
 }
 
 pub fn save_now(app: &AppHandle) -> Result<(), String> {
+    if crate::guest::active() {
+        return Ok(());
+    }
     save_session(app, false)
 }
 
 /// Writes the session even when no tabs are open. Closing the last window from its
 /// last tab uses this so the next start does not bring those tabs back.
 pub fn save_cleared(app: &AppHandle) -> Result<(), String> {
+    if crate::guest::active() {
+        return Ok(());
+    }
     save_session(app, true)
 }
 
@@ -162,7 +171,9 @@ pub fn shutdown(app: &AppHandle) {
     crate::automation::panel::close_console_window(app);
     crate::page_errors::note_exiting();
     crate::undo::finish_all(app);
-    let _ = save_now(app);
+    if !crate::guest::active() {
+        let _ = save_now(app);
+    }
     crate::placement::flush(app);
     crate::status::flush(app);
     if let Some(saver) = app.try_state::<SessionSaver>() {

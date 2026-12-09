@@ -25,6 +25,7 @@ mod favicons;
 mod file_lock;
 mod files;
 mod find;
+mod guest;
 mod hang_guard;
 mod history;
 mod history_index;
@@ -3658,9 +3659,13 @@ pub fn run() {
             let handle = app.handle().clone();
             debug::init(&handle);
             hang_guard::init(&handle);
-            sync::attach(&handle);
+            if guest::requested() {
+                sync::attach_readonly(&handle);
+            } else {
+                sync::attach(&handle);
+            }
             profiles::init(&handle);
-            if !tauri::is_dev() {
+            if !tauri::is_dev() && !guest::active() {
                 let moved_from = update::record_exe(&handle);
                 let data_root = paths::data_root(&handle);
                 std::thread::spawn(move || profiles::repair_shortcuts(moved_from, &data_root));
@@ -3698,13 +3703,25 @@ pub fn run() {
             system::start(&handle);
             automation::desktop_hud::start(&handle);
             update::start(&handle);
-            prices::start(&handle);
-            extension_store::start(&handle);
-            automation::agent::init(&handle);
-            automation::mcp::init(&handle);
-            automation::scheduler::init(&handle);
+            if !guest::active() {
+                prices::start(&handle);
+                extension_store::start(&handle);
+                automation::agent::init(&handle);
+                automation::mcp::init(&handle);
+                automation::scheduler::init(&handle);
+            }
 
             tauri::async_runtime::spawn(async move {
+                if guest::active() {
+                    if let Err(error) = tabs::create_tab(&handle, None, false, None) {
+                        eprintln!("guest: {error}");
+                    }
+                    if let Err(error) = tabs::ensure_bookmarks_host(&handle, tabs::WINDOW) {
+                        eprintln!("bookmarks: {error}");
+                    }
+                    system::apply_launch(&handle);
+                    return;
+                }
                 if let Err(error) = session::restore(&handle) {
                     eprintln!("session restore: {error}");
                     if let Err(error) = tabs::ensure_bookmarks_host(&handle, tabs::WINDOW) {
@@ -4296,8 +4313,13 @@ pub fn run() {
             debug::debug_paths,
             debug::debug_reveal_path
         ])
-        .run(context)
-        .expect("error while running tauri application");
+        .build(context)
+        .expect("error while running tauri application")
+        .run(|_app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                guest::cleanup();
+            }
+        });
 }
 
 /// Debug builds get their own single-instance id and WebView2 folder. Settings stay in the

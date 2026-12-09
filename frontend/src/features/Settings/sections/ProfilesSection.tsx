@@ -14,6 +14,7 @@ import {
   listProfileIcons,
   listProfiles,
   openProfile,
+  storedProfiles,
   pickProfileIcon,
   pinProfileTaskbar,
   saveProfileShortcut,
@@ -127,7 +128,8 @@ export function ProfilesSection({ settings, query, onError, onMatch, revision }:
     };
   }, [onError, revision, settings.syncFolder]);
 
-  const pending = profiles.find((profile) => profile.id === pendingDelete);
+  const stored = storedProfiles(profiles);
+  const pending = stored.find((profile) => profile.id === pendingDelete);
   const confirmText = pendingDelete
     ? `Remove ${pending?.name ?? "this profile"}? Its bookmarks, history, extensions, settings, and Start menu item are deleted.`
     : "";
@@ -146,13 +148,14 @@ export function ProfilesSection({ settings, query, onError, onMatch, revision }:
     "Copy profile",
     "App settings",
     ...PROFILE_COPY_CHOICES.flatMap((choice) => [choice.label, choice.hint]),
-    ...profiles.flatMap((profile) => profileTerms(profile, profileIcons, iconColors, iconProfile === profile.id)),
+    ...stored.flatMap((profile) => profileTerms(profile, profileIcons, iconColors, iconProfile === profile.id)),
     confirmText,
     pendingDelete ? "Cancel" : "",
   );
   useReportMatch(section.id, visible, onMatch);
 
-  const currentName = profiles.find((profile) => profile.current)?.name || "profile";
+  const guestWindow = profiles.some((profile) => profile.current && profile.ephemeral);
+  const currentName = stored.find((profile) => profile.current)?.name || "profile";
 
   const chooseArchive = (mode: "export" | "import") => {
     onError(null);
@@ -230,7 +233,13 @@ export function ProfilesSection({ settings, query, onError, onMatch, revision }:
         </Button>
       </Row>
       <Row id="settings-profiles-archive" label={ARCHIVE_LABEL} hint={ARCHIVE_HINT} search={["Export", "Import", archiveNote ?? ""]}>
-        <Button id="settings-profiles-export" size="sm" disabled={profileWorking} onClick={() => chooseArchive("export")}>
+        <Button
+          id="settings-profiles-export"
+          size="sm"
+          disabled={profileWorking || guestWindow}
+          title={guestWindow ? "Guest isn't saved. Open one of your profiles to export it." : undefined}
+          onClick={() => chooseArchive("export")}
+        >
           Export
         </Button>
         <Button id="settings-profiles-import" size="sm" disabled={profileWorking} onClick={() => chooseArchive("import")}>
@@ -242,7 +251,7 @@ export function ProfilesSection({ settings, query, onError, onMatch, revision }:
           {archiveNote}
         </div>
       ) : null}
-      {profiles.map((profile) => (
+      {stored.map((profile) => (
         <ProfileCard
           key={profile.id}
           profile={profile}

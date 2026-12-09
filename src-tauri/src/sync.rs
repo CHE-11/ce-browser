@@ -172,7 +172,7 @@ struct ExtensionSig {
 }
 
 pub fn touch() {
-    if APPLYING.load(Ordering::Relaxed) {
+    if crate::guest::active() || APPLYING.load(Ordering::Relaxed) {
         return;
     }
     GENERATION.fetch_add(1, Ordering::Relaxed);
@@ -180,6 +180,9 @@ pub fn touch() {
 }
 
 pub fn configured(app: &AppHandle) -> bool {
+    if crate::guest::active() {
+        return false;
+    }
     paths::storage_root().is_some() || !settings::get(app).sync_folder.trim().is_empty()
 }
 
@@ -197,7 +200,7 @@ pub fn allow_close() {
 }
 
 pub fn start(app: &AppHandle) {
-    if STARTED.swap(true, Ordering::SeqCst) {
+    if crate::guest::active() || STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
     crate::sync_conflicts::prepare(app);
@@ -270,6 +273,21 @@ fn refuse_sync_change(profile_id: &str) -> Result<(), String> {
 
 /// Points profile storage at the sync folder already saved on this computer, and moves any
 /// profiles still sitting in app data into that folder.
+/// Points at the sync folder without moving profiles. Guest uses this so the profile list is
+/// current, and so startup does not rewrite the user's folders.
+pub fn attach_readonly(app: &AppHandle) {
+    let Some(folder) = saved_folder(app) else {
+        paths::set_storage_root(None);
+        return;
+    };
+    let path = PathBuf::from(folder);
+    if path.is_dir() {
+        paths::set_storage_root(Some(path));
+    } else {
+        paths::set_storage_root(None);
+    }
+}
+
 pub fn attach(app: &AppHandle) {
     let appdata = paths::root_data_dir(app);
     let moved = crate::profiles::migrate_layout(&appdata, true).unwrap_or_else(|error| {

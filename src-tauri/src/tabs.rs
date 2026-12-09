@@ -1303,11 +1303,14 @@ pub fn emit_tabs(app: &AppHandle) {
         let Some(window) = app.get_window(&chrome.label) else {
             continue;
         };
-        let title = chrome
+        let mut title = chrome
             .active_id
             .and_then(|id| snapshot.tabs.iter().find(|tab| tab.id == id))
             .map(|tab| format!("{} - ce-browser", tab.title))
             .unwrap_or_else(|| "ce-browser".to_string());
+        if crate::guest::active() {
+            title = format!("{title} — Guest");
+        }
         let _ = window.set_title(&crate::profiles::dev_window_title(&title));
     }
     let _ = app.emit("tabs-changed", &snapshot);
@@ -1333,7 +1336,9 @@ fn page_builder(app: &AppHandle, id: u32, label: &str, url: WebviewUrl) -> Webvi
         });
         (container, tab.info.ephemeral)
     });
-    if let Some(container) = container {
+    if !crate::guest::active()
+        && let Some(container) = container
+    {
         let dir = crate::privacy::container_dir(app, &container);
         devtools::suppress_welcome(&dir);
         let mut builder = WebviewBuilder::new(label, url)
@@ -1347,7 +1352,7 @@ fn page_builder(app: &AppHandle, id: u32, label: &str, url: WebviewUrl) -> Webvi
         return builder;
     }
     let mut builder = base_builder(app, label, url);
-    if ephemeral {
+    if ephemeral || crate::guest::active() {
         builder = builder.incognito(true);
     }
     builder
@@ -1382,7 +1387,7 @@ pub fn base_builder(app: &AppHandle, label: &str, url: WebviewUrl) -> WebviewBui
     let mut builder = WebviewBuilder::new(label, url)
         .additional_browser_args(&browser_args(&dir))
         .data_directory(dir)
-        .browser_extensions_enabled(true)
+        .browser_extensions_enabled(!crate::guest::active())
         .zoom_hotkeys_enabled(false);
     if let Some(environment) = any_ui(app).and_then(|ui| webview2::environment_of(&ui)) {
         builder = builder.with_environment(environment);
@@ -2699,7 +2704,7 @@ fn script_window(
         .decorations(true)
         .shadow(true)
         .focused(true)
-        .browser_extensions_enabled(true)
+        .browser_extensions_enabled(!crate::guest::active())
         .devtools(true)
         .with_environment(environment)
         .on_new_window(move |url, features| new_window(&host, None, url, features));
@@ -5368,7 +5373,7 @@ fn remember_visit(app: &AppHandle, id: u32) {
         let index = state.index_of(id)?;
         let tab = &state.tabs[index];
         // A restored or refreshed pin is not a visit, and neither is an InPrivate tab.
-        if tab.history_quiet || tab.info.ephemeral {
+        if tab.history_quiet || tab.info.ephemeral || crate::guest::active() {
             return None;
         }
         let title = if tab.title_ready {
@@ -5405,7 +5410,7 @@ pub fn update_favicon_image(app: &AppHandle, id: u32, page_url: &str, bytes: &[u
     if let Some(url) = crate::favicons::contrasted_data_url(bytes) {
         update_favicon(app, id, Some(url));
     }
-    if !is_ephemeral(app, id) {
+    if !is_ephemeral(app, id) && !crate::guest::active() {
         crate::favicons::remember(app, page_url, bytes);
     }
 }

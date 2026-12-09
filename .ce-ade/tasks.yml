@@ -1,0 +1,43 @@
+# Each task is a name, a shell command, and a color.
+# Set statusBar: true to keep that task on the status bar.
+# MCP servers for this project go in mcp.json next to this file.
+
+"Install Deps":
+  command: "pnpm install"
+  color: "#8fbce1"
+
+"Run Dev":
+  command: "pnpm tauri dev"
+  color: "#cef413"
+
+"Typescript Check":
+  command: "pnpm ts:check"
+  color: "#16c498"
+
+"Bump":
+  command: "pnpm version:bump"
+  color: "#c49816"
+
+"Build":
+  command: "pnpm build:exe"
+  color: "#35f835"
+
+"Publish":
+  command: "pnpm publish:exe"
+  color: "#c084fc"
+
+"Cargo Audit":
+  command: |
+    cd src-tauri
+    cargo audit --file "Cargo.lock"
+  color: "#ffb22d"
+
+"Cargo Clean":
+  command: |
+    cd src-tauri
+    cargo clean
+  color: "#ff0202"
+
+"Check":
+  command: "pnpm ts:check"
+  color: "#16c498"

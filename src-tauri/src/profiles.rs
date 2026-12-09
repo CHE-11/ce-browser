@@ -110,6 +110,8 @@ pub struct ProfileInfo {
     pub icon: String,
     /// Background color id. Empty keeps the icon's own color.
     pub icon_color: String,
+    /// Guest is a temporary window. It is not stored with the other profiles.
+    pub ephemeral: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -126,6 +128,10 @@ pub fn read_args() {
     let mut args = std::env::args().skip(1);
     let mut requested = String::new();
     while let Some(arg) = args.next() {
+        if arg == "--guest" {
+            crate::guest::request();
+            continue;
+        }
         if arg == "--profile" {
             if let Some(id) = args.next() {
                 requested = id;
@@ -133,6 +139,10 @@ pub fn read_args() {
         } else if let Some(id) = arg.strip_prefix("--profile=") {
             requested = id.to_string();
         }
+    }
+    if requested == crate::guest::ID {
+        crate::guest::request();
+        requested.clear();
     }
     *REQUESTED.lock().expect("profile args") = requested;
 }
@@ -145,6 +155,21 @@ pub fn active_id() -> String {
 }
 
 pub fn init(app: &AppHandle) {
+    if crate::guest::requested() {
+        let _ = ACTIVE.set(crate::guest::ID.to_string());
+        crate::guest::activate();
+        // Take the lock before creating folders, so a second guest focuses this window
+        // instead of deleting the session that is already open.
+        if !hold_profile_mutex(crate::guest::ID) {
+            focus_profile_window(crate::guest::ID);
+            std::process::exit(0);
+        }
+        if let Err(error) = crate::guest::prepare() {
+            eprintln!("guest: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     crate::sync_conflicts::note(app, &registry_path(app));
     let file = {
         let _registry = registry_lock();
@@ -182,6 +207,9 @@ pub fn window_title(app: &AppHandle) -> String {
 
 fn profile_window_title(app: &AppHandle) -> String {
     let id = active_id();
+    if id == crate::guest::ID {
+        return "Guest — ce-browser".into();
+    }
     if id == DEFAULT_ID {
         return "ce-browser".into();
     }
@@ -246,7 +274,7 @@ pub fn mark_model(
 pub fn list(app: &AppHandle) -> Vec<ProfileInfo> {
     let current = active_id();
     let pinned = taskbar_ids();
-    load(app)
+    let mut profiles: Vec<ProfileInfo> = load(app)
         .profiles
         .into_iter()
         .map(|profile| {
@@ -260,9 +288,22 @@ pub fn list(app: &AppHandle) -> Vec<ProfileInfo> {
                 icon_color: profile.icon_color,
                 id: profile.id,
                 name: profile.name,
+                ephemeral: false,
             }
         })
-        .collect()
+        .collect();
+    profiles.push(ProfileInfo {
+        id: crate::guest::ID.into(),
+        name: "Guest".into(),
+        current: crate::guest::active(),
+        start_menu: false,
+        taskbar: false,
+        icon_id: crate::guest::ID.into(),
+        icon: String::new(),
+        icon_color: String::new(),
+        ephemeral: true,
+    });
+    profiles
 }
 
 pub fn icon_choices() -> Vec<ProfileIconChoice> {
@@ -1171,6 +1212,9 @@ pub fn open(id: &str) -> Result<(), String> {
 
 /// Starts `id` and passes `extra` after `--profile`, such as a file path.
 pub fn launch(id: &str, extra: &[String]) -> Result<(), String> {
+    if id == crate::guest::ID {
+        return crate::guest::launch();
+    }
     let exe = std::env::current_exe().map_err(|error| error.to_string())?;
     let mut command = Command::new(exe);
     command.arg("--profile").arg(id);
@@ -1187,6 +1231,9 @@ pub fn launch(id: &str, extra: &[String]) -> Result<(), String> {
 }
 
 pub fn delete(app: &AppHandle, id: &str) -> Result<Vec<ProfileInfo>, String> {
+    if id == crate::guest::ID {
+        return Err("Guest is discarded when its window closes.".into());
+    }
     if id == DEFAULT_ID {
         return Err("The first profile stays on this computer.".into());
     }
@@ -1765,6 +1812,9 @@ fn window_icon_bytes(app: &AppHandle) -> Vec<u8> {
 }
 
 fn relaunch_name(app: &AppHandle, id: &str) -> String {
+    if id == crate::guest::ID {
+        return "ce-browser Guest".into();
+    }
     if id == DEFAULT_ID {
         return "ce-browser".into();
     }
@@ -2096,7 +2146,9 @@ fn relaunch_command(id: &str) -> String {
     let Ok(exe) = paths::launch_exe() else {
         return String::new();
     };
-    if id == DEFAULT_ID {
+    if id == crate::guest::ID {
+        format!("\"{}\" --guest", exe.display())
+    } else if id == DEFAULT_ID {
         format!("\"{}\"", exe.display())
     } else {
         format!("\"{}\" --profile {id}", exe.display())

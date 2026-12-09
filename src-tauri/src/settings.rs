@@ -2442,6 +2442,14 @@ pub(crate) fn settle_dev_tools(
 }
 
 pub fn init(app: &AppHandle) {
+    if crate::guest::active() {
+        let mut loaded = BrowserSettings::default().normalize();
+        crate::guest::initial(&mut loaded);
+        crate::adblock::configure(&loaded.adblock);
+        crate::debug::apply_tool(app, &loaded.disabled_builtin_tools);
+        app.manage(SettingsState(Mutex::new(loaded)));
+        return;
+    }
     let path = paths::data_file(app, FILE);
     let mut loaded: BrowserSettings = crate::sync_conflicts::read_json(app, &path);
     let legacy_key = loaded
@@ -2805,6 +2813,33 @@ pub fn save(app: &AppHandle, settings: BrowserSettings) -> Result<BrowserSetting
     Ok(saved)
 }
 
+/// Guest keeps security on and never writes a settings file or a sync folder.
+fn store_guest(app: &AppHandle, settings: BrowserSettings) -> Result<BrowserSettings, String> {
+    let mut settings = settings.normalize();
+    crate::guest::lock(&mut settings);
+    let (saved, previous_page_zoom, previous_ui_zoom) = {
+        let state = app.state::<SettingsState>();
+        let mut guard = state.0.lock().expect("settings lock");
+        let previous_page_zoom = guard.page_zoom;
+        let previous_ui_zoom = guard.ui_zoom;
+        *guard = settings.clone();
+        (settings, previous_page_zoom, previous_ui_zoom)
+    };
+    crate::adblock::configure(&saved.adblock);
+    crate::debug::apply_tool(app, &saved.disabled_builtin_tools);
+    if saved.page_zoom != previous_page_zoom {
+        crate::tabs::apply_default_page_zoom(app, previous_page_zoom, saved.page_zoom);
+    }
+    if saved.ui_zoom != previous_ui_zoom {
+        crate::tabs::apply_ui_zoom(app, previous_ui_zoom, saved.ui_zoom);
+    }
+    let _ = app.emit("settings-changed", &saved);
+    crate::tabs::apply_page_background(app);
+    crate::tabs::apply_audio_all(app);
+    crate::tabs::place_all_toasts(app);
+    Ok(saved)
+}
+
 /// Writes settings. When `keep_sync` is set, the sync path and revision already stored on this
 /// computer stay as they are, so a settings change cannot clear them.
 pub fn store(
@@ -2812,6 +2847,9 @@ pub fn store(
     settings: BrowserSettings,
     keep_sync: bool,
 ) -> Result<BrowserSettings, String> {
+    if crate::guest::active() {
+        return store_guest(app, settings);
+    }
     let mut settings = settings;
     let legacy_key = settings
         .legacy_assistant_key

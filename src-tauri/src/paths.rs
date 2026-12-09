@@ -19,6 +19,9 @@ pub fn root_data_dir(app: &AppHandle) -> PathBuf {
 }
 
 pub fn data_dir(app: &AppHandle) -> PathBuf {
+    if crate::guest::active() {
+        return crate::guest::data_dir();
+    }
     profile_data_dir(app, &crate::profiles::active_id())
 }
 
@@ -47,6 +50,9 @@ pub fn machine_sync_file(app: &AppHandle) -> PathBuf {
 }
 
 pub fn profile_data_dir(app: &AppHandle, id: &str) -> PathBuf {
+    if id == crate::guest::ID {
+        return crate::guest::data_dir();
+    }
     data_root(app).join(crate::profiles::folder_name(app, id))
 }
 
@@ -63,10 +69,16 @@ pub fn root_local_dir(app: &AppHandle) -> PathBuf {
 }
 
 pub fn profile_dir(app: &AppHandle) -> PathBuf {
+    if crate::guest::active() {
+        return crate::guest::webview_dir();
+    }
     profile_webview_dir(app, &crate::profiles::active_id())
 }
 
 pub fn profile_webview_dir(app: &AppHandle, id: &str) -> PathBuf {
+    if id == crate::guest::ID {
+        return crate::guest::webview_dir();
+    }
     #[cfg(all(windows, debug_assertions))]
     if let Some(dir) = dev_profile_webview_dir(id) {
         return dir;

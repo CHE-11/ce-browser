@@ -2371,12 +2371,14 @@ export type BrowserProfile = {
   startMenu: boolean;
   /** A taskbar shortcut exists for this profile. */
   taskbar: boolean;
-  /** `default`, a preset id, or `custom`. */
+  /** `default`, a preset id, `custom`, or `guest`. */
   iconId: string;
   /** PNG data URL of the icon used for the window, Start menu, and taskbar. */
   icon: string;
   /** Background color id. Empty keeps the icon's own color. */
   iconColor: string;
+  /** Guest is a temporary private window. It is not saved with the other profiles. */
+  ephemeral: boolean;
 };
 
 export type ProfileIconChoice = {

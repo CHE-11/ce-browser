@@ -3,7 +3,7 @@ import { RotateCcw, X } from "lucide-react";
 import type { BrowserProfile, FileHandler } from "@type/browser";
 import { Button } from "@/components/Button";
 import { IconButton } from "@/components/IconButton";
-import { listProfiles, onProfilesChanged } from "@/lib/browser-client";
+import { listProfiles, onProfilesChanged, storedProfiles } from "@/lib/browser-client";
 import { cn } from "@/lib/cn";
 import { SETTINGS_SECTIONS } from "../settings-sections";
 import {
@@ -59,7 +59,7 @@ export function FileHandlersSection({ settings, query, onUpdate, onMatch }: Sett
     let disposed = false;
     const apply = (next: BrowserProfile[]) => {
       if (!disposed) {
-        setProfiles(next);
+        setProfiles(storedProfiles(next));
       }
     };
     void listProfiles().then(apply).catch(() => undefined);

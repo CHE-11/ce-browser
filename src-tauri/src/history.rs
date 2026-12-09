@@ -42,7 +42,7 @@ const TYPED_WINDOW_MS: u64 = 30_000;
 
 /// The next visit to `url` counts as typed.
 pub fn note_typed(url: &str) {
-    if !tracked(url) {
+    if crate::guest::active() || !tracked(url) {
         return;
     }
     let now = now_ms();
@@ -160,6 +160,13 @@ fn apply_title(items: &mut Vec<HistoryItem>, url: &str, title: &str) -> bool {
 }
 
 pub fn init(app: &AppHandle) {
+    if crate::guest::active() {
+        app.manage(History(Mutex::new(HistoryState {
+            items: Vec::new(),
+            next_id: 1,
+        })));
+        return;
+    }
     crate::sync_conflicts::note(app, &paths::data_file(app, FILE));
     let file: HistoryFile = crate::sync_conflicts::read_json(app, &paths::data_file(app, FILE));
     let mut items = file.items;
@@ -262,7 +269,7 @@ pub fn replace(app: &AppHandle, mut items: Vec<HistoryItem>) -> Result<(), Strin
 
 /// Records one visit. The same address inside a short window updates the title only.
 pub fn visit(app: &AppHandle, url: &str, title: &str) {
-    if !tracked(url) {
+    if crate::guest::active() || !tracked(url) {
         return;
     }
     let typed = take_typed(url.trim());
@@ -283,7 +290,7 @@ pub fn visit(app: &AppHandle, url: &str, title: &str) {
 
 /// Fills in the page title after the visit was recorded.
 pub fn set_title(app: &AppHandle, url: &str, title: &str) {
-    if !tracked(url) {
+    if crate::guest::active() || !tracked(url) {
         return;
     }
     let updated = with_state(app, |state| {

@@ -38,6 +38,9 @@ struct Manifest {
 }
 
 pub fn export_archive(app: &AppHandle, path: &Path, password: &str) -> Result<(), String> {
+    if crate::guest::active() {
+        return Err("Guest isn't saved. Open one of your profiles to export it.".into());
+    }
     if password.is_empty() {
         return Err("Enter a password.".into());
     }

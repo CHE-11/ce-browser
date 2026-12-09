@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { BrowserProfile, BrowserSettings } from "@type/browser";
 import { Button } from "@/components/Button";
 import { Dialog } from "@/components/Dialog";
-import { importStyleMetrics, listProfiles } from "@/lib/browser-client";
+import { importStyleMetrics, listProfiles, storedProfiles } from "@/lib/browser-client";
 import { cn } from "@/lib/cn";
 import { focusRow } from "@/lib/focus-ring";
 
@@ -28,7 +28,7 @@ export function CopyStyleDialog({
     setBusy(false);
     void listProfiles()
       .then((next) => {
-        const others = next.filter((profile) => !profile.current);
+        const others = storedProfiles(next).filter((profile) => !profile.current);
         setProfiles(others);
         setSelected(others[0]?.id ?? "");
       })

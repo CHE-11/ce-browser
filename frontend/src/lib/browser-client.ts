@@ -2162,6 +2162,11 @@ export function listProfiles() {
   return invoke<BrowserProfile[]>("list_profiles");
 }
 
+/** Profiles that are stored on this computer. Guest is a temporary window, so it is left out. */
+export function storedProfiles(profiles: BrowserProfile[]) {
+  return profiles.filter((profile) => !profile.ephemeral);
+}
+
 export function onProfilesChanged(handler: (profiles: BrowserProfile[]) => void): Promise<UnlistenFn> {
   return listen<BrowserProfile[]>("profiles-changed", (event) => handler(event.payload));
 }

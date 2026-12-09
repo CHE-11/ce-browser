@@ -123,6 +123,10 @@ struct Installed {
 }
 
 pub fn init(app: &AppHandle) {
+    if crate::guest::active() {
+        app.manage(Extensions(Mutex::new(Vec::new())));
+        return;
+    }
     crate::sync_conflicts::note(app, &paths::data_file(app, FILE));
     let file: ExtensionsFile = crate::sync_conflicts::read_json(app, &paths::data_file(app, FILE));
     app.manage(Extensions(Mutex::new(file.extensions)));
@@ -395,6 +399,9 @@ pub fn reload(app: &AppHandle) -> Result<(), String> {
 }
 
 pub fn sync_on_startup(app: &AppHandle) -> Result<(), String> {
+    if crate::guest::active() {
+        return Ok(());
+    }
     if extensions_root_changed(app) {
         if let Ok(installed) = installed(app) {
             for extension in installed {
@@ -481,7 +488,16 @@ fn remember_extensions_root(app: &AppHandle) {
     let _ = fs::write(path, paths::extensions_dir(app).to_string_lossy().as_ref());
 }
 
+fn refuse_guest() -> Result<(), String> {
+    if crate::guest::active() {
+        Err("Guest windows don't run extensions.".into())
+    } else {
+        Ok(())
+    }
+}
+
 pub fn install_folder(app: &AppHandle, source: &Path) -> Result<ExtensionInfo, String> {
+    refuse_guest()?;
     let source =
         find_manifest_root(source).ok_or("That folder does not contain a manifest.json.")?;
     let manifest = Manifest::read(&source);
@@ -492,6 +508,7 @@ pub fn install_folder(app: &AppHandle, source: &Path) -> Result<ExtensionInfo, S
 }
 
 pub fn install_zip(app: &AppHandle, archive: &Path) -> Result<ExtensionInfo, String> {
+    refuse_guest()?;
     let bytes = fs::read(archive)
         .map_err(|error| format!("Could not open {}: {error}", archive.display()))?;
     if bytes.len() > MAX_EXTENSION_ZIP {
@@ -507,6 +524,7 @@ pub fn install_zip(app: &AppHandle, archive: &Path) -> Result<ExtensionInfo, Str
 }
 
 pub fn install_from_store(app: &AppHandle, url: &str) -> Result<ExtensionInfo, String> {
+    refuse_guest()?;
     let _busy = store_busy();
     let listing = extension_store::parse_listing(url)?;
     let verified = verified_download(listing.store, &listing.id)?;
