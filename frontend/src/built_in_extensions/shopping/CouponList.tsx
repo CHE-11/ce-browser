@@ -80,7 +80,7 @@ export function CouponList({
   const [hideFailed, setHideFailed] = useState(false);
   const [customCode, setCustomCode] = useState("");
   const running = trying || tryRunning(progress);
-  const effectiveCoupons = busy && liveCoupons.length > 0 ? liveCoupons : (search?.coupons ?? liveCoupons);
+  const effectiveCoupons = liveCoupons.length > 0 ? liveCoupons : (search?.coupons ?? []);
   const hasFailed = effectiveCoupons.some((coupon) => coupon.failed);
   const visibleCoupons = hideFailed ? effectiveCoupons.filter((coupon) => !coupon.failed) : effectiveCoupons;
   const count = search ? codesToTry(search, savedCodes).length : effectiveCoupons.length;
@@ -99,7 +99,7 @@ export function CouponList({
         </p>
       ) : null}
 
-      {canTry && search && !busy ? (
+      {canTry && (search || running || progress) && !busy && liveCoupons.length === 0 ? (
         <CouponTryBox
           id={`${id}-try`}
           count={count}
@@ -277,7 +277,7 @@ export function CouponList({
                         id={`${id}-coupon-${action}-${index}`}
                         key={action}
                         type="button"
-                        disabled={running}
+                        disabled={running || busy || liveCoupons.length > 0}
                         className="rounded px-1.5 py-0.5 text-[11px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-40"
                         onClick={() => onMark(coupon.code, action)}
                       >

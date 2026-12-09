@@ -249,11 +249,12 @@ export function DealList({
   const [inStockOnly, setInStockOnly] = useState(false);
   const [newOnly, setNewOnly] = useState(false);
   const [hideVariants, setHideVariants] = useState(false);
+  const hasCouponResults = Boolean(coupons?.search || coupons?.liveCoupons.length);
   const [focus, setFocus] = useState<Focus | null>(() => {
     if (pricesOnly) {
       return "prices";
     }
-    if (coupons?.search || coupons?.busy) {
+    if (hasCouponResults || coupons?.busy || coupons?.trying) {
       return "coupons";
     }
     if (dupes?.busy || (dupes?.dupes && !deals)) {
@@ -275,7 +276,7 @@ export function DealList({
       }
       return;
     }
-    if (coupons?.search || coupons?.busy) {
+    if (hasCouponResults || coupons?.busy || coupons?.trying) {
       setFocus("coupons");
       setHidden(false);
       return;
@@ -289,7 +290,7 @@ export function DealList({
       setFocus("prices");
       setHidden(false);
     }
-  }, [coupons?.busy, coupons?.search, coupons?.store, deals, dupes?.busy, dupes?.dupes, pricesOnly]);
+  }, [coupons?.busy, coupons?.trying, hasCouponResults, coupons?.store, deals, dupes?.busy, dupes?.dupes, pricesOnly]);
 
   const couponSearch = coupons ? coupons.search : dealCoupons(deals);
   const couponBusy = coupons ? coupons.busy : busy;
@@ -299,16 +300,16 @@ export function DealList({
   const checkedAt = focus === "coupons" ? couponSearch?.checkedAt : focus === "dupes" ? dupeResult?.checkedAt : deals?.checkedAt;
   const minutes = checkedAt ? Math.max(0, Math.round((Date.now() - checkedAt) / 60000)) : null;
   const showingCoupons = Boolean(
-    focus === "coupons" && !hidden && (couponSearch || (couponBusy && liveCoupons.length > 0)),
+    focus === "coupons" && !hidden && (couponSearch || couponBusy || coupons?.trying || liveCoupons.length > 0),
   );
   const showingPrices = Boolean(focus === "prices" && deals && !hidden);
   const showingDupes = Boolean(focus === "dupes" && dupeResult && !hidden);
   const showing = showingCoupons || showingPrices || showingDupes;
   const searching = (focus === "coupons" && couponBusy) || (focus === "prices" && busy) || (focus === "dupes" && dupesBusy);
-  const couponSearching = coupons ? coupons.busy : busy && focus === "coupons";
+  const couponSearching = coupons ? coupons.busy || coupons.trying : busy && focus === "coupons";
   const priceSearching = busy && (Boolean(coupons) || pricesOnly || focus === "prices");
   const dupeSearching = dupesBusy;
-  const couponBadgeCount = couponBusy ? liveCoupons.length : (couponSearch?.coupons.length ?? 0);
+  const couponBadgeCount = liveCoupons.length || (couponSearch?.coupons.length ?? 0);
   const lowerOffersCount = deals ? deals.offers.filter((offer) => offer.lower && !offer.outOfStock).length : 0;
   const verifiedOffers = deals ? deals.offers.filter((offer) => offer.verified) : [];
   const unverifiedOffers = deals ? deals.offers.filter((offer) => !offer.verified) : [];
@@ -375,13 +376,13 @@ export function DealList({
               id={`${id}-coupons-find`}
               className="flex-1"
               variant={focus === "coupons" ? "primary" : "secondary"}
-              disabled={!couponSearching && (couponBusy || Boolean(coupons?.trying))}
+              disabled={Boolean(coupons?.stopping) || (!couponSearching && couponBusy)}
               onClick={() => (couponSearching ? stopSearch("coupons") : choose("coupons"))}
             >
               {couponSearching ? (
                 <>
                   <Square id={`${id}-coupons-stop`} aria-hidden className="size-3 fill-current" />
-                  Stop
+                  {coupons?.stopping ? "Stopping…" : "Stop"}
                 </>
               ) : showingCoupons ? (
                 "Search again"

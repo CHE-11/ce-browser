@@ -67,8 +67,8 @@ struct Running;
 
 impl Drop for Running {
     fn drop(&mut self) {
-        RUNNING.store(false, Ordering::Release);
         CANCEL.store(false, Ordering::Release);
+        RUNNING.store(false, Ordering::Release);
     }
 }
 
@@ -109,6 +109,9 @@ fn cancelled() -> bool {
 
 /// Removes an applied code and waits for the total to settle. Returns the total afterwards.
 fn clear(app: &AppHandle, id: u32) -> Option<f64> {
+    if cancelled() {
+        return None;
+    }
     let removed = run(app, id, "removeApplied()")
         .ok()
         .and_then(|value| value.as_u64())
@@ -120,6 +123,9 @@ fn clear(app: &AppHandle, id: u32) -> Option<f64> {
     let mut last = None;
     while started.elapsed() < SETTLE {
         std::thread::sleep(POLL);
+        if cancelled() {
+            return last;
+        }
         let Ok(state) = read(app, id, false) else {
             continue;
         };
@@ -139,7 +145,13 @@ enum Attempt {
 
 /// Enters `code`, then watches the page until the total drops, an error shows, or `SETTLE` passes.
 fn attempt(app: &AppHandle, id: u32, code: &str, baseline: f64) -> Attempt {
+    if cancelled() {
+        return Attempt::Rejected("Stopped.".into());
+    }
     let before = read(app, id, true).unwrap_or_default();
+    if cancelled() {
+        return Attempt::Rejected("Stopped.".into());
+    }
     let call = format!(
         "applyCode({})",
         serde_json::to_string(code).unwrap_or_else(|_| "\"\"".into())
@@ -235,7 +247,6 @@ pub fn try_codes(app: &AppHandle, id: u32, codes: Vec<String>) -> Result<CouponS
         return Err("Codes are already being tried on a page.".into());
     }
     let _running = Running;
-    CANCEL.store(false, Ordering::Release);
 
     let codes = unique_codes(codes);
     let mut progress = CouponTryProgress {
@@ -437,6 +448,11 @@ pub fn try_codes(app: &AppHandle, id: u32, codes: Vec<String>) -> Result<CouponS
     } else {
         progress.status = "done".into();
         progress.message = "No code lowered the total.".into();
+    }
+    // Stop can also arrive while restoring the best code or trying a stack.
+    if cancelled() {
+        progress.status = "cancelled".into();
+        progress.message = "Stopped.".into();
     }
     progress.code = String::new();
     progress.saving = None;
