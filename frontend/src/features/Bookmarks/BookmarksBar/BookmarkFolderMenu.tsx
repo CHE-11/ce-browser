@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
-import { ChevronRight, ExternalLink, Folder, Group } from "lucide-react";
+import { ChevronRight, ExternalLink, Folder, Group, Library } from "lucide-react";
 import { BookmarkDivider } from "@/components/BookmarkDivider";
 import { FavIcon } from "@/components/FavIcon";
 import { PopupFrame, PopupMenu, PopupMenuItem, PopupMenuSeparator } from "@/components/PopupFrame";
@@ -346,6 +346,19 @@ export function BookmarkFolderMenu({ folderId, dragOpened = false }: BookmarkFol
               label="Open all as a tab group"
               disabled={links.length === 0}
               onClick={() => void openFolderAsGroup(folderId).finally(() => closePopup())}
+            />
+          </div>
+          <PopupMenuSeparator id={`${prefix}-manager-separator`} />
+          <div
+            id={`${prefix}-manager`}
+            className="flex flex-col gap-0.5"
+            onPointerEnter={(event) => hoverRow(null, event.currentTarget)}
+          >
+            <PopupMenuItem
+              id={`${prefix}-manager-link`}
+              icon={<Library />}
+              label="Bookmarks Manager"
+              onClick={() => void createTab("ce://bookmarks").finally(() => closePopup())}
             />
           </div>
         </PopupMenu>

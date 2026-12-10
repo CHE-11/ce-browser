@@ -123,11 +123,8 @@ function showRowMenu(
   onRowMenu(event, node, parentId, index);
 }
 
-function textHit(node: BookmarkNode, needle: string) {
-  if (!needle || node.separator) {
-    return false;
-  }
-  return node.title.toLowerCase().includes(needle) || (node.url ?? "").toLowerCase().includes(needle);
+function folderHit(node: BookmarkNode, needle: string) {
+  return isFolder(node) && node.title.toLowerCase().includes(needle);
 }
 
 /** True when `node` is the chosen folder or contains it. */
@@ -138,38 +135,37 @@ function holdsPlace(node: BookmarkNode, parentId: string): boolean {
   return (node.children ?? []).some((child) => isFolder(child) && holdsPlace(child, parentId));
 }
 
-function containsMatch(node: BookmarkNode, needle: string, bookmarkId: string): boolean {
+/** True when a child folder's name matches. Links and dividers are not matches. */
+function containsFolderMatch(node: BookmarkNode, needle: string, bookmarkId: string): boolean {
   for (const child of node.children ?? []) {
-    if (child.id === bookmarkId) {
+    if (child.id === bookmarkId || !isFolder(child)) {
       continue;
     }
-    if (!child.separator && textHit(child, needle)) {
-      return true;
-    }
-    if (isFolder(child) && containsMatch(child, needle, bookmarkId)) {
+    if (folderHit(child, needle) || containsFolderMatch(child, needle, bookmarkId)) {
       return true;
     }
   }
   return false;
 }
 
-function shown(node: BookmarkNode, needle: string, bookmarkId: string, parentId: string) {
+/**
+ * The filter hides folders whose names miss. Links and dividers stay, and a folder
+ * the filter found shows every row inside it, so a click lands on the index you see.
+ */
+function shown(node: BookmarkNode, needle: string, bookmarkId: string, parentId: string, reveal = false) {
   if (node.id === bookmarkId) {
     return false;
   }
-  if (!needle) {
+  if (!needle || reveal || !isFolder(node)) {
     return true;
   }
-  if (isFolder(node) && holdsPlace(node, parentId)) {
+  if (holdsPlace(node, parentId)) {
     return true;
   }
-  if (node.separator) {
-    return false;
-  }
-  if (textHit(node, needle)) {
+  if (folderHit(node, needle)) {
     return true;
   }
-  return isFolder(node) && containsMatch(node, needle, bookmarkId);
+  return containsFolderMatch(node, needle, bookmarkId);
 }
 
 function foldersToOpen(tree: BookmarkTree, needle: string, bookmarkId: string, parentId: string) {
@@ -178,7 +174,7 @@ function foldersToOpen(tree: BookmarkTree, needle: string, bookmarkId: string, p
     if (!isFolder(node)) {
       return;
     }
-    if (holdsPlace(node, parentId) || containsMatch(node, needle, bookmarkId)) {
+    if (holdsPlace(node, parentId) || folderHit(node, needle) || containsFolderMatch(node, needle, bookmarkId)) {
       ids.push(node.id);
     }
     for (const child of node.children ?? []) {
@@ -503,12 +499,26 @@ function DividerRow({ node, depth, parentId, index }: { node: BookmarkNode; dept
   );
 }
 
-function PlaceFolder({ node, depth, parentId, index }: { node: BookmarkNode; depth: number; parentId: string | null; index: number }) {
+function PlaceFolder({
+  node,
+  depth,
+  parentId,
+  index,
+  reveal = false,
+}: {
+  node: BookmarkNode;
+  depth: number;
+  parentId: string | null;
+  index: number;
+  /** This folder's name matched, so every row inside it stays visible. */
+  reveal?: boolean;
+}) {
   const picker = usePlace();
   const open = picker.expanded.has(node.id);
   const children = node.children ?? [];
   const childDepth = depth + 1;
   const selectedHere = picker.place.parentId === node.id;
+  const revealChildren = reveal || (picker.needle !== "" && folderHit(node, picker.needle));
   const items: ReactNode[] = [];
   let previewPlaced = false;
 
@@ -519,7 +529,7 @@ function PlaceFolder({ node, depth, parentId, index }: { node: BookmarkNode; dep
         items.push(<Preview key="bookmark-place-preview" depth={childDepth} />);
         previewPlaced = true;
       }
-      if (!shown(child, picker.needle, picker.bookmarkId, picker.place.parentId)) {
+      if (!shown(child, picker.needle, picker.bookmarkId, picker.place.parentId, revealChildren)) {
         continue;
       }
       if (!selectedHere || childIndex !== picker.place.index) {
@@ -536,7 +546,7 @@ function PlaceFolder({ node, depth, parentId, index }: { node: BookmarkNode; dep
         );
       }
       if (isFolder(child)) {
-        items.push(<PlaceFolder key={child.id} node={child} depth={childDepth} parentId={node.id} index={childIndex} />);
+        items.push(<PlaceFolder key={child.id} node={child} depth={childDepth} parentId={node.id} index={childIndex} reveal={revealChildren} />);
       } else if (child.separator) {
         items.push(<DividerRow key={child.id} node={child} depth={childDepth} parentId={node.id} index={childIndex} />);
       } else {
@@ -994,7 +1004,13 @@ export function BookmarkPlacePicker({
   };
   const roots = tree ? [tree.bar, tree.other] : [];
   const visibleRoots = roots.filter((root) => shown(root, needle, bookmarkId, place.parentId));
-  const matched = !needle || !tree || textHit(tree.bar, needle) || textHit(tree.other, needle) || containsMatch(tree.bar, needle, bookmarkId) || containsMatch(tree.other, needle, bookmarkId);
+  const matched =
+    !needle ||
+    !tree ||
+    folderHit(tree.bar, needle) ||
+    folderHit(tree.other, needle) ||
+    containsFolderMatch(tree.bar, needle, bookmarkId) ||
+    containsFolderMatch(tree.other, needle, bookmarkId);
   const caption = placeCaption(tree, place, bookmarkId);
 
   return (
@@ -1003,8 +1019,8 @@ export function BookmarkPlacePicker({
         <input
           id="bookmark-place-filter"
           value={query}
-          aria-label="Filter bookmarks"
-          placeholder="Filter bookmarks"
+          aria-label="Filter folders"
+          placeholder="Filter folders"
           autoComplete="off"
           onChange={(event) => setQuery(event.target.value)}
           className="rounded-md border border-zinc-700 bg-zinc-950 px-[0.6em] text-[0.9em] text-zinc-100 outline-none placeholder:text-zinc-500 focus:border-sky-500"
