@@ -490,6 +490,9 @@ export function serializeForPrint(doc: Document) {
   return `<!DOCTYPE html>\n${clone.outerHTML}`;
 }
 
+/** One frame per save, so two presets can render at the same time. */
+let offscreenFrame = 0;
+
 /**
  * Renders a document in a hidden frame of this webview, applies the layout fixes and returns
  * the final HTML. Used by the quick PDF, which has no editor to render into.
@@ -497,7 +500,8 @@ export function serializeForPrint(doc: Document) {
 export function renderOffscreen(html: string, state: ContentState, width: number): Promise<string> {
   return new Promise((resolve) => {
     const frame = document.createElement("iframe");
-    frame.id = "ce-print-offscreen";
+    offscreenFrame += 1;
+    frame.id = `ce-print-offscreen-${offscreenFrame}`;
     frame.setAttribute("aria-hidden", "true");
     frame.style.cssText = `position:fixed;left:-20000px;top:0;width:${width}px;height:1200px;border:0;visibility:hidden;`;
     let done = false;

@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { errorText, usePageToolRequests, useToolStatus } from "../use-page-tool";
+import { errorText, usePageToolRequests, useTabToolStatus } from "../use-page-tool";
 import { IconButton } from "@/components/IconButton";
 import { openPopup, uniqueDownloadPath, printTabToPdf, extractPage, printHtmlToPdf, openSavedFile } from "@/lib/browser-client";
 import { cn } from "@/lib/cn";
@@ -15,12 +15,12 @@ type PrintPdfButtonProps = {
   settings: BrowserSettings | null;
 };
 
-/** Shared by every mounted print button, so a tool on two bars only saves once. */
-let saveInFlight = false;
+/** Tabs whose PDF is still saving. Another tab can start while these finish. */
+const runningTabs = new Set<number>();
 
 export function PrintPdfButton({ activeTab, settings }: PrintPdfButtonProps) {
   const buttonRef = useRef<HTMLButtonElement>(null);
-  const [status, setStatus] = useToolStatus();
+  const [statusByTab, setStatus] = useTabToolStatus();
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
 
@@ -38,10 +38,10 @@ export function PrintPdfButton({ activeTab, settings }: PrintPdfButtonProps) {
   };
 
   const run = async (request: Extract<PageToolRequest, { tool: "print-pdf" }>) => {
-    if (saveInFlight) {
+    if (runningTabs.has(request.tabId)) {
       return;
     }
-    saveInFlight = true;
+    runningTabs.add(request.tabId);
     const stored = settingsRef.current?.printEditor ?? DEFAULT_PRINT_SETTINGS;
     const preset =
       request.action === "quick" && request.presetId ? stored.presets.find((item) => item.id === request.presetId) : undefined;
@@ -50,7 +50,7 @@ export function PrintPdfButton({ activeTab, settings }: PrintPdfButtonProps) {
     try {
       let page: ExtractedPage | null = null;
       if (preset) {
-        setStatus("busy");
+        setStatus(request.tabId, "busy");
         page = await extractPage(request.tabId);
       }
       const source: FileNameSource = {
@@ -64,7 +64,7 @@ export function PrintPdfButton({ activeTab, settings }: PrintPdfButtonProps) {
       };
       const template = preset ? storedFileNameTemplate(preset) : "";
       const name = fileNameFromTemplate(template, source);
-      setStatus("busy");
+      setStatus(request.tabId, "busy");
       const path = await uniqueDownloadPath(name);
       if (request.action === "as-is") {
         await printTabToPdf(
@@ -86,7 +86,7 @@ export function PrintPdfButton({ activeTab, settings }: PrintPdfButtonProps) {
       }
       result.set("status", "saved");
       result.set("path", path);
-      setStatus("done");
+      setStatus(request.tabId, "done");
       if (format.openAfterSave) {
         void openSavedFile(path).catch(() => undefined);
         return;
@@ -94,15 +94,16 @@ export function PrintPdfButton({ activeTab, settings }: PrintPdfButtonProps) {
     } catch (error) {
       result.set("status", "error");
       result.set("message", errorText(error));
-      setStatus("failed");
+      setStatus(request.tabId, "failed");
     } finally {
-      saveInFlight = false;
+      runningTabs.delete(request.tabId);
     }
     showPopover(result);
   };
 
   usePageToolRequests("print-pdf", (request) => void run(request));
 
+  const status = activeTab ? (statusByTab.get(activeTab.id) ?? "idle") : "idle";
   const busy = status === "busy";
   const label = busy
     ? "Saving PDF…"

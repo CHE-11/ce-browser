@@ -52,6 +52,52 @@ export function usePageToolRequests<T extends PageToolRequest["tool"]>(
   }, [tool]);
 }
 
+/** Per-tab busy / done / failed state. A job on one tab does not mark the others busy. */
+export function useTabToolStatus() {
+  const [byTab, setByTab] = useState<ReadonlyMap<number, ToolStatus>>(() => new Map());
+  const timers = useRef(new Map<number, number>());
+
+  useEffect(
+    () => () => {
+      for (const timer of timers.current.values()) {
+        window.clearTimeout(timer);
+      }
+    },
+    [],
+  );
+
+  const show = (tabId: number, next: ToolStatus) => {
+    const pending = timers.current.get(tabId);
+    if (pending !== undefined) {
+      window.clearTimeout(pending);
+      timers.current.delete(tabId);
+    }
+    setByTab((current) => {
+      const updated = new Map(current);
+      updated.set(tabId, next);
+      return updated;
+    });
+    if (next === "done" || next === "failed") {
+      timers.current.set(
+        tabId,
+        window.setTimeout(() => {
+          timers.current.delete(tabId);
+          setByTab((current) => {
+            if (current.get(tabId) !== next) {
+              return current;
+            }
+            const updated = new Map(current);
+            updated.delete(tabId);
+            return updated;
+          });
+        }, 2400),
+      );
+    }
+  };
+
+  return [byTab, show] as const;
+}
+
 /** Busy / done / failed state for a toolbar button. Done and failed fade back to idle. */
 export function useToolStatus() {
   const [status, setStatus] = useState<ToolStatus>("idle");

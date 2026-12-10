@@ -18,7 +18,6 @@ export function WebpageMarkdownPopover({ params }: WebpageMarkdownPopoverProps) 
   const [images, setImages] = useState(params.get("images") !== "false");
   const [links, setLinks] = useState(params.get("links") !== "false");
   const [header, setHeader] = useState(params.get("header") !== "false");
-  const [showResult, setShowResult] = useState(status !== null);
 
   const send = (action: "download" | "copy") => {
     void requestPageTool({
@@ -44,8 +43,8 @@ export function WebpageMarkdownPopover({ params }: WebpageMarkdownPopoverProps) 
         title="Webpage to Markdown"
         subtitle={tab.title || tab.url}
       />
-      {showResult && status ? (
-        <MarkdownResult params={params} onAgain={() => setShowResult(false)} />
+      {status ? (
+        <MarkdownResult params={params} />
       ) : (
         <div id="webpage-markdown-form" className="flex flex-col gap-2 px-3 pb-3">
           <Segmented<MarkdownScope>
@@ -100,7 +99,7 @@ export function WebpageMarkdownPopover({ params }: WebpageMarkdownPopoverProps) 
   );
 }
 
-function MarkdownResult({ params, onAgain }: { params: URLSearchParams; onAgain: () => void }) {
+function MarkdownResult({ params }: { params: URLSearchParams }) {
   const status = params.get("status");
   const path = params.get("path") ?? "";
   const failed = status === "error";
@@ -124,37 +123,32 @@ function MarkdownResult({ params, onAgain }: { params: URLSearchParams; onAgain:
           {failed ? params.get("message") : copied ? "Ready to paste" : path}
         </p>
       </div>
-      <div id="webpage-markdown-result-actions" className="flex gap-2">
-        {status === "saved" ? (
-          <>
-            <Button
-              id="webpage-markdown-result-open"
-              variant="primary"
-              className="flex-1"
-              onClick={() => {
-                void openSavedFile(path);
-                void closePopup();
-              }}
-            >
-              Open
-            </Button>
-            <Button
-              id="webpage-markdown-result-folder"
-              className="flex-1"
-              onClick={() => {
-                void showSavedFile(path);
-                void closePopup();
-              }}
-            >
-              <FolderOpen id="webpage-markdown-result-folder-icon" className="size-4" aria-hidden />
-              Show in folder
-            </Button>
-          </>
-        ) : null}
-        <Button id="webpage-markdown-result-again" className="flex-1" onClick={onAgain}>
-          Back
-        </Button>
-      </div>
+      {status === "saved" ? (
+        <div id="webpage-markdown-result-actions" className="flex gap-2">
+          <Button
+            id="webpage-markdown-result-open"
+            variant="primary"
+            className="flex-1"
+            onClick={() => {
+              void openSavedFile(path);
+              void closePopup();
+            }}
+          >
+            Open
+          </Button>
+          <Button
+            id="webpage-markdown-result-folder"
+            className="flex-1"
+            onClick={() => {
+              void showSavedFile(path);
+              void closePopup();
+            }}
+          >
+            <FolderOpen id="webpage-markdown-result-folder-icon" className="size-4" aria-hidden />
+            Show in folder
+          </Button>
+        </div>
+      ) : null}
     </div>
   );
 }

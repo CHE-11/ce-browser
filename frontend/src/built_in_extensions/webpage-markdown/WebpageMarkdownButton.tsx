@@ -2,19 +2,22 @@ import { useRef } from "react";
 import { Check, FileText, LoaderCircle } from "lucide-react";
 import { IconButton } from "@/components/IconButton";
 import {
-  chooseSavePath,
   copyText,
-  defaultDownloadDir,
   extractPage,
   openPopup,
+  recordCompletedDownload,
   saveSettings,
+  uniqueDownloadPath,
   writeTextFile,
 } from "@/lib/browser-client";
 import { cn } from "@/lib/cn";
 import type { BrowserSettings, PageMarkdownSettings, PageToolRequest, TabInfo } from "@type/browser";
-import { capturable, fileNameFor, joinPath, tabParams } from "../shared";
-import { errorText, usePageToolRequests, useToolStatus } from "../use-page-tool";
+import { capturable, fileNameFor, tabParams } from "../shared";
+import { errorText, usePageToolRequests, useTabToolStatus } from "../use-page-tool";
 import { htmlToMarkdown } from "./markdown";
+
+/** Tabs whose conversion is still running. Another tab can start while these finish. */
+const runningTabs = new Set<number>();
 
 const DEFAULT_MARKDOWN: PageMarkdownSettings = {
   scope: "article",
@@ -30,7 +33,7 @@ type WebpageMarkdownButtonProps = {
 
 export function WebpageMarkdownButton({ activeTab, settings }: WebpageMarkdownButtonProps) {
   const buttonRef = useRef<HTMLButtonElement>(null);
-  const [status, setStatus] = useToolStatus();
+  const [statusByTab, setStatus] = useTabToolStatus();
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
 
@@ -80,41 +83,40 @@ export function WebpageMarkdownButton({ activeTab, settings }: WebpageMarkdownBu
       url: request.url,
     });
     writeOptions(result, options);
+    if (runningTabs.has(request.tabId)) {
+      return;
+    }
+    runningTabs.add(request.tabId);
+    setStatus(request.tabId, "busy");
     try {
-      let path = "";
-      if (request.action === "download") {
-        const folder = settingsRef.current?.downloadDir || (await defaultDownloadDir());
-        const chosen = await chooseSavePath(joinPath(folder, fileNameFor(request.title, request.url, "md")), "Markdown", ["md"]);
-        if (!chosen) {
-          return;
-        }
-        path = chosen;
-      }
-      setStatus("busy");
       const page = await extractPage(request.tabId);
       const markdown = htmlToMarkdown(page.html, page.title || request.title, page.url || request.url, options);
       if (!markdown.trim()) {
         throw new Error("This page has no text to convert.");
       }
       if (request.action === "download") {
+        const path = await uniqueDownloadPath(fileNameFor(page.title || request.title, page.url || request.url, "md"));
         await writeTextFile(path, markdown);
-        result.set("status", "saved");
-        result.set("path", path);
-      } else {
-        await copyText(markdown);
-        result.set("status", "copied");
+        await recordCompletedDownload(page.url || request.url, path, "text/markdown");
+        setStatus(request.tabId, "done");
+        return;
       }
-      setStatus("done");
+      await copyText(markdown);
+      result.set("status", "copied");
+      setStatus(request.tabId, "done");
     } catch (error) {
       result.set("status", "error");
       result.set("message", errorText(error));
-      setStatus("failed");
+      setStatus(request.tabId, "failed");
+    } finally {
+      runningTabs.delete(request.tabId);
     }
     showPopover(result);
   };
 
   usePageToolRequests("webpage-markdown", (request) => void run(request));
 
+  const status = activeTab ? (statusByTab.get(activeTab.id) ?? "idle") : "idle";
   const busy = status === "busy";
   const label = busy
     ? "Converting page…"

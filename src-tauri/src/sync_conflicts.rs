@@ -11,7 +11,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter};
 
-use crate::{bookmarks, file_lock, files, history, paths, profiles, settings};
+use crate::{bookmarks, file_lock, files, history, history_index, paths, profiles, settings};
 
 const WATCHED: &[&str] = &[
     "bookmarks.json",
@@ -31,6 +31,12 @@ pub struct SyncConflict {
     pub time: u64,
     pub summary: String,
     pub can_merge: bool,
+    /// Numbered extra such as `history-text(1).json`. Empty for an edit conflict.
+    pub copy: String,
+    /// True when the extra file matches the real file, so cleanup only deletes the extra.
+    pub identical: bool,
+    /// False when the numbered file is the only copy left.
+    pub canonical_present: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -117,6 +123,8 @@ struct HistoryDoc {
 }
 
 static PENDING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Last extra-copy set published to the UI. A scan emits again only when this changes.
+static OVERLAP_SIGNATURE: Mutex<String> = Mutex::new(String::new());
 
 /// Held while the ledger, the conflict list or `sync-base` is read or written. Every profile
 /// process on this computer shares those files, so the gate is machine-wide.
@@ -461,8 +469,39 @@ pub fn local_document(app: &AppHandle, path: &Path) -> Option<Value> {
 }
 
 pub fn list(app: &AppHandle) -> Vec<SyncConflict> {
+    let stored = {
+        let _guard = gate();
+        views(&load_conflicts(app).items)
+    };
+    let mut items = stored;
+    items.extend(overlap_views(&paths::data_root(app)));
+    items
+}
+
+/// Deletes every numbered copy that currently matches its real file.
+pub fn clean(app: &AppHandle) -> Result<(), String> {
+    let root = paths::data_root(app);
+    let mut error = None;
+    for item in overlap_views(&root) {
+        if !item.identical || !item.canonical_present {
+            continue;
+        }
+        let path = resolve_relative(&root, &item.copy);
+        if let Err(remove_error) = fs::remove_file(&path) {
+            error = Some(format!(
+                "Could not remove {}: {remove_error}",
+                path.display()
+            ));
+            break;
+        }
+    }
     let _guard = gate();
-    views(&load_conflicts(app).items)
+    let conflicts = load_conflicts(app);
+    publish(app, &conflicts.items);
+    match error {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
 }
 
 pub fn scan(app: &AppHandle) {
@@ -656,6 +695,9 @@ pub fn scan(app: &AppHandle) {
     if changed {
         let _ = save_ledger(app, &ledger);
         let _ = save_conflicts(app, &conflicts);
+    }
+    let overlap_changed = overlap_signature(&overlap_views(&root)) != published_overlaps();
+    if changed || overlap_changed {
         publish(app, &conflicts.items);
     }
 }
@@ -716,6 +758,9 @@ fn finish_reload(app: &AppHandle, key: &str, conflicted: bool) {
 }
 
 pub fn resolve(app: &AppHandle, id: &str, choice: &str) -> Result<(), String> {
+    if id.starts_with("overlap:") {
+        return resolve_overlap(app, id, choice);
+    }
     let current = settings::get(app);
     let machine = machine_id(app);
     let (key, cloud, written) = {
@@ -798,6 +843,157 @@ pub fn resolve(app: &AppHandle, id: &str, choice: &str) -> Result<(), String> {
     let _ = (cloud, written);
     reload_document(app, &key);
     Ok(())
+}
+
+fn resolve_overlap(app: &AppHandle, id: &str, choice: &str) -> Result<(), String> {
+    let root = paths::data_root(app);
+    let item = overlap_views(&root)
+        .into_iter()
+        .find(|item| item.id == id)
+        .ok_or("That extra copy is already gone.")?;
+    let copy_path = resolve_relative(&root, &item.copy);
+    let canonical = resolve_relative(&root, &item.path);
+    match choice {
+        "mine" => {
+            if !item.canonical_present {
+                return Err("The original file is missing.".into());
+            }
+            remove_copy(&copy_path)?;
+        }
+        "adopt" => {
+            if canonical.is_file() {
+                return Err("The original file is already there.".into());
+            }
+            if let Some(parent) = canonical.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                fs::create_dir_all(parent)
+                    .map_err(|error| format!("Could not create {}: {error}", parent.display()))?;
+            }
+            fs::rename(&copy_path, &canonical)
+                .map_err(|error| format!("Could not rename {}: {error}", copy_path.display()))?;
+            if file_name(&item.path) == "history-text.json" {
+                history_index::reload_text(app, &canonical);
+            }
+        }
+        "theirs" => {
+            let reload = replace_overlap(app, &item, &canonical, &copy_path)?;
+            remove_copy(&copy_path)?;
+            if reload {
+                reload_document(app, &item.path);
+            }
+        }
+        "merge" => {
+            if !item.can_merge {
+                return Err("Choose one copy for this file.".into());
+            }
+            let reload = merge_overlap(app, &item, &canonical, &copy_path)?;
+            remove_copy(&copy_path)?;
+            if reload {
+                reload_document(app, &item.path);
+            }
+        }
+        _ => return Err("Choose which copy to keep.".into()),
+    }
+    let _guard = gate();
+    let conflicts = load_conflicts(app);
+    publish(app, &conflicts.items);
+    Ok(())
+}
+
+fn remove_copy(path: &Path) -> Result<(), String> {
+    fs::remove_file(path).map_err(|error| format!("Could not remove {}: {error}", path.display()))
+}
+
+fn replace_overlap(
+    app: &AppHandle,
+    item: &SyncConflict,
+    canonical: &Path,
+    copy: &Path,
+) -> Result<bool, String> {
+    if file_name(&item.path) == "history-text.json" {
+        history_index::replace_copy(app, canonical, copy)?;
+        return Ok(false);
+    }
+    if WATCHED.contains(&file_name(&item.path)) {
+        let _guard = gate();
+        let mut chosen = read_doc(copy)
+            .ok_or("That extra copy could not be read.")?
+            .content;
+        if file_name(&item.path) == "settings.json" {
+            preserve_local(&mut chosen, &settings::get(app));
+        }
+        commit_watched(app, &item.path, &chosen)?;
+        return Ok(true);
+    }
+    copy_file_onto(copy, canonical)?;
+    Ok(false)
+}
+
+fn merge_overlap(
+    app: &AppHandle,
+    item: &SyncConflict,
+    canonical: &Path,
+    copy: &Path,
+) -> Result<bool, String> {
+    if file_name(&item.path) == "history-text.json" {
+        history_index::merge_copy(app, canonical, copy)?;
+        return Ok(false);
+    }
+    let _guard = gate();
+    let ours = read_doc(canonical)
+        .map(|doc| doc.content)
+        .unwrap_or(Value::Null);
+    let theirs = read_doc(copy)
+        .ok_or("That extra copy could not be read.")?
+        .content;
+    let merged = merge_documents(&item.path, &ours, &ours, &theirs)?;
+    commit_watched(app, &item.path, &merged)?;
+    Ok(true)
+}
+
+fn commit_watched(app: &AppHandle, key: &str, chosen: &Value) -> Result<(), String> {
+    let machine = machine_id(app);
+    let target = resolve_relative(&paths::data_root(app), key);
+    let mut ledger = load_ledger(app);
+    let disk_rev = read_doc(&target).map(|doc| doc.stamp.revision).unwrap_or(0);
+    let parent = ledger
+        .files
+        .get(key)
+        .map(|row| row.revision)
+        .unwrap_or(0)
+        .max(disk_rev);
+    let stamp = SyncStamp {
+        revision: parent.saturating_add(1).max(1),
+        machine_id: machine,
+        base_revision: disk_rev,
+        written_at: now_ms(),
+    };
+    let bytes = write_stamped(&target, chosen, &stamp)?;
+    save_base(app, key, &bytes);
+    ledger.files.insert(
+        key.to_string(),
+        LedgerRow {
+            hash: content_hash(chosen),
+            revision: stamp.revision,
+            machine_id: stamp.machine_id.clone(),
+            base_revision: stamp.base_revision,
+            written_at: stamp.written_at,
+            inflight: false,
+        },
+    );
+    save_ledger(app, &ledger)
+}
+
+fn copy_file_onto(from: &Path, to: &Path) -> Result<(), String> {
+    let bytes =
+        fs::read(from).map_err(|error| format!("Could not read {}: {error}", from.display()))?;
+    if let Ok(mut value) = serde_json::from_slice::<Value>(&bytes) {
+        strip_stamp(&mut value);
+        files::write_json(to, &value)
+    } else {
+        files::write_bytes_atomic(to, &bytes)
+    }
 }
 
 fn reload_document(app: &AppHandle, relative: &str) {
@@ -1132,16 +1328,26 @@ fn views(items: &[ConflictItem]) -> Vec<SyncConflict> {
             time: item.time,
             summary: summarize(&item.path, &item.ours, &item.theirs),
             can_merge: can_merge(&item.path),
+            copy: String::new(),
+            identical: false,
+            canonical_present: true,
         })
         .collect()
 }
 
 fn publish(app: &AppHandle, items: &[ConflictItem]) {
-    let _ = app.emit("sync-conflicts", views(items));
+    let overlaps = overlap_views(&paths::data_root(app));
+    *published_overlaps_slot() = overlap_signature(&overlaps);
+    let mut listed = views(items);
+    listed.extend(overlaps);
+    let _ = app.emit("sync-conflicts", listed);
 }
 
 fn can_merge(path: &str) -> bool {
-    path.ends_with("bookmarks.json") || path.ends_with("history.json")
+    matches!(
+        file_name(path),
+        "bookmarks.json" | "history.json" | "history-text.json"
+    )
 }
 
 fn label_for(path: &str) -> String {
@@ -1152,6 +1358,7 @@ fn label_for(path: &str) -> String {
         "extensions.json" => "Extensions",
         "host-extensions.json" => "Host extensions",
         "profiles.json" => "Profiles",
+        "history-text.json" => "History text",
         other => other,
     };
     match path.rsplit_once('/') {
@@ -1278,6 +1485,239 @@ fn original_watched(name: &str) -> Option<&'static str> {
         }
     }
     best
+}
+
+fn published_overlaps_slot() -> std::sync::MutexGuard<'static, String> {
+    OVERLAP_SIGNATURE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+}
+
+fn published_overlaps() -> String {
+    published_overlaps_slot().clone()
+}
+
+fn overlap_signature(items: &[SyncConflict]) -> String {
+    items
+        .iter()
+        .map(|item| {
+            format!(
+                "{}|{}|{}|{}",
+                item.copy, item.identical, item.canonical_present, item.summary
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+struct OverlapSnap {
+    key: String,
+    items: Vec<SyncConflict>,
+}
+
+static OVERLAP_CACHE: Mutex<Option<OverlapSnap>> = Mutex::new(None);
+
+fn overlap_views(root: &Path) -> Vec<SyncConflict> {
+    let found = overlap_copies(root);
+    let key = found
+        .iter()
+        .map(|(copy, original)| {
+            format!(
+                "{copy}:{}:{original}:{}",
+                file_token(&resolve_relative(root, copy)),
+                file_token(&resolve_relative(root, original))
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("|");
+    {
+        let cache = OVERLAP_CACHE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if cache.as_ref().is_some_and(|snap| snap.key == key) {
+            return cache
+                .as_ref()
+                .map(|snap| snap.items.clone())
+                .unwrap_or_default();
+        }
+    }
+    let mut items = Vec::new();
+    let mut skipped = false;
+    for (copy, original) in found {
+        let copy_path = resolve_relative(root, &copy);
+        let canonical = resolve_relative(root, &original);
+        let canonical_present = canonical.is_file();
+        let identical = if canonical_present {
+            match copies_match(&canonical, &copy_path) {
+                Ok(same) => same,
+                Err(_) => {
+                    skipped = true;
+                    continue;
+                }
+            }
+        } else {
+            false
+        };
+        let summary = overlap_summary(file_name(&original), identical, canonical_present);
+        let can_merge = can_merge(&original);
+        let label = label_for(&original);
+        items.push(SyncConflict {
+            id: format!("overlap:{copy}"),
+            path: original,
+            label,
+            time: modified_ms(&copy_path),
+            summary,
+            can_merge,
+            copy,
+            identical,
+            canonical_present,
+        });
+    }
+    if !skipped {
+        let mut cache = OVERLAP_CACHE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        *cache = Some(OverlapSnap {
+            key,
+            items: items.clone(),
+        });
+    }
+    items
+}
+
+fn overlap_summary(name: &str, identical: bool, present: bool) -> String {
+    if !present {
+        format!("The original {name} is missing.")
+    } else if identical {
+        format!("Same contents as {name}.")
+    } else {
+        format!("This copy differs from {name}.")
+    }
+}
+
+fn file_token(path: &Path) -> String {
+    let meta = fs::metadata(path).ok();
+    let len = meta.as_ref().map(|meta| meta.len()).unwrap_or(0);
+    let modified = meta
+        .and_then(|meta| meta.modified().ok())
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0);
+    let present = path.is_file();
+    format!("{present}:{len}:{modified}")
+}
+
+fn modified_ms(path: &Path) -> u64 {
+    fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or_else(now_ms)
+}
+
+fn overlap_copies(root: &Path) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    collect_overlaps(root, root, &mut found);
+    if let Ok(entries) = fs::read_dir(root) {
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                collect_overlaps(root, &entry.path(), &mut found);
+            }
+        }
+    }
+    found
+}
+
+fn collect_overlaps(root: &Path, dir: &Path, found: &mut Vec<(String, String)>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let name = entry.file_name();
+        let Some(original) = numbered_original(&name.to_string_lossy()) else {
+            continue;
+        };
+        let path = entry.path();
+        let Some(relative) = path.strip_prefix(root).ok() else {
+            continue;
+        };
+        let relative = relative.to_string_lossy().replace('\\', "/");
+        let original_path = if let Some((dir, _)) = relative.rsplit_once('/') {
+            format!("{dir}/{original}")
+        } else {
+            original
+        };
+        found.push((relative, original_path));
+    }
+}
+
+/// `history-text(1).json` and `history-text (2).json` map to `history-text.json` when that name
+/// is a profile store. The stem must match exactly, so this does not pick `history.json`.
+pub(crate) fn numbered_original(name: &str) -> Option<String> {
+    let (stem, extension) = name.rsplit_once('.')?;
+    if extension.is_empty() || extension.contains('.') {
+        return None;
+    }
+    let stem = strip_number_suffix(stem)?;
+    let candidate = format!("{stem}.{extension}");
+    store_file_name(&candidate).map(str::to_string)
+}
+
+fn strip_number_suffix(stem: &str) -> Option<&str> {
+    if !stem.ends_with(')') {
+        return None;
+    }
+    let open = stem.rfind('(')?;
+    let inside = &stem[open + 1..stem.len() - 1];
+    if inside.is_empty() || !inside.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let number: u32 = inside.parse().ok()?;
+    if number == 0 {
+        return None;
+    }
+    let before = stem[..open].trim_end();
+    if before.is_empty() {
+        return None;
+    }
+    Some(before)
+}
+
+fn store_file_name(name: &str) -> Option<&'static str> {
+    if name.eq_ignore_ascii_case("profiles.json") {
+        return Some("profiles.json");
+    }
+    profiles::PROFILE_FILES
+        .iter()
+        .copied()
+        .find(|file| file.eq_ignore_ascii_case(name))
+}
+
+fn copies_match(canonical: &Path, copy: &Path) -> Result<bool, String> {
+    let left = fs::read(canonical).map_err(|error| error.to_string())?;
+    let right = fs::read(copy).map_err(|error| error.to_string())?;
+    if left == right {
+        return Ok(true);
+    }
+    let (Ok(mut left_json), Ok(mut right_json)) = (
+        serde_json::from_slice::<Value>(&left),
+        serde_json::from_slice::<Value>(&right),
+    ) else {
+        return Ok(false);
+    };
+    strip_stamp(&mut left_json);
+    strip_stamp(&mut right_json);
+    Ok(left_json == right_json)
+}
+
+fn strip_stamp(value: &mut Value) {
+    if let Some(object) = value.as_object_mut() {
+        object.remove("syncStamp");
+    }
 }
 
 fn resolve_relative(root: &Path, relative: &str) -> PathBuf {
@@ -1653,6 +2093,78 @@ mod tests {
         assert!(is_conflict_name("history (Conflict from laptop).json"));
         assert!(!is_conflict_name("bookmarks.json"));
         assert!(!is_conflict_name("notes.txt"));
+        assert!(!is_conflict_name("history-text(1).json"));
+    }
+
+    #[test]
+    fn numbered_overlap_names_map_to_the_store_file() {
+        assert_eq!(
+            numbered_original("history-text(1).json").as_deref(),
+            Some("history-text.json")
+        );
+        assert_eq!(
+            numbered_original("history-text (2).json").as_deref(),
+            Some("history-text.json")
+        );
+        assert_eq!(
+            numbered_original("settings(12).json").as_deref(),
+            Some("settings.json")
+        );
+        assert_eq!(
+            numbered_original("window-icon(1).png").as_deref(),
+            Some("window-icon.png")
+        );
+        assert!(numbered_original("history-text.json").is_none());
+        assert!(numbered_original("notes(1).txt").is_none());
+        assert!(numbered_original("history-text(0).json").is_none());
+        assert_eq!(
+            numbered_original("history(1).json").as_deref(),
+            Some("history.json")
+        );
+    }
+
+    #[test]
+    fn a_sync_stamp_does_not_make_an_overlap_different() {
+        let dir = std::env::temp_dir().join(format!("ce-overlap-match-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let left = dir.join("a.json");
+        let right = dir.join("b.json");
+        fs::write(&left, r#"{"theme":"zinc","syncStamp":{"revision":1}}"#).unwrap();
+        fs::write(&right, r#"{"syncStamp":{"revision":9},"theme":"zinc"}"#).unwrap();
+        assert_eq!(copies_match(&left, &right).unwrap(), true);
+        fs::write(&right, r#"{"theme":"nord"}"#).unwrap();
+        assert_eq!(copies_match(&left, &right).unwrap(), false);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn numbered_copies_of_store_files_are_overlaps() {
+        let root = std::env::temp_dir().join(format!("ce-overlap-scan-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let profile = root.join("Default");
+        fs::create_dir_all(&profile).unwrap();
+        fs::write(profile.join("history-text.json"), "{}").unwrap();
+        fs::write(profile.join("history-text(1).json"), "{\"entries\":[]}").unwrap();
+        fs::write(profile.join("history-text (2).json"), "{}").unwrap();
+        fs::write(profile.join("notes(1).txt"), "x").unwrap();
+        fs::write(profile.join("settings (conflicted copy).json"), "{}").unwrap();
+        let found = overlap_copies(&root);
+        let copies: Vec<_> = found.iter().map(|(copy, _)| copy.clone()).collect();
+        assert!(
+            copies
+                .iter()
+                .any(|path| path.ends_with("history-text(1).json"))
+        );
+        assert!(
+            copies
+                .iter()
+                .any(|path| path.ends_with("history-text (2).json"))
+        );
+        assert!(copies.iter().all(|path| path.starts_with("Default/")));
+        assert!(!copies.iter().any(|path| path.contains("notes")));
+        assert!(!copies.iter().any(|path| path.contains("conflicted")));
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

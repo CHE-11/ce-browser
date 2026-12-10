@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -348,6 +348,133 @@ fn read_cache(path: &std::path::Path) -> Cache {
     cache
 }
 
+/// Folds the other computer's page text into this profile's index. The newer `indexed_at` wins.
+pub fn merge_copy(app: &AppHandle, canonical: &Path, copy: &Path) -> Result<(), String> {
+    let incoming = read_index(copy)?;
+    write_index(app, canonical, incoming, true)
+}
+
+/// Replaces the profile index with the numbered copy, including the copy kept in memory.
+pub fn replace_copy(app: &AppHandle, canonical: &Path, copy: &Path) -> Result<(), String> {
+    let incoming = read_index(copy)?;
+    write_index(app, canonical, incoming, false)
+}
+
+/// The numbered file was renamed onto the real path. Reload it so the next index does not
+/// write an empty cache over that file.
+pub fn reload_text(app: &AppHandle, canonical: &Path) {
+    if !same_text_file(app, canonical) {
+        return;
+    }
+    let mut guard = CACHE.lock().unwrap_or_else(|error| error.into_inner());
+    *guard = Some(read_cache(canonical));
+}
+
+fn write_index(
+    app: &AppHandle,
+    canonical: &Path,
+    incoming: TextIndex,
+    merge: bool,
+) -> Result<(), String> {
+    if same_text_file(app, canonical) {
+        return with_cache(app, |cache| {
+            let mut entries = if merge {
+                cache_entries(cache)
+            } else {
+                Vec::new()
+            };
+            if merge {
+                merge_text_entries(&mut entries, &incoming.entries);
+            } else {
+                entries = incoming.entries;
+            }
+            replace_cache_entries(cache, entries);
+            save_cache(cache)
+        });
+    }
+    let mut entries = if merge {
+        read_index(canonical)?.entries
+    } else {
+        Vec::new()
+    };
+    if merge {
+        merge_text_entries(&mut entries, &incoming.entries);
+    } else {
+        entries = incoming.entries;
+    }
+    files::write_json(canonical, &TextIndex { entries })
+}
+
+fn same_text_file(app: &AppHandle, canonical: &Path) -> bool {
+    let active = paths::data_file(app, FILE);
+    active == canonical
+        || active
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&canonical.to_string_lossy())
+}
+
+fn read_index(path: &Path) -> Result<TextIndex, String> {
+    let bytes = std::fs::read(path)
+        .map_err(|error| format!("Could not read {}: {error}", path.display()))?;
+    serde_json::from_slice(&bytes)
+        .map_err(|error| format!("Could not read {}: {error}", path.display()))
+}
+
+fn cache_entries(cache: &Cache) -> Vec<TextEntry> {
+    cache
+        .order
+        .iter()
+        .filter_map(|url| {
+            let entry = cache.entries.get(url)?;
+            Some(TextEntry {
+                url: url.clone(),
+                text: entry.text.clone(),
+                hash: entry.hash.clone(),
+                indexed_at: entry.indexed_at,
+            })
+        })
+        .collect()
+}
+
+fn replace_cache_entries(cache: &mut Cache, entries: Vec<TextEntry>) {
+    cache.order.clear();
+    cache.entries.clear();
+    for entry in entries {
+        if cache.entries.contains_key(&entry.url) {
+            continue;
+        }
+        cache.order.push(entry.url.clone());
+        cache.entries.insert(
+            entry.url,
+            CachedEntry {
+                folded: entry.text.to_lowercase(),
+                text: entry.text,
+                hash: entry.hash,
+                indexed_at: entry.indexed_at,
+            },
+        );
+    }
+}
+
+/// Keeps the newer page text for each address. The result is newest first.
+fn merge_text_entries(current: &mut Vec<TextEntry>, incoming: &[TextEntry]) {
+    for entry in incoming {
+        if let Some(slot) = current.iter_mut().find(|item| item.url == entry.url) {
+            if entry.indexed_at > slot.indexed_at {
+                *slot = entry.clone();
+            }
+        } else {
+            current.push(entry.clone());
+        }
+    }
+    current.sort_by(|left, right| {
+        right
+            .indexed_at
+            .cmp(&left.indexed_at)
+            .then_with(|| left.url.cmp(&right.url))
+    });
+}
+
 fn save_cache(cache: &Cache) -> Result<(), String> {
     let index = TextIndex {
         entries: cache
@@ -419,5 +546,30 @@ mod tests {
         };
         assert_eq!(snippet_from(&entry, "lazy"), "The Lazy fox");
         assert!(entry.folded.contains("lazy"));
+    }
+
+    fn entry(url: &str, text: &str, indexed_at: u64) -> TextEntry {
+        TextEntry {
+            url: url.into(),
+            text: text.into(),
+            hash: url.into(),
+            indexed_at,
+        }
+    }
+
+    #[test]
+    fn merged_page_text_keeps_the_newer_copy_of_each_address() {
+        let mut current = vec![
+            entry("https://example.com/a", "older", 10),
+            entry("https://example.com/b", "local", 40),
+        ];
+        let incoming = vec![
+            entry("https://example.com/a", "newer", 30),
+            entry("https://example.com/c", "other", 20),
+        ];
+        merge_text_entries(&mut current, &incoming);
+        assert_eq!(current[0].url, "https://example.com/b");
+        assert_eq!(current[1].text, "newer");
+        assert_eq!(current[2].url, "https://example.com/c");
     }
 }

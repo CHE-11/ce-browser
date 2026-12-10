@@ -2288,6 +2288,12 @@ export type SyncConflict = {
   time: number;
   summary: string;
   canMerge: boolean;
+  /** Numbered extra such as `history-text(1).json`. Empty for an edit conflict. */
+  copy: string;
+  /** True when the extra file matches the real file. */
+  identical: boolean;
+  /** False when the numbered file is the only copy. */
+  canonicalPresent: boolean;
 };
 
 export type ImportedProfile = {

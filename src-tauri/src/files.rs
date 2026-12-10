@@ -1,9 +1,11 @@
+use std::collections::HashSet;
 use std::ffi::{OsStr, c_void};
 use std::fs;
 use std::io::{self, Write};
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -122,26 +124,41 @@ pub fn print_document(path: &Path) -> Result<(), String> {
     Err(format!("Couldn't print {} (error {code}).", path.display()))
 }
 
-/// Returns `dir/name`, or `dir/name (n).ext` when that file already exists.
+/// Paths handed out before the file exists, so two saves of the same name do not pick one path.
+fn claimed_paths() -> &'static Mutex<HashSet<PathBuf>> {
+    static CLAIMED: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+    &CLAIMED
+}
+
+/// Returns `dir/name`, or `dir/name (n).ext` when that file already exists or is already claimed.
 pub fn unique_path(dir: &Path, name: &str) -> PathBuf {
     let name = sanitize_file_name(name);
+    let mut claimed = claimed_paths()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    // A file that has landed no longer needs a claim. A deleted file can use its name again.
+    claimed.retain(|path| !path.exists());
+    let free = |candidate: &Path| !candidate.exists() && !claimed.contains(candidate);
     let candidate = dir.join(&name);
-    if !candidate.exists() {
-        return candidate;
-    }
-    let path = Path::new(&name);
-    let stem = path
-        .file_stem()
-        .map(|stem| stem.to_string_lossy().into_owned())
-        .unwrap_or_else(|| name.clone());
-    let extension = path
-        .extension()
-        .map(|extension| format!(".{}", extension.to_string_lossy()))
-        .unwrap_or_default();
-    (1..)
-        .map(|index| dir.join(format!("{stem} ({index}){extension}")))
-        .find(|candidate| !candidate.exists())
-        .unwrap_or(candidate)
+    let chosen = if free(&candidate) {
+        candidate
+    } else {
+        let path = Path::new(&name);
+        let stem = path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_else(|| name.clone());
+        let extension = path
+            .extension()
+            .map(|extension| format!(".{}", extension.to_string_lossy()))
+            .unwrap_or_default();
+        (1..)
+            .map(|index| dir.join(format!("{stem} ({index}){extension}")))
+            .find(|candidate| free(candidate))
+            .unwrap_or(candidate)
+    };
+    claimed.insert(chosen.clone());
+    chosen
 }
 
 pub fn sanitize_file_name(name: &str) -> String {
@@ -418,6 +435,15 @@ mod tests {
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
             .filter(|name| name.ends_with(".tmp") || name.ends_with(".bak"))
             .collect()
+    }
+
+    #[test]
+    fn a_name_still_being_saved_is_not_handed_out_again() {
+        let dir = scratch("unique");
+        let first = unique_path(&dir, "page.md");
+        let second = unique_path(&dir, "page.md");
+        assert_eq!(first, dir.join("page.md"));
+        assert_eq!(second, dir.join("page (1).md"));
     }
 
     #[test]

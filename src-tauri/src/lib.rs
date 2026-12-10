@@ -807,6 +807,22 @@ fn write_text_file(path: String, text: String) -> Result<(), String> {
     files::write_text_file(&PathBuf::from(path), &text)
 }
 
+/// A file this browser just wrote, such as a saved Markdown page. It joins the download list.
+#[tauri::command]
+fn record_completed_download(
+    app: AppHandle,
+    url: String,
+    path: String,
+    mime_type: String,
+) -> Result<(), String> {
+    let path = PathBuf::from(path);
+    if !path.is_file() {
+        return Err("That file is no longer on disk.".into());
+    }
+    downloads::record_completed(&app, &url, &path, &mime_type);
+    Ok(())
+}
+
 #[tauri::command]
 async fn ocr_visible(app: AppHandle, id: u32) -> Result<String, String> {
     blocking(move || ocr::recognize_visible(&app, id)).await
@@ -2480,6 +2496,11 @@ async fn resolve_sync_conflict(app: AppHandle, id: String, choice: String) -> Re
 }
 
 #[tauri::command]
+async fn clean_sync_overlaps(app: AppHandle) -> Result<(), String> {
+    blocking(move || sync_conflicts::clean(&app)).await
+}
+
+#[tauri::command]
 async fn export_profile_archive(
     app: AppHandle,
     path: String,
@@ -3926,6 +3947,7 @@ pub fn run() {
             save_page_html,
             save_page_markdown,
             write_text_file,
+            record_completed_download,
             ocr_visible,
             ocr_region,
             extract_page,
@@ -4156,6 +4178,7 @@ pub fn run() {
             sync_status,
             list_sync_conflicts,
             resolve_sync_conflict,
+            clean_sync_overlaps,
             export_profile_archive,
             import_profile_archive,
             list_profiles,

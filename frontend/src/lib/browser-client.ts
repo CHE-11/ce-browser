@@ -1516,6 +1516,11 @@ export function writeTextFile(path: string, text: string) {
   return invoke<void>("write_text_file", { path, text });
 }
 
+/** Adds a file this browser just wrote to the download list. That also opens the downloads panel. */
+export function recordCompletedDownload(url: string, path: string, mimeType: string) {
+  return invoke<void>("record_completed_download", { url, path, mimeType });
+}
+
 export function ocrVisible(id: number) {
   return invoke<string>("ocr_visible", { id });
 }
@@ -2118,8 +2123,12 @@ export function listSyncConflicts() {
   return invoke<SyncConflict[]>("list_sync_conflicts");
 }
 
-export function resolveSyncConflict(id: string, choice: "mine" | "theirs" | "merge") {
+export function resolveSyncConflict(id: string, choice: "mine" | "theirs" | "merge" | "adopt") {
   return invoke<void>("resolve_sync_conflict", { id, choice });
+}
+
+export function cleanSyncOverlaps() {
+  return invoke<void>("clean_sync_overlaps");
 }
 
 export function onSyncConflicts(handler: (conflicts: SyncConflict[]) => void): Promise<UnlistenFn> {

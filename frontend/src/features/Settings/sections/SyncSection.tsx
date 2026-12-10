@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { SyncConflict, SyncStatus } from "@type/browser";
 import { Button } from "@/components/Button";
 import {
+  cleanSyncOverlaps,
   clearSyncFolder,
   createSyncFolder,
   listSyncConflicts,
@@ -23,6 +24,14 @@ const FOLDER_HINT =
   "Profiles are stored in this folder. Selecting a folder uses the profiles already in it. Cookies and the download folder stay on this computer.";
 const LOCKED_HINT = "The Default profile chooses the sync folder. This profile uses that folder.";
 const FILES_HINT = "profiles.json and a folder for each profile (Default, then one per profile name)";
+
+function conflictSlug(id: string) {
+  return id.replace(/[^a-z0-9]+/gi, "-");
+}
+
+function fileName(path: string) {
+  return path.split(/[/\\]/).pop() ?? path;
+}
 
 export function SyncSection({
   settings,
@@ -73,6 +82,8 @@ export function SyncSection({
   const shownError = syncError ?? syncState?.error ?? "";
   const locked = syncState?.editable === false;
   const folderHint = locked ? LOCKED_HINT : FOLDER_HINT;
+  const edits = conflicts.filter((conflict) => !conflict.copy);
+  const overlaps = conflicts.filter((conflict) => conflict.copy);
   const visible = matchesQuery(
     query,
     section.title,
@@ -87,7 +98,19 @@ export function SyncSection({
     settings.syncFolder ? "Clear" : "",
     shownError,
     "Conflicts",
-    ...conflicts.flatMap((conflict) => [conflict.label, conflict.summary, "Keep this computer", "Keep the other copy", conflict.canMerge ? "Merge" : ""]),
+    ...edits.flatMap((conflict) => [conflict.label, conflict.summary, "Keep this computer", "Keep the other copy", conflict.canMerge ? "Merge" : ""]),
+    ...overlaps.flatMap((overlap) => [
+      overlap.label,
+      overlap.summary,
+      fileName(overlap.copy),
+      "Extra copies",
+      overlap.canonicalPresent ? "" : "Use this copy",
+      overlap.identical && overlap.canonicalPresent ? "Remove extra copy" : "",
+      overlap.identical && overlap.canonicalPresent ? "Remove matching copies" : "",
+      !overlap.identical && overlap.canonicalPresent ? "Keep this computer" : "",
+      !overlap.identical && overlap.canonicalPresent ? "Keep the other copy" : "",
+      overlap.canMerge && !overlap.identical && overlap.canonicalPresent ? "Merge" : "",
+    ]),
   );
   useReportMatch(section.id, visible, onMatch);
 
@@ -147,20 +170,123 @@ export function SyncSection({
       ) : null}
       {shownError ? <SyncError message={shownError} /> : null}
       {settings.syncFolder ? (
+        <SyncOverlaps
+          overlaps={overlaps}
+          resolving={resolving}
+          onClean={() => {
+            setResolving("clean");
+            onError(null);
+            void cleanSyncOverlaps()
+              .then(() => listSyncConflicts().then(setConflicts))
+              .catch((reason: unknown) => onError(errorText(reason)))
+              .finally(() => setResolving(null));
+          }}
+          onResolve={(id, choice) => {
+            setResolving(id);
+            onError(null);
+            void resolveSyncConflict(id, choice)
+              .then(() => listSyncConflicts().then(setConflicts))
+              .catch((reason: unknown) => onError(errorText(reason)))
+              .finally(() => setResolving(null));
+          }}
+        />
+      ) : null}
+      {settings.syncFolder ? (
         <SyncConflicts
-          conflicts={conflicts}
+          conflicts={edits}
           resolving={resolving}
           onResolve={(id, choice) => {
             setResolving(id);
             onError(null);
             void resolveSyncConflict(id, choice)
               .then(() => listSyncConflicts().then(setConflicts))
-              .catch((reason: unknown) => onError(String(reason)))
+              .catch((reason: unknown) => onError(errorText(reason)))
               .finally(() => setResolving(null));
           }}
         />
       ) : null}
     </Section>
+  );
+}
+
+function SyncOverlaps({
+  overlaps,
+  resolving,
+  onClean,
+  onResolve,
+}: {
+  overlaps: SyncConflict[];
+  resolving: string | null;
+  onClean: () => void;
+  onResolve: (id: string, choice: "mine" | "theirs" | "merge" | "adopt") => void;
+}) {
+  const matching = overlaps.some((overlap) => overlap.identical && overlap.canonicalPresent);
+  const visible = useSettingVisible(
+    overlaps.length === 0 ? "" : "Extra copies",
+    matching ? "Remove matching copies" : "",
+    ...overlaps.flatMap((overlap) => [overlap.label, overlap.summary, fileName(overlap.copy)]),
+  );
+  if (!visible || overlaps.length === 0) {
+    return null;
+  }
+  return (
+    <div id="settings-sync-overlaps" className="flex flex-col gap-3 px-5 py-3">
+      <div id="settings-sync-overlaps-heading" className="flex items-center justify-between gap-3">
+        <div id="settings-sync-overlaps-label" className="text-sm text-zinc-200">
+          Extra copies
+        </div>
+        {matching ? (
+          <Button id="settings-sync-overlaps-clean" size="sm" disabled={resolving !== null} onClick={onClean}>
+            Remove matching copies
+          </Button>
+        ) : null}
+      </div>
+      {overlaps.map((overlap) => {
+        const slug = conflictSlug(overlap.id);
+        const removable = overlap.identical && overlap.canonicalPresent;
+        const missing = !overlap.canonicalPresent;
+        return (
+          <div id={`settings-sync-overlap-${slug}`} key={overlap.id} className="rounded-md border border-zinc-800 px-3 py-3">
+            <div id={`settings-sync-overlap-${slug}-label`} className="text-sm text-zinc-100">
+              {overlap.label}
+            </div>
+            <p id={`settings-sync-overlap-${slug}-file`} className="mt-1 text-xs text-zinc-500">
+              {fileName(overlap.copy)}
+            </p>
+            <p id={`settings-sync-overlap-${slug}-summary`} className="mt-1 text-xs text-zinc-400">
+              {overlap.summary}
+            </p>
+            <div id={`settings-sync-overlap-${slug}-actions`} className="mt-3 flex flex-wrap gap-2">
+              {missing ? (
+                <Button id={`settings-sync-overlap-${slug}-adopt`} size="sm" disabled={resolving !== null} onClick={() => onResolve(overlap.id, "adopt")}>
+                  Use this copy
+                </Button>
+              ) : null}
+              {removable ? (
+                <Button id={`settings-sync-overlap-${slug}-remove`} size="sm" disabled={resolving !== null} onClick={() => onResolve(overlap.id, "mine")}>
+                  Remove extra copy
+                </Button>
+              ) : null}
+              {!missing && !removable ? (
+                <>
+                  <Button id={`settings-sync-overlap-${slug}-mine`} size="sm" disabled={resolving !== null} onClick={() => onResolve(overlap.id, "mine")}>
+                    Keep this computer
+                  </Button>
+                  <Button id={`settings-sync-overlap-${slug}-theirs`} size="sm" disabled={resolving !== null} onClick={() => onResolve(overlap.id, "theirs")}>
+                    Keep the other copy
+                  </Button>
+                  {overlap.canMerge ? (
+                    <Button id={`settings-sync-overlap-${slug}-merge`} size="sm" disabled={resolving !== null} onClick={() => onResolve(overlap.id, "merge")}>
+                      Merge
+                    </Button>
+                  ) : null}
+                </>
+              ) : null}
+            </div>
+          </div>
+        );
+      })}
+    </div>
   );
 }
 
@@ -191,44 +317,47 @@ function SyncConflicts({
           No conflicts. When two computers change the same bookmarks, history, or settings, both copies show up here.
         </p>
       ) : (
-        conflicts.map((conflict) => (
-          <div id={`settings-sync-conflict-${conflict.id.replace(/[^a-z0-9]+/gi, "-")}`} key={conflict.id} className="rounded-md border border-zinc-800 px-3 py-3">
-            <div id={`settings-sync-conflict-${conflict.id.replace(/[^a-z0-9]+/gi, "-")}-label`} className="text-sm text-zinc-100">
-              {conflict.label}
-            </div>
-            <p id={`settings-sync-conflict-${conflict.id.replace(/[^a-z0-9]+/gi, "-")}-summary`} className="mt-1 text-xs text-zinc-400">
-              {conflict.summary}
-            </p>
-            <div id={`settings-sync-conflict-${conflict.id.replace(/[^a-z0-9]+/gi, "-")}-actions`} className="mt-3 flex flex-wrap gap-2">
-              <Button
-                id={`settings-sync-conflict-${conflict.id.replace(/[^a-z0-9]+/gi, "-")}-mine`}
-                size="sm"
-                disabled={resolving !== null}
-                onClick={() => onResolve(conflict.id, "mine")}
-              >
-                Keep this computer
-              </Button>
-              <Button
-                id={`settings-sync-conflict-${conflict.id.replace(/[^a-z0-9]+/gi, "-")}-theirs`}
-                size="sm"
-                disabled={resolving !== null}
-                onClick={() => onResolve(conflict.id, "theirs")}
-              >
-                Keep the other copy
-              </Button>
-              {conflict.canMerge ? (
+        conflicts.map((conflict) => {
+          const slug = conflictSlug(conflict.id);
+          return (
+            <div id={`settings-sync-conflict-${slug}`} key={conflict.id} className="rounded-md border border-zinc-800 px-3 py-3">
+              <div id={`settings-sync-conflict-${slug}-label`} className="text-sm text-zinc-100">
+                {conflict.label}
+              </div>
+              <p id={`settings-sync-conflict-${slug}-summary`} className="mt-1 text-xs text-zinc-400">
+                {conflict.summary}
+              </p>
+              <div id={`settings-sync-conflict-${slug}-actions`} className="mt-3 flex flex-wrap gap-2">
                 <Button
-                  id={`settings-sync-conflict-${conflict.id.replace(/[^a-z0-9]+/gi, "-")}-merge`}
+                  id={`settings-sync-conflict-${slug}-mine`}
                   size="sm"
                   disabled={resolving !== null}
-                  onClick={() => onResolve(conflict.id, "merge")}
+                  onClick={() => onResolve(conflict.id, "mine")}
                 >
-                  Merge
+                  Keep this computer
                 </Button>
-              ) : null}
+                <Button
+                  id={`settings-sync-conflict-${slug}-theirs`}
+                  size="sm"
+                  disabled={resolving !== null}
+                  onClick={() => onResolve(conflict.id, "theirs")}
+                >
+                  Keep the other copy
+                </Button>
+                {conflict.canMerge ? (
+                  <Button
+                    id={`settings-sync-conflict-${slug}-merge`}
+                    size="sm"
+                    disabled={resolving !== null}
+                    onClick={() => onResolve(conflict.id, "merge")}
+                  >
+                    Merge
+                  </Button>
+                ) : null}
+              </div>
             </div>
-          </div>
-        ))
+          );
+        })
       )}
     </div>
   );
