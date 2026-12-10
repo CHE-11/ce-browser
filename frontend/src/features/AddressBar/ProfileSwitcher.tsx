@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Check, Plus, Settings, VenetianMask } from "lucide-react";
+import { Check, HatGlasses, Plus, Settings } from "lucide-react";
 import type { BrowserProfile } from "@type/browser";
 import { Menu, MenuItem, MenuSeparator } from "@/components/Menu";
 import { PopupFrame } from "@/components/PopupFrame";
@@ -114,7 +114,7 @@ export function ProfileSwitcher() {
           )}
           onClick={() => (guest?.current ? void closeThisPopup() : open("guest"))}
         >
-          <VenetianMask id="profile-switcher-guest-icon" className="size-5 shrink-0 text-violet-300" aria-hidden />
+          <HatGlasses id="profile-switcher-guest-icon" className="size-5 shrink-0 text-violet-300" aria-hidden />
           <span id="profile-switcher-guest-name" className="min-w-0 flex-1 truncate">
             Guest
           </span>

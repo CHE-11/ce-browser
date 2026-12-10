@@ -83,6 +83,7 @@ Windows desktop browser built on Tauri 2 and WebView2. Each tab is its own page 
 - Save Markdown with the title, article text, links, and image addresses
 - Copy text from an image with Windows OCR on the visible page or a dragged region
 - Clear cached files for the site in the current tab
+- Clear site data (cookies, storage, service workers) for the site in the current tab, after a confirmation
 
 ## Boards
 

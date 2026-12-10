@@ -25,6 +25,7 @@ mod favicons;
 mod file_lock;
 mod files;
 mod find;
+mod force_quit;
 mod guest;
 mod hang_guard;
 mod history;
@@ -100,6 +101,9 @@ use settings::BrowserSettings;
 use sync::SyncStatus;
 use tabs::TabsSnapshot;
 use what_runs::PageTechnologies;
+
+/// How long closing the last window waits for the sync folder before it closes anyway.
+const SYNC_CLOSE_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The browser window a command came from. A popup's command acts on the window it belongs to.
 fn browser_window(window: &Window) -> String {
@@ -2266,6 +2270,11 @@ async fn delete_cookie(
 }
 
 #[tauri::command]
+async fn clear_site_data(app: AppHandle, id: u32) -> Result<storage::SiteDataCleared, String> {
+    blocking(move || storage::clear_site_data(&app, id)).await
+}
+
+#[tauri::command]
 async fn list_local_storage(app: AppHandle, id: u32) -> Result<Vec<storage::StoragePair>, String> {
     blocking(move || storage::local_items(&app, id)).await
 }
@@ -3686,6 +3695,7 @@ pub fn run() {
                 sync::attach(&handle);
             }
             profiles::init(&handle);
+            force_quit::init(&handle);
             if !tauri::is_dev() && !guest::active() {
                 let moved_from = update::record_exe(&handle);
                 let data_root = paths::data_root(&handle);
@@ -3836,10 +3846,17 @@ pub fn run() {
                     // lookup never finds them and the window stays open until the next click.
                     let window = window.clone();
                     tauri::async_runtime::spawn(async move {
+                        // A sync folder that stops answering must not keep the window open.
                         let flush_app = app.clone();
-                        let _ =
-                            tauri::async_runtime::spawn_blocking(move || sync::flush(&flush_app))
-                                .await;
+                        let (done, flushed) = std::sync::mpsc::channel();
+                        std::thread::spawn(move || {
+                            sync::flush(&flush_app);
+                            let _ = done.send(());
+                        });
+                        let _ = tauri::async_runtime::spawn_blocking(move || {
+                            flushed.recv_timeout(SYNC_CLOSE_LIMIT)
+                        })
+                        .await;
                         sync::allow_close();
                         let _ = window.close();
                     });
@@ -4145,6 +4162,7 @@ pub fn run() {
             list_cookies,
             set_cookie,
             delete_cookie,
+            clear_site_data,
             list_local_storage,
             set_local_storage,
             delete_local_storage,
@@ -4338,10 +4356,13 @@ pub fn run() {
         ])
         .build(context)
         .expect("error while running tauri application")
-        .run(|_app, event| {
-            if matches!(event, tauri::RunEvent::Exit) {
+        .run(|_app, event| match event {
+            tauri::RunEvent::ExitRequested { .. } => force_quit::arm_exit_deadline(),
+            tauri::RunEvent::Exit => {
+                force_quit::arm_exit_deadline();
                 guest::cleanup();
             }
+            _ => {}
         });
 }
 

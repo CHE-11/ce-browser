@@ -4,7 +4,8 @@
 //! destroying a page view sends them synchronous messages. When one of those processes stops
 //! answering, the main thread waits with it and Windows offers to close the app. A watchdog
 //! thread asks Windows what the stuck main thread is waiting on and ends that page or GPU
-//! process instead. The tab shows its crash page and everything else keeps working.
+//! process instead. The tab shows its crash page and everything else keeps working. When
+//! that does not free it, `force_quit` asks whether to close the browser.
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -13,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use tauri::AppHandle;
 
-use crate::{page_errors, status};
+use crate::{force_quit, page_errors, status};
 
 const TICK: Duration = Duration::from_millis(500);
 /// Windows shows "Not responding" after five seconds, so act before that.
@@ -28,6 +29,10 @@ const GUESSES: [Duration; 3] = [
 ];
 /// A crash page within this long of the watchdog ending a process credits it.
 const CREDIT: Duration = Duration::from_secs(10);
+/// Past this, ending page processes has not freed the browser, so offer to close it.
+const OFFER_QUIT: Duration = Duration::from_secs(8);
+/// Restoring a large session keeps the main thread busy for a while. That is not a hang.
+const STARTUP_GRACE: Duration = Duration::from_secs(30);
 const WEBVIEW_EXE: &str = "msedgewebview2.exe";
 
 const WCT_MAX_NODE_COUNT: usize = 16;
@@ -78,6 +83,7 @@ pub fn end_frozen_page(id: u32) {
 
 fn watch(app: &AppHandle) {
     let answered = Arc::new(AtomicBool::new(true));
+    let started = Instant::now();
     let mut posted = Instant::now();
     let mut last_tick = Instant::now();
     let mut last_rescue: Option<Instant> = None;
@@ -93,6 +99,7 @@ fn watch(app: &AppHandle) {
         if answered.swap(false, Ordering::SeqCst) {
             guess = 0;
             posted = now;
+            force_quit::recovered();
             let beat = answered.clone();
             if app
                 .run_on_main_thread(move || beat.store(true, Ordering::SeqCst))
@@ -103,6 +110,9 @@ fn watch(app: &AppHandle) {
             continue;
         }
         let stalled = now.duration_since(posted);
+        if stalled >= OFFER_QUIT && now.duration_since(started) >= STARTUP_GRACE {
+            force_quit::offer();
+        }
         if stalled < STALL || last_rescue.is_some_and(|at| now.duration_since(at) < RETRY) {
             continue;
         }

@@ -3,6 +3,7 @@ import {
   Bot,
   CircleDot,
   Clapperboard,
+  Cookie,
   Eraser,
   Landmark,
   SquareCode,
@@ -82,6 +83,12 @@ export const BUILTIN_TOOLS: BuiltinTool[] = [
     name: "Clear cache",
     description: "Clear cached files for the site in the current tab.",
     icon: Eraser,
+  },
+  {
+    id: "clear-site-data",
+    name: "Clear site data",
+    description: "Remove cookies, storage and service workers for the site in the current tab.",
+    icon: Cookie,
   },
   {
     id: "wayback",

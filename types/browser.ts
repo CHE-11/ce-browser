@@ -609,6 +609,13 @@ export type StoragePair = {
   value: string;
 };
 
+/** Result of clearing a site's cookies, storage and service workers. */
+export type SiteDataCleared = {
+  /** Registrable domain whose data was removed, such as `example.com`. */
+  site: string;
+  cookies: number;
+};
+
 export type TabGroupColor = "grey" | "blue" | "red" | "yellow" | "green" | "pink" | "purple" | "cyan" | "orange";
 
 export type TabGroup = {
@@ -876,6 +883,7 @@ export type PopupKind =
   | "tab-group-menu"
   | "workspaces"
   | "page-controls"
+  | "clear-site-data"
   | "network"
   | "network-speed"
   | "translate"

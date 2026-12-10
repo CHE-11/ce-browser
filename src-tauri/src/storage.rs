@@ -5,7 +5,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
-use crate::{tabs, webview2};
+use crate::{paths, tabs, webview2};
 
 const FAILURE: &str = "Couldn't read storage for this page.";
 
@@ -14,6 +14,14 @@ const FAILURE: &str = "Couldn't read storage for this page.";
 pub struct StoragePair {
     pub key: String,
     pub value: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SiteDataCleared {
+    /// Registrable domain whose data was removed, such as `example.com`.
+    pub site: String,
+    pub cookies: u32,
 }
 
 const LIST_SCRIPT: &str = r#"(function () {
@@ -87,6 +95,15 @@ pub fn delete_local(app: &AppHandle, id: u32, key: &str) -> Result<(), String> {
         key = serde_json::to_string(key).unwrap_or_else(|_| "\"\"".into()),
     );
     webview2::evaluate(&webview, &script, Duration::from_secs(4), FAILURE).map(|_| ())
+}
+
+/// Cookies, storage, service workers and caches for the site open in this tab.
+pub fn clear_site_data(app: &AppHandle, id: u32) -> Result<SiteDataCleared, String> {
+    let (webview, url) = page(app, id)?;
+    let origin = paths::http_origin(&url).ok_or("This page has no site data to clear.")?;
+    let site = paths::registrable_domain(&host_of(&url)?);
+    let cookies = webview2::clear_site_data(&webview, &origin, &site)?;
+    Ok(SiteDataCleared { site, cookies })
 }
 
 fn page(app: &AppHandle, id: u32) -> Result<(tauri::Webview, String), String> {

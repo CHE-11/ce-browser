@@ -89,6 +89,7 @@ import type {
   CouponSearchProgress,
   CouponTryProgress,
   SiteCookie,
+  SiteDataCleared,
   StoragePair,
   BrowseResult,
   BookmarkTree,
@@ -1052,6 +1053,10 @@ export function setCookie(id: number, name: string, value: string) {
 
 export function deleteCookie(id: number, name: string, domain: string, path: string) {
   return invoke<void>("delete_cookie", { id, name, domain, path });
+}
+
+export function clearSiteData(id: number) {
+  return invoke<SiteDataCleared>("clear_site_data", { id });
 }
 
 export function listLocalStorage(id: number) {

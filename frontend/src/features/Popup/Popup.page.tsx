@@ -26,6 +26,7 @@ import { ExtractPopover } from "../../built_in_extensions/automation/ExtractPopo
 import { BoardImagesPopover } from "../../built_in_extensions/boards/BoardImagesPopover";
 import { BoardDropPopover } from "../../built_in_extensions/boards/popover/BoardDropPopover";
 import { BoardsPopover } from "../../built_in_extensions/boards/popover/BoardsPopover";
+import { ClearSiteDataPopover } from "../../built_in_extensions/clear-site-data/ClearSiteDataPopover";
 import { CommandPalette } from "../../built_in_extensions/command-palette/CommandPalette";
 import { MediaGrid } from "../../built_in_extensions/media/MediaGrid";
 import { MediaHub } from "../../built_in_extensions/media/MediaHub";
@@ -257,6 +258,8 @@ function PopupContent({ popup, params }: PopupPageProps) {
       return <AdBlockerPopover params={params} />;
     case "page-controls":
       return <PageControlsPopover params={params} />;
+    case "clear-site-data":
+      return <ClearSiteDataPopover params={params} />;
     case "network":
       return <NetworkPopover tabId={Number(params.get("id"))} />;
     case "network-speed":

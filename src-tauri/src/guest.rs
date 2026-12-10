@@ -82,6 +82,23 @@ pub fn webview_dir() -> PathBuf {
     root().join("webview")
 }
 
+pub fn window_png() -> Vec<u8> {
+    crate::profile_icons::encode_png(&crate::profile_icons::guest())
+        .unwrap_or_else(|_| crate::profile_icons::default_png().to_vec())
+}
+
+/// The taskbar reads its button icon from a file, so the agent is written into the guest folder.
+pub fn icon_file() -> Option<PathBuf> {
+    static ICON: OnceLock<Option<PathBuf>> = OnceLock::new();
+    ICON.get_or_init(|| {
+        let ico = crate::profile_icons::encode_ico(&crate::profile_icons::guest()).ok()?;
+        let path = root().join("window-icon.ico");
+        fs::write(&path, ico).ok()?;
+        Some(path)
+    })
+    .clone()
+}
+
 /// Security that stays on for the whole visit. Appearance can still change.
 pub fn lock(settings: &mut BrowserSettings) {
     settings.strip_tracking = true;

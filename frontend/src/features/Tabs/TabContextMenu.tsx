@@ -3,7 +3,7 @@ import { PopupFrame, PopupMenu, PopupMenuItem, PopupMenuSeparator } from "@/comp
 import { bookmarkItemStyle } from "@/lib/bookmark-size";
 import { CHROME, metric } from "@/lib/chrome-metrics";
 import { TAB_SIZE } from "@/lib/tab-size";
-import { closePopup, openPopup, createEphemeralTab, createWorkspace, moveTabsToWorkspace, createTab, reload, duplicateTab, unpinTab, pinTab, setTabsMuted, addBookmark, detachTab, exitSplit, splitWith, removeFromGroup, createGroup, addToGroup, sleepTab, sleepOtherTabs, neverSleepSite, closeSelectedTabs, closeTab, closeOtherTabs, closeTabsToRight, reopenClosedTab, installedBrowsers, installSite, openInBrowser, groupBySite } from "@/lib/browser-client";
+import { closePopup, openPopup, createEphemeralTab, createWorkspace, moveTabsToWorkspace, createTab, reload, duplicateTab, unpinTab, pinTab, setTabsMuted, addBookmark, detachTab, exitSplit, splitWith, removeFromGroup, createGroup, addToGroup, sleepTab, sleepOtherTabs, neverSleepSite, closeSelectedTabs, closeTab, closeOtherTabs, closeTabsToRight, reopenClosedTab, installedBrowsers, installSite, openInBrowser, groupBySite, endPage } from "@/lib/browser-client";
 import type { ExternalBrowser } from "@type/browser";
 import { cn } from "@/lib/cn";
 import { groupColorClasses, GROUP_COLORS, groupLabel } from "@/lib/tab-rows";
@@ -22,6 +22,7 @@ import {
   Layers,
   Moon,
   MoonStar,
+  OctagonX,
   Pin,
   PinOff,
   Glasses,
@@ -273,6 +274,14 @@ export function TabContextMenu({ tabId }: TabMenuProps) {
           onClick={run(() => neverSleepSite(tab.id))}
         />
         <PopupMenuSeparator id="tab-menu-separator-2" />
+        <TabMenuItem
+          id="tab-menu-end-page"
+          icon={<OctagonX />}
+          label="End page process"
+          title="Stops this page even when it's frozen. Other tabs on the same site can share its process."
+          disabled={tab.sleeping || !tab.loaded || !!tab.failure}
+          onClick={run(() => endPage(tab.id))}
+        />
         <TabMenuItem
           id="tab-menu-close"
           icon={<X />}

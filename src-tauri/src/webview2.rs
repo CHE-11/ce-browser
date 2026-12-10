@@ -4975,6 +4975,105 @@ pub fn clear_site_cache(webview: &Webview, origin: &str) -> std::result::Result<
     Ok(())
 }
 
+/// Removes the cookies of `site` (a registrable domain) and its subdomains, cookies other sites
+/// stored while partitioned under it, this origin's storage and service workers, and this tab's
+/// session storage. Then reloads the page without the HTTP cache. Returns how many cookies went.
+pub fn clear_site_data(
+    webview: &Webview,
+    origin: &str,
+    site: &str,
+) -> std::result::Result<u32, String> {
+    const FAILURE: &str = "Couldn't clear data for this site.";
+    let timeout = Duration::from_secs(10);
+    let listed = call_cdp_json(webview, "Storage.getCookies", "{}", timeout, FAILURE).or_else(
+        |_| call_cdp_json(webview, "Network.getAllCookies", "{}", timeout, FAILURE),
+    )?;
+    let mut removed = 0u32;
+    let cookies = listed
+        .get("cookies")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for cookie in cookies {
+        let text = |key: &str| {
+            cookie
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
+        let domain = text("domain");
+        let partition = cookie.get("partitionKey").filter(|key| !key.is_null());
+        if !domain_in_site(&domain, site) && !partition.is_some_and(|key| partition_in_site(key, site))
+        {
+            continue;
+        }
+        let mut params = serde_json::json!({
+            "name": text("name"),
+            "domain": domain,
+            "path": text("path"),
+        });
+        if let Some(key) = partition {
+            params["partitionKey"] = key.clone();
+        }
+        if call_cdp_json(
+            webview,
+            "Network.deleteCookies",
+            &params.to_string(),
+            timeout,
+            FAILURE,
+        )
+        .is_ok()
+        {
+            removed += 1;
+        }
+    }
+    let _ = evaluate(
+        webview,
+        "(function () { try { sessionStorage.clear(); } catch (error) {} return true; })()",
+        Duration::from_secs(4),
+        FAILURE,
+    );
+    let params = serde_json::json!({ "origin": origin, "storageTypes": "all" }).to_string();
+    call_cdp_json(
+        webview,
+        "Storage.clearDataForOrigin",
+        &params,
+        timeout,
+        FAILURE,
+    )?;
+    if call_cdp_json(
+        webview,
+        "Page.reload",
+        r#"{"ignoreCache":true}"#,
+        timeout,
+        FAILURE,
+    )
+    .is_err()
+    {
+        webview.reload().map_err(|error| error.to_string())?;
+    }
+    Ok(removed)
+}
+
+/// Whether a cookie's domain (`.example.com`, `www.example.com`) belongs to `site`.
+fn domain_in_site(domain: &str, site: &str) -> bool {
+    let domain = domain.trim_start_matches('.').to_ascii_lowercase();
+    !site.is_empty() && (domain == site || domain.ends_with(&format!(".{site}")))
+}
+
+/// A partition key is a top-level site URL, either as a string or as `{ topLevelSite }`.
+fn partition_in_site(key: &serde_json::Value, site: &str) -> bool {
+    let top = key
+        .as_str()
+        .or_else(|| key.get("topLevelSite").and_then(serde_json::Value::as_str))
+        .unwrap_or_default();
+    url::Url::parse(top)
+        .ok()
+        .and_then(|url| url.host_str().map(|host| domain_in_site(host, site)))
+        .unwrap_or(false)
+}
+
 /// Runs a DevTools Protocol method and returns its JSON result. Waits on the main thread,
 /// so call it from a worker thread. `failure` starts every error message.
 pub fn call_cdp_json(

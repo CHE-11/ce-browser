@@ -2,6 +2,7 @@ import type { BrowserSettings, TabInfo } from "../../../types/browser";
 import { AdBlockerButton } from "./ad-blocker/AdBlockerButton";
 import { PageControlsButton } from "./page-controls/PageControlsButton";
 import { ClearCacheButton } from "./clear-cache/ClearCacheButton";
+import { ClearSiteDataButton } from "./clear-site-data/ClearSiteDataButton";
 import { WaybackButton } from "./wayback/WaybackButton";
 import { PageCaptureButton } from "./page-capture/PageCaptureButton";
 import { WebpageMarkdownButton } from "./webpage-markdown/WebpageMarkdownButton";
@@ -44,6 +45,8 @@ export function ToolbarIcon({ id, activeTab, settings }: { id: string; activeTab
       return <MediaHubButton />;
     case "clear-cache":
       return <ClearCacheButton activeTab={activeTab} />;
+    case "clear-site-data":
+      return <ClearSiteDataButton activeTab={activeTab} />;
     case "wayback":
       return <WaybackButton activeTab={activeTab} />;
     case "what-runs":

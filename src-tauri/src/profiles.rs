@@ -1791,6 +1791,9 @@ fn known_folder(id: &GUID) -> Result<PathBuf, String> {
 
 fn window_icon_bytes(app: &AppHandle) -> Vec<u8> {
     let id = active_id();
+    if id == crate::guest::ID {
+        return crate::guest::window_png();
+    }
     let custom = load(app)
         .profiles
         .into_iter()
@@ -1827,6 +1830,11 @@ fn relaunch_name(app: &AppHandle, id: &str) -> String {
 }
 
 fn relaunch_icon(app: &AppHandle, id: &str) -> String {
+    if id == crate::guest::ID
+        && let Some(path) = crate::guest::icon_file()
+    {
+        return format!("{},0", path.display());
+    }
     let record = load(app)
         .profiles
         .into_iter()

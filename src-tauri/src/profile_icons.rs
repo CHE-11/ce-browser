@@ -614,6 +614,57 @@ fn draw_symbol(symbol: Symbol, hue: f32) -> RgbaImage {
     image
 }
 
+/// A secret agent in a fedora and sunglasses, for guest windows.
+pub fn guest() -> RgbaImage {
+    let mut image = RgbaImage::from_pixel(256, 256, Rgba([0, 0, 0, 0]));
+    let [red, green, blue] = hsl_to_rgb(272.0, 0.62, 0.46);
+    let background = Rgba([red, green, blue, 255]);
+    let dark = Rgba([28, 26, 38, 255]);
+    let skin = Rgba([250, 216, 188, 255]);
+    let white = Rgba([255, 255, 255, 255]);
+    let shine = Rgba([120, 116, 140, 255]);
+    fill_round_rect(&mut image, 8.0, 8.0, 240.0, 240.0, 54.0, background);
+
+    fill_rect(&mut image, 112.0, 164.0, 32.0, 32.0, skin);
+    fill_ellipse(&mut image, 128.0, 252.0, 88.0, 64.0, 0.0, dark);
+    fill_polygon(
+        &mut image,
+        &[(104.0, 188.0), (152.0, 188.0), (128.0, 236.0)],
+        white,
+    );
+    fill_polygon(
+        &mut image,
+        &[(122.0, 194.0), (134.0, 194.0), (139.0, 224.0), (128.0, 238.0), (117.0, 224.0)],
+        dark,
+    );
+
+    fill_ellipse(&mut image, 128.0, 134.0, 44.0, 48.0, 0.0, skin);
+    fill_ellipse(&mut image, 128.0, 96.0, 78.0, 15.0, 0.0, dark);
+    fill_round_rect(&mut image, 84.0, 40.0, 88.0, 60.0, 20.0, dark);
+    fill_polygon(
+        &mut image,
+        &[(112.0, 40.0), (144.0, 40.0), (128.0, 54.0)],
+        background,
+    );
+    fill_rect(&mut image, 84.0, 78.0, 88.0, 12.0, darker(background));
+
+    fill_rect(&mut image, 86.0, 120.0, 84.0, 6.0, dark);
+    fill_round_rect(&mut image, 88.0, 120.0, 36.0, 24.0, 10.0, dark);
+    fill_round_rect(&mut image, 132.0, 120.0, 36.0, 24.0, 10.0, dark);
+    fill_round_rect(&mut image, 95.0, 126.0, 10.0, 5.0, 2.5, shine);
+    fill_round_rect(&mut image, 139.0, 126.0, 10.0, 5.0, 2.5, shine);
+    fill_round_rect(&mut image, 114.0, 160.0, 28.0, 5.0, 2.5, dark);
+
+    let mut mask = RgbaImage::from_pixel(256, 256, Rgba([0, 0, 0, 0]));
+    fill_round_rect(&mut mask, 8.0, 8.0, 240.0, 240.0, 54.0, white);
+    for (pixel, inside) in image.pixels_mut().zip(mask.pixels()) {
+        if inside.0[3] == 0 {
+            *pixel = Rgba([0, 0, 0, 0]);
+        }
+    }
+    image
+}
+
 fn draw_heart(image: &mut RgbaImage, color: Rgba<u8>) {
     fill_circle(image, 100.0, 108.0, 36.0, color);
     fill_circle(image, 156.0, 108.0, 36.0, color);
@@ -911,6 +962,17 @@ mod tests {
                 .zip(outlined.pixels())
                 .any(|(left, right)| left.0 != right.0)
         );
+    }
+
+    #[test]
+    fn the_guest_agent_fits_the_rounded_tile() {
+        let agent = guest();
+        assert_eq!(agent.dimensions(), (256, 256));
+        assert_eq!(agent.get_pixel(2, 250).0[3], 0);
+        assert_eq!(agent.get_pixel(250, 250).0[3], 0);
+        assert!(has_near(&agent, [28, 26, 38]));
+        assert!(has_near(&agent, [250, 216, 188]));
+        assert_eq!(&encode_ico(&agent).unwrap()[0..4], &[0, 0, 1, 0]);
     }
 
     #[test]
