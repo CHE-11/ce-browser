@@ -70,6 +70,7 @@ import type {
   FolderPatch,
   Pin,
   PinPatch,
+  BookmarkClipboard,
   BookmarkNode,
   BookmarkSort,
   ExternalBrowser,
@@ -1609,6 +1610,30 @@ export function addBookmark(
 
 export function updateBookmark(id: string, title: string, url: string | null) {
   return invoke<void>("update_bookmark", { id, title, url });
+}
+
+/** Inserts a copy of a bookmark or folder on the row after it. */
+export function duplicateBookmark(id: string) {
+  return invoke<BookmarkNode>("duplicate_bookmark", { id });
+}
+
+/** Remembers a bookmark or folder. Paste can be used until something else is copied. */
+export function copyBookmark(id: string) {
+  return invoke<BookmarkClipboard>("copy_bookmark", { id });
+}
+
+/** The bookmark or folder Copy last stored. Null when nothing has been copied. */
+export function bookmarkClipboard() {
+  return invoke<BookmarkClipboard | null>("bookmark_clipboard");
+}
+
+/**
+ * Inserts a new copy of the last Copy.
+ * `targetId` is the row under the pointer: a folder receives it at the bottom, anything else on the next row.
+ * With no target, it goes at the bottom of `parentId`.
+ */
+export function pasteBookmark(parentId: string, targetId?: string | null) {
+  return invoke<BookmarkNode>("paste_bookmark", { parentId, targetId: targetId ?? null });
 }
 
 export function moveBookmark(id: string, parentId: string, index?: number) {

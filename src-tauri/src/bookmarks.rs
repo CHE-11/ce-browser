@@ -190,6 +190,17 @@ impl BookmarkTree {
 
 pub struct Bookmarks(Mutex<BookmarkTree>);
 
+/// The bookmark or folder last copied. Paste inserts a new copy and leaves this in place.
+pub struct BookmarkClip(Mutex<Option<BookmarkNode>>);
+
+/// What Copy put aside, so a menu can enable Paste before it asks for the node.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookmarkClipboardInfo {
+    pub kind: String,
+    pub title: String,
+}
+
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn now_ms() -> u64 {
@@ -211,6 +222,7 @@ pub fn init(app: &AppHandle) {
     crate::sync_conflicts::note(app, &paths::data_file(app, FILE));
     let tree: BookmarkTree = crate::sync_conflicts::read_json(app, &paths::data_file(app, FILE));
     app.manage(Bookmarks(Mutex::new(tree.normalize())));
+    app.manage(BookmarkClip(Mutex::new(None)));
 }
 
 pub fn reload(app: &AppHandle) {
@@ -317,6 +329,135 @@ pub fn update(app: &AppHandle, id: &str, title: &str, url: Option<String>) -> Re
         }
         Ok(())
     })
+}
+
+/// A new tree with new ids. Titles, addresses, dividers and nesting stay.
+fn reidentify(node: &BookmarkNode) -> BookmarkNode {
+    BookmarkNode {
+        id: new_id(),
+        title: node.title.clone(),
+        url: node.url.clone(),
+        children: node
+            .children
+            .as_ref()
+            .map(|children| children.iter().map(reidentify).collect()),
+        separator: node.separator,
+        added_at: now_ms(),
+    }
+}
+
+fn clipboard_info(node: &BookmarkNode) -> BookmarkClipboardInfo {
+    BookmarkClipboardInfo {
+        kind: if node.is_folder() {
+            "folder".into()
+        } else {
+            "link".into()
+        },
+        title: node.title.clone(),
+    }
+}
+
+fn ensure_copyable(node: &BookmarkNode) -> Result<(), String> {
+    if node.id == BAR || node.id == OTHER {
+        return Err("The bookmarks bar and Other bookmarks stay.".into());
+    }
+    if node.separator {
+        return Err("A divider cannot be copied.".into());
+    }
+    Ok(())
+}
+
+/// Parent folder and index for a paste. A folder takes the copy at its end. A bookmark or
+/// divider takes it on the next row. No target appends to `parent_id`.
+fn paste_slot(
+    tree: &BookmarkTree,
+    parent_id: &str,
+    target_id: Option<&str>,
+) -> Result<(String, usize), String> {
+    if let Some(id) = target_id {
+        let node = tree.find(id).ok_or("That bookmark no longer exists.")?;
+        if node.is_folder() {
+            let len = node.children.as_ref().map(Vec::len).unwrap_or(0);
+            return Ok((id.to_string(), len));
+        }
+        let (parent, index) = tree
+            .roots()
+            .into_iter()
+            .find_map(|root| root.parent_of(id))
+            .ok_or("That bookmark no longer exists.")?;
+        return Ok((parent, index + 1));
+    }
+    let folder = tree.find(parent_id).ok_or("That folder no longer exists.")?;
+    if !folder.is_folder() {
+        return Err("Bookmarks can only go inside folders.".into());
+    }
+    let len = folder.children.as_ref().map(Vec::len).unwrap_or(0);
+    Ok((parent_id.to_string(), len))
+}
+
+/// Inserts a copy of `id` on the row after it. A folder copy includes everything inside it.
+pub fn duplicate(app: &AppHandle, id: &str) -> Result<BookmarkNode, String> {
+    change(app, |tree| {
+        let node = tree.find(id).ok_or("That bookmark no longer exists.")?.clone();
+        ensure_copyable(&node)?;
+        let (parent, index) = tree
+            .roots()
+            .into_iter()
+            .find_map(|root| root.parent_of(id))
+            .ok_or("That bookmark no longer exists.")?;
+        let copy = reidentify(&node);
+        let created = copy.clone();
+        tree.insert(&parent, Some(index + 1), copy)?;
+        Ok(created)
+    })
+}
+
+/// Remembers `id` for Paste. A later paste still works if this bookmark is edited or deleted.
+pub fn copy(app: &AppHandle, id: &str) -> Result<BookmarkClipboardInfo, String> {
+    let node = {
+        let snapshot = tree(app);
+        let node = snapshot
+            .find(id)
+            .ok_or("That bookmark no longer exists.")?
+            .clone();
+        ensure_copyable(&node)?;
+        node
+    };
+    let info = clipboard_info(&node);
+    *app.state::<BookmarkClip>()
+        .0
+        .lock()
+        .expect("bookmark clipboard") = Some(node);
+    Ok(info)
+}
+
+pub fn clipboard(app: &AppHandle) -> Option<BookmarkClipboardInfo> {
+    let clip = app.try_state::<BookmarkClip>()?;
+    let node = clip.0.lock().expect("bookmark clipboard").clone()?;
+    Some(clipboard_info(&node))
+}
+
+/// Inserts a new copy of the last Copy. `target_id` is the row under the pointer.
+pub fn paste(
+    app: &AppHandle,
+    parent_id: &str,
+    target_id: Option<&str>,
+) -> Result<BookmarkNode, String> {
+    let source = app
+        .state::<BookmarkClip>()
+        .0
+        .lock()
+        .expect("bookmark clipboard")
+        .clone()
+        .ok_or("Copy a bookmark first.")?;
+    let (parent, index) = {
+        let snapshot = tree(app);
+        paste_slot(&snapshot, parent_id, target_id)?
+    };
+    let node = reidentify(&source);
+    let created = node.clone();
+    change(app, |tree| tree.insert(&parent, Some(index), node))?;
+    Ok(created)
 }
 
 pub fn move_to(
@@ -787,7 +928,7 @@ fn attribute(tag: &str, name: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{BookmarkNode, BookmarkSort, sort_children};
+    use super::{paste_slot, reidentify, BookmarkNode, BookmarkSort, BookmarkTree, sort_children};
 
     fn link(id: &str, title: &str) -> BookmarkNode {
         BookmarkNode {
@@ -870,6 +1011,46 @@ mod tests {
         ];
         sort_children(&mut nodes, BookmarkSort::Name);
         assert_eq!(ids(&nodes), ["z", "b", "a"]);
+    }
+
+    #[test]
+    fn copy_gives_every_node_a_new_id() {
+        let mut source = folder("work", "Work");
+        source.children.as_mut().unwrap().push(link("docs", "Docs"));
+        let copy = reidentify(&source);
+        assert_ne!(copy.id, "work");
+        assert_eq!(copy.title, "Work");
+        assert!(copy.children.as_ref().is_some_and(|children| {
+            children.len() == 1
+                && children[0].id != "docs"
+                && children[0].title == "Docs"
+                && children[0].url.as_deref() == Some("https://docs.example")
+        }));
+    }
+
+    #[test]
+    fn paste_lands_at_the_bottom_of_a_folder_and_under_a_bookmark() {
+        let mut tree = BookmarkTree::default();
+        let mut work = folder("work", "Work");
+        work.children.as_mut().unwrap().push(link("a", "Alpha"));
+        work.children.as_mut().unwrap().push(link("b", "Beta"));
+        tree.bar.children.as_mut().unwrap().push(work);
+        tree.bar
+            .children
+            .as_mut()
+            .unwrap()
+            .push(link("bar-link", "Bar"));
+
+        assert_eq!(
+            paste_slot(&tree, "bar", Some("work")).unwrap(),
+            ("work".into(), 2)
+        );
+        assert_eq!(paste_slot(&tree, "bar", Some("a")).unwrap(), ("work".into(), 1));
+        assert_eq!(paste_slot(&tree, "work", None).unwrap(), ("work".into(), 2));
+        assert_eq!(
+            paste_slot(&tree, "bar", Some("bar-link")).unwrap(),
+            ("bar".into(), 2)
+        );
     }
 
     #[test]

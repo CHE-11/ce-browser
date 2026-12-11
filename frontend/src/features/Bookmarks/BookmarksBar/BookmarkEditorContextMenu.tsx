@@ -1,10 +1,11 @@
 import { Button } from "@/components/Button";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "@/components/ContextMenu";
 import { Dialog } from "@/components/Dialog";
-import { createTab, openFolderAsGroup, openInWindow } from "@/lib/browser-client";
+import { canCopyBookmark, duplicateBookmarkLabel, useBookmarkClipboard } from "@/lib/bookmark-clipboard";
+import { copyBookmark, createTab, duplicateBookmark, openFolderAsGroup, openInWindow, pasteBookmark } from "@/lib/browser-client";
 import { bookmarkContains, findFolder } from "@/lib/use-browser";
 import { BookmarkNode, BookmarkTree } from "@type/browser";
-import { AppWindow, ExternalLink, FolderPlus, Group, PencilLine, Plus, SeparatorHorizontal, Trash2 } from "lucide-react";
+import { AppWindow, ClipboardPaste, Copy, CopyPlus, ExternalLink, FolderPlus, Group, PencilLine, Plus, SeparatorHorizontal, Trash2 } from "lucide-react";
 import { useState } from "react";
 
 const PROTECTED_FOLDERS = new Set(["bar", "other"]);
@@ -125,6 +126,8 @@ export function BookmarkEditorContextMenu({
   onDelete,
 }: BookmarkEditorContextMenuProps) {
   const node = target.node;
+  const copied = useBookmarkClipboard();
+  const canCopy = canCopyBookmark(node);
   const spot = insertAt(target, tree);
   const folders = folderPlacements(target, tree);
   const folder = !!node && isFolder(node);
@@ -248,6 +251,36 @@ export function BookmarkEditorContextMenu({
           if (spot) {
             run(() => onAddDivider(spot.parentId, spot.index));
           }
+        }}
+      />
+      <ContextMenuSeparator id="bookmark-editor-menu-clipboard-separator" />
+      {canCopy && node ? (
+        <>
+          <ContextMenuItem
+            id="bookmark-editor-menu-duplicate"
+            icon={<CopyPlus />}
+            label={duplicateBookmarkLabel(isFolder(node))}
+            onClick={() => run(() => void duplicateBookmark(node.id))}
+          />
+          <ContextMenuItem
+            id="bookmark-editor-menu-copy"
+            icon={<Copy />}
+            label="Copy"
+            onClick={() => run(() => void copyBookmark(node.id))}
+          />
+        </>
+      ) : null}
+      <ContextMenuItem
+        id="bookmark-editor-menu-paste"
+        icon={<ClipboardPaste />}
+        label="Paste"
+        disabled={!copied || (!node && !target.parentId)}
+        title={copied ? undefined : "Copy a bookmark or folder first."}
+        onClick={() => {
+          if (!copied || (!node && !target.parentId)) {
+            return;
+          }
+          run(() => void pasteBookmark(target.parentId ?? node?.id ?? "bar", node?.id));
         }}
       />
       {node ? (

@@ -1,10 +1,11 @@
 import { PopupMenu, PopupMenuItem, PopupMenuSeparator, PopupFrame } from "@/components/PopupFrame";
-import { openPopup, addBookmark, closePopup, closeThisPopup, createTab, deleteBookmark, getSettings, openFolderAsGroup, openInWindow, saveSettings, sortBookmarks } from "@/lib/browser-client";
+import { canCopyBookmark, duplicateBookmarkLabel, useBookmarkClipboard } from "@/lib/bookmark-clipboard";
+import { openPopup, addBookmark, closePopup, closeThisPopup, copyBookmark, createTab, deleteBookmark, duplicateBookmark, getSettings, openFolderAsGroup, openInWindow, pasteBookmark, saveSettings, sortBookmarks } from "@/lib/browser-client";
 import { BOOKMARK_SIZE, bookmarkItemStyle } from "@/lib/bookmark-size";
 import { CHROME, metric } from "@/lib/chrome-metrics";
 import { findFolder, useBookmarksState, useSettings } from "@/lib/use-browser";
 import { BookmarkSort, BookmarkTree } from "@type/browser";
-import { AppWindow, ArrowDownAZ, ExternalLink, FolderPlus, Group, Library, PencilLine, Pin, Plus, SeparatorHorizontal, SeparatorVertical, Trash2 } from "lucide-react";
+import { AppWindow, ArrowDownAZ, ClipboardPaste, Copy, CopyPlus, ExternalLink, FolderPlus, Group, Library, PencilLine, Pin, Plus, SeparatorHorizontal, SeparatorVertical, Trash2 } from "lucide-react";
 
 type DividerOrientation = "vertical" | "horizontal";
 
@@ -147,6 +148,7 @@ export function BookmarksBarContextMenuItems({
 }: BookmarksBarMenuItemsProps) {
   const settings = useSettings();
   const { tree } = useBookmarksState();
+  const copied = useBookmarkClipboard();
   const itemStyle = bookmarkItemStyle(
     settings?.bookmarksBarMenuTextSize,
     settings?.bookmarksBarMenuPadding,
@@ -167,7 +169,8 @@ export function BookmarksBarContextMenuItems({
 
   const addDivider = (after: boolean) => {
     const at = dividerInsertIndex(tree, parentId, anchorId, index, after);
-    void addBookmark(parentId, "", null, at, true).catch(() => undefined);
+    // Close this menu only. The folder it opened from stays up.
+    void addBookmark(parentId, "", null, at, true).then(() => closeThisPopup(), () => undefined);
   };
 
   const vertical = divider === "vertical";
@@ -177,7 +180,29 @@ export function BookmarksBarContextMenuItems({
   const afterLabel = vertical ? "Add vertical divider after" : "Add divider below";
   const canDelete = !!target && !PROTECTED_FOLDERS.has(target.id);
   const canEdit = !!target && target.kind !== "separator" && !PROTECTED_FOLDERS.has(target.id);
+  const canCopy = canCopyBookmark(target ? { id: target.id, separator: target.kind === "separator" } : null);
   const canSort = folderCanSort(findFolder(tree, parentId)?.children);
+
+  const duplicate = () => {
+    if (!target || !canCopy) {
+      return;
+    }
+    void duplicateBookmark(target.id).then(() => closeThisPopup(), () => undefined);
+  };
+
+  const copy = () => {
+    if (!target || !canCopy) {
+      return;
+    }
+    void copyBookmark(target.id).then(() => closeThisPopup(), () => undefined);
+  };
+
+  const paste = () => {
+    if (!copied) {
+      return;
+    }
+    void pasteBookmark(parentId, target?.id).then(() => closeThisPopup(), () => undefined);
+  };
   const linkUrl = target?.kind === "link" ? target.url?.trim() : "";
 
   const sortBy = (sort: BookmarkSort) => {
@@ -289,6 +314,28 @@ export function BookmarksBarContextMenuItems({
         label={afterLabel}
         style={itemStyle}
         onClick={() => addDivider(true)}
+      />
+      <PopupMenuSeparator id={`${idPrefix}-clipboard-separator`} />
+      {canCopy && target ? (
+        <>
+          <PopupMenuItem
+            id={`${idPrefix}-duplicate`}
+            icon={<CopyPlus />}
+            label={duplicateBookmarkLabel(target.kind === "folder")}
+            style={itemStyle}
+            onClick={duplicate}
+          />
+          <PopupMenuItem id={`${idPrefix}-copy`} icon={<Copy />} label="Copy" style={itemStyle} onClick={copy} />
+        </>
+      ) : null}
+      <PopupMenuItem
+        id={`${idPrefix}-paste`}
+        icon={<ClipboardPaste />}
+        label="Paste"
+        style={itemStyle}
+        disabled={!copied}
+        title={copied ? undefined : "Copy a bookmark or folder first."}
+        onClick={paste}
       />
       {target?.kind === "folder" ? (
         <>

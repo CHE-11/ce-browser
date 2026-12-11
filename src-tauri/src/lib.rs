@@ -954,6 +954,30 @@ fn update_bookmark(
 }
 
 #[tauri::command]
+fn duplicate_bookmark(app: AppHandle, id: String) -> Result<BookmarkNode, String> {
+    bookmarks::duplicate(&app, &id)
+}
+
+#[tauri::command]
+fn copy_bookmark(app: AppHandle, id: String) -> Result<bookmarks::BookmarkClipboardInfo, String> {
+    bookmarks::copy(&app, &id)
+}
+
+#[tauri::command]
+fn bookmark_clipboard(app: AppHandle) -> Option<bookmarks::BookmarkClipboardInfo> {
+    bookmarks::clipboard(&app)
+}
+
+#[tauri::command]
+fn paste_bookmark(
+    app: AppHandle,
+    parent_id: String,
+    target_id: Option<String>,
+) -> Result<BookmarkNode, String> {
+    bookmarks::paste(&app, &parent_id, target_id.as_deref())
+}
+
+#[tauri::command]
 fn move_bookmark(
     app: AppHandle,
     id: String,
@@ -3979,6 +4003,10 @@ pub fn run() {
             list_bookmarks,
             add_bookmark,
             update_bookmark,
+            duplicate_bookmark,
+            copy_bookmark,
+            bookmark_clipboard,
+            paste_bookmark,
             move_bookmark,
             sort_bookmarks,
             delete_bookmark,
