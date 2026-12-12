@@ -1,4 +1,5 @@
 import { BookmarkDivider } from "@/components/BookmarkDivider";
+import { CollectionChat } from "@/components/CollectionChat";
 import { Button } from "@/components/Button";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "@/components/ContextMenu";
 import { Dialog } from "@/components/Dialog";
@@ -325,6 +326,22 @@ export function BookmarksPage() {
   }, [query, tree]);
 
   const rows = hits ? hits.map((hit) => hit.node) : (selected?.children ?? []);
+
+  const bookmarkContext = useMemo(() => {
+    const entries: string[] = [];
+    const walk = (folder: BookmarkNode, trail: string[]) => {
+      const next = [...trail, folder.title];
+      for (const child of folder.children ?? []) {
+        if (child.url) entries.push(`${[...next, child.title].join(" / ")} — ${child.url}`);
+        else if (!child.separator) walk(child, next);
+      }
+    };
+    if (tree) {
+      walk(tree.bar, []);
+      walk(tree.other, []);
+    }
+    return entries.join("\n");
+  }, [tree]);
 
   useEffect(() => {
     setPicked([]);
@@ -1061,6 +1078,7 @@ export function BookmarksPage() {
           }}
         />
       ) : null}
+      <CollectionChat kind="Bookmarks" context={bookmarkContext} />
     </div>
   );
 }

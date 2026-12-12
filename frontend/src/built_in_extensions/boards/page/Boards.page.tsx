@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { ClipboardPaste, Clock, FilePlus, FolderInput, FolderPlus, LayoutGrid, SearchX, SquareMousePointer, Trash2 } from "lucide-react";
 import { Button } from "@/components/Button";
+import { CollectionChat } from "@/components/CollectionChat";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "@/components/ContextMenu";
 import { Dialog } from "@/components/Dialog";
 import { EmptyState } from "@/components/EmptyState";
@@ -276,6 +277,13 @@ export function BoardsPage({ params }: { params: URLSearchParams }) {
     const filtered = applyFilter(searched, filter, library);
     return sort ? sortPins(filtered, sort) : filtered;
   }, [searched, filter, library, sort]);
+  const boardContext = useMemo(() => {
+    const folders = new Map(boards.folders.map((item) => [item.id, item.name]));
+    return boards.pins.filter((pin) => pin.deletedAt === null).map((pin) => {
+      const folderNames = pin.folderIds.map((id) => folders.get(id)).filter(Boolean).join(" / ") || "Uncategorized";
+      return `${folderNames} | ${pin.title} | ${pin.kind} | ${pin.pageUrl} | ${pin.linkUrl} | ${pin.note} | ${pin.text} | tags: ${pin.tags.join(", ")}`;
+    }).join("\n");
+  }, [boards]);
   const subfolders = useMemo(() => (scope.kind === "folder" && !query.trim() ? childFolders(boards, scope.id) : []), [boards, scope, query]);
   const filterCount = activeFilterCount(filter);
   const inTrash = scope.kind === "trash";
@@ -1152,6 +1160,7 @@ export function BoardsPage({ params }: { params: URLSearchParams }) {
       </Dialog>
 
       <ConfirmDialog boards={boards} confirm={confirm} onCancel={() => setConfirm(null)} onConfirm={runConfirm} />
+      <CollectionChat kind="Boards" context={boardContext} />
     </div>
   );
 }

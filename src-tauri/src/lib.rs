@@ -1693,6 +1693,11 @@ async fn rewrite_text(
 }
 
 #[tauri::command]
+async fn ask_ai(app: AppHandle, prompt: String) -> Result<String, String> {
+    blocking(move || text_rewrite::ask(&app, &prompt)).await
+}
+
+#[tauri::command]
 async fn rewrite_page_context(
     app: AppHandle,
     id: u32,
@@ -4134,6 +4139,7 @@ pub fn run() {
             rewrite_settings,
             save_rewrite_settings,
             rewrite_text,
+            ask_ai,
             rewrite_page_context,
             show_notice,
             reading_stats,
