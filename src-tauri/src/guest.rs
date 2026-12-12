@@ -7,8 +7,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::settings::BrowserSettings;
 
@@ -168,6 +168,8 @@ mod tests {
     fn a_sibling_temp_folder_is_not_the_guest_root() {
         let base = base_dir();
         assert!(under_guest_root(&base.join("123").join("data")));
-        assert!(!under_guest_root(&std::env::temp_dir().join("ce-browser-guest-other")));
+        assert!(!under_guest_root(
+            &std::env::temp_dir().join("ce-browser-guest-other")
+        ));
     }
 }

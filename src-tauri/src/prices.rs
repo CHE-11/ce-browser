@@ -225,7 +225,10 @@ pub fn shipping_hint(html: &str) -> String {
         }
         return format!("+${cost:.2} shipping");
     }
-    if let Some(at) = lower.find("free shipping over $").or_else(|| lower.find("free shipping on orders over $")) {
+    if let Some(at) = lower
+        .find("free shipping over $")
+        .or_else(|| lower.find("free shipping on orders over $"))
+    {
         let rest = &lower[at..];
         if let Some(dollar) = rest.find('$') {
             if let Some(threshold) = parse_amount(&rest[dollar + 1..rest.len().min(dollar + 16)]) {
@@ -252,7 +255,9 @@ pub fn shipping_cost(html: &str) -> Option<f64> {
     let val_idx = window.find("\"value\"")?;
     let after = &window[val_idx + 7..];
     let colon = after.find(':')?;
-    let raw = after[colon + 1..].trim_start().trim_start_matches(['"', '\'']);
+    let raw = after[colon + 1..]
+        .trim_start()
+        .trim_start_matches(['"', '\'']);
     parse_amount(raw).filter(|value| *value >= 0.0 && *value < 1000.0)
 }
 
@@ -275,7 +280,10 @@ pub fn condition_hint(title: &str, html: &str) -> String {
     if lower_title.contains("refurbished") || lower_title.contains("renewed") {
         return "refurbished".into();
     }
-    if lower_title.contains("pre-owned") || lower_title.contains("preowned") || lower_title.contains(" used ") {
+    if lower_title.contains("pre-owned")
+        || lower_title.contains("preowned")
+        || lower_title.contains(" used ")
+    {
         return "used".into();
     }
     String::new()
@@ -1151,8 +1159,8 @@ pub fn product_facts(html: &str) -> ProductFacts {
         }
     }
     if facts.sku.is_empty() {
-        if let Some(sku) = itemprop_value(html, "sku")
-            .or_else(|| meta_content(html, "product:retailer_item_id"))
+        if let Some(sku) =
+            itemprop_value(html, "sku").or_else(|| meta_content(html, "product:retailer_item_id"))
         {
             facts.sku = sku.chars().take(40).collect();
         }
@@ -1231,7 +1239,10 @@ pub fn extract_model_number(title: &str) -> Option<String> {
             continue;
         }
         let alpha_prefix = upper.trim_end_matches(|c: char| c.is_ascii_digit());
-        if matches!(alpha_prefix, "USB" | "PCI" | "PCIE" | "HDMI" | "GEN" | "VER" | "V" | "MK") {
+        if matches!(
+            alpha_prefix,
+            "USB" | "PCI" | "PCIE" | "HDMI" | "GEN" | "VER" | "V" | "MK"
+        ) {
             continue;
         }
         return Some(token.to_string());

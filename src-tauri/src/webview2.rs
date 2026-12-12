@@ -4985,9 +4985,8 @@ pub fn clear_site_data(
 ) -> std::result::Result<u32, String> {
     const FAILURE: &str = "Couldn't clear data for this site.";
     let timeout = Duration::from_secs(10);
-    let listed = call_cdp_json(webview, "Storage.getCookies", "{}", timeout, FAILURE).or_else(
-        |_| call_cdp_json(webview, "Network.getAllCookies", "{}", timeout, FAILURE),
-    )?;
+    let listed = call_cdp_json(webview, "Storage.getCookies", "{}", timeout, FAILURE)
+        .or_else(|_| call_cdp_json(webview, "Network.getAllCookies", "{}", timeout, FAILURE))?;
     let mut removed = 0u32;
     let cookies = listed
         .get("cookies")
@@ -5004,7 +5003,8 @@ pub fn clear_site_data(
         };
         let domain = text("domain");
         let partition = cookie.get("partitionKey").filter(|key| !key.is_null());
-        if !domain_in_site(&domain, site) && !partition.is_some_and(|key| partition_in_site(key, site))
+        if !domain_in_site(&domain, site)
+            && !partition.is_some_and(|key| partition_in_site(key, site))
         {
             continue;
         }

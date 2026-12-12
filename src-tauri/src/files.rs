@@ -126,7 +126,8 @@ pub fn print_document(path: &Path) -> Result<(), String> {
 
 /// Paths handed out before the file exists, so two saves of the same name do not pick one path.
 fn claimed_paths() -> &'static Mutex<HashSet<PathBuf>> {
-    static CLAIMED: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+    static CLAIMED: LazyLock<Mutex<HashSet<PathBuf>>> =
+        LazyLock::new(|| Mutex::new(HashSet::new()));
     &CLAIMED
 }
 

@@ -19,8 +19,8 @@ use windows::Win32::UI::Controls::{
     TDM_CLICK_BUTTON, TDN_CREATED, TDN_TIMER,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    HWND_TOPMOST, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MessageBoxW,
-    PostMessageW, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowPos,
+    HWND_TOPMOST, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO,
+    MessageBoxW, PostMessageW, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowPos,
 };
 use windows_core::{BOOL, HRESULT, HSTRING, PCWSTR, s, w};
 

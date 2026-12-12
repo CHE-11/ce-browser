@@ -192,7 +192,8 @@ pub(crate) fn sort_coupons(coupons: &mut [Coupon]) {
         }
     };
     let value_score = |coupon: &Coupon| -> i32 {
-        let mut score = (coupon.sources.min(5) as i32) * 100 + search::discount_score(&coupon.discount);
+        let mut score =
+            (coupon.sources.min(5) as i32) * 100 + search::discount_score(&coupon.discount);
         if coupon.origin == "store" {
             score += 500;
         } else if coupon.origin == "community" {

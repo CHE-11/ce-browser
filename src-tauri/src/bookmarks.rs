@@ -387,7 +387,9 @@ fn paste_slot(
             .ok_or("That bookmark no longer exists.")?;
         return Ok((parent, index + 1));
     }
-    let folder = tree.find(parent_id).ok_or("That folder no longer exists.")?;
+    let folder = tree
+        .find(parent_id)
+        .ok_or("That folder no longer exists.")?;
     if !folder.is_folder() {
         return Err("Bookmarks can only go inside folders.".into());
     }
@@ -398,7 +400,10 @@ fn paste_slot(
 /// Inserts a copy of `id` on the row after it. A folder copy includes everything inside it.
 pub fn duplicate(app: &AppHandle, id: &str) -> Result<BookmarkNode, String> {
     change(app, |tree| {
-        let node = tree.find(id).ok_or("That bookmark no longer exists.")?.clone();
+        let node = tree
+            .find(id)
+            .ok_or("That bookmark no longer exists.")?
+            .clone();
         ensure_copyable(&node)?;
         let (parent, index) = tree
             .roots()
@@ -928,7 +933,7 @@ fn attribute(tag: &str, name: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{paste_slot, reidentify, BookmarkNode, BookmarkSort, BookmarkTree, sort_children};
+    use super::{BookmarkNode, BookmarkSort, BookmarkTree, paste_slot, reidentify, sort_children};
 
     fn link(id: &str, title: &str) -> BookmarkNode {
         BookmarkNode {
@@ -1045,7 +1050,10 @@ mod tests {
             paste_slot(&tree, "bar", Some("work")).unwrap(),
             ("work".into(), 2)
         );
-        assert_eq!(paste_slot(&tree, "bar", Some("a")).unwrap(), ("work".into(), 1));
+        assert_eq!(
+            paste_slot(&tree, "bar", Some("a")).unwrap(),
+            ("work".into(), 1)
+        );
         assert_eq!(paste_slot(&tree, "work", None).unwrap(), ("work".into(), 2));
         assert_eq!(
             paste_slot(&tree, "bar", Some("bar-link")).unwrap(),

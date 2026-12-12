@@ -3742,6 +3742,9 @@ pub fn run() {
             downloads::init(&handle);
             history::init(&handle);
             extensions::init(&handle);
+            // Before any webview. WebView2 starts installed extension workers while the
+            // environment is created, and Bitwarden's worker crashes that startup.
+            extensions::defer_startup_loads(&handle);
             host_extensions::init(&handle);
             tabs::init(&handle);
             peek::init(&handle);
@@ -3787,13 +3790,41 @@ pub fn run() {
                 system::open_pending_files(&handle);
                 update::note_version(&handle);
                 let extensions_app = handle.clone();
-                let _ = tauri::async_runtime::spawn_blocking(move || {
-                    if let Err(error) = extensions::sync_on_startup(&extensions_app) {
-                        eprintln!("extensions: {error}");
+                let deferred = extensions::startup_load_is_deferred();
+                let loaded = tauri::async_runtime::spawn_blocking(move || {
+                    if deferred {
+                        extensions::release_startup_loads(&extensions_app);
+                    }
+                    let ready = match extensions::sync_on_startup(&extensions_app) {
+                        Ok(()) if deferred => {
+                            let ready = extensions::deferred_extensions_ready(&extensions_app);
+                            if !ready {
+                                eprintln!(
+                                    "extensions: Bitwarden stayed unloaded, so its page was not opened"
+                                );
+                            }
+                            ready
+                        }
+                        Ok(()) => true,
+                        Err(error) => {
+                            eprintln!("extensions: {error}");
+                            false
+                        }
+                    };
+                    // Opening the page while the extension is still unloaded is the crash
+                    // this wait is avoiding. Leave it deferred so a later layout does not
+                    // navigate there either.
+                    if !deferred || ready {
+                        extensions::finish_deferred_loads();
                     }
                     sync::start(&extensions_app);
+                    deferred && ready
                 })
-                .await;
+                .await
+                .unwrap_or(false);
+                if loaded {
+                    host_extensions::show_deferred_panels(&handle);
+                }
             });
             Ok(())
         })

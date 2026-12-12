@@ -380,6 +380,15 @@ pub fn init(app: &AppHandle) {
     })));
 }
 
+/// Loads extension panels that waited out startup. The page layout has not changed, so a
+/// normal layout pass would return before opening them.
+pub fn show_deferred_panels(app: &AppHandle) {
+    for window in tabs::browser_labels(app) {
+        crate::automation::panel::prepare_active_panels(app, &window);
+        crate::automation::panel::reveal_active_panels(app, &window);
+    }
+}
+
 /// Starts background pages after the browser window exists. `add_child` waits on the main
 /// thread, so this must not run on that thread.
 pub fn start(app: &AppHandle) {
@@ -1649,6 +1658,12 @@ fn panel_is_parked(view: &Webview) -> bool {
 
 /// Navigates the panel after the column has a real size, then checks that the extension arrived.
 fn reveal_panel_document(app: &AppHandle, label: &str, url: &Url) {
+    if let Some((_, id)) = tabs::split_host_panel_label(label)
+        && crate::extensions::load_is_deferred(app, &id)
+    {
+        eprintln!("panel: {label} waits until the browser window is up");
+        return;
+    }
     let Some(view) = app.get_webview(label) else {
         eprintln!("panel: {label} is missing, so {url} cannot load");
         return;

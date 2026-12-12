@@ -455,30 +455,36 @@ pub fn find_coupons(app: &AppHandle, id: u32, force: bool) -> Result<CouponSearc
         });
     })?;
     if !extra_reddit_threads.is_empty() {
-        read_pages(&readers, &extra_reddit_threads, true, &label, |url, page| {
-            let mut found_mut = found.borrow_mut();
-            let before = found_mut.items.len();
-            if let Ok(page) = page {
-                pages_read += 1;
-                found_mut.add_reddit_json(&page.html, &label, &names);
-            }
-            let codes = found_mut.items.len();
-            if codes > before {
-                let snap = found_mut.snapshot();
-                drop(found_mut);
-                report.send(
-                    "reading",
-                    read_message("reddit.com", codes - before),
-                    "reddit.com",
-                    "ok",
-                    |progress| {
-                        progress.codes = codes;
-                        progress.page_url = shown_url(url);
-                        progress.found_coupons = snap;
-                    },
-                );
-            }
-        })?;
+        read_pages(
+            &readers,
+            &extra_reddit_threads,
+            true,
+            &label,
+            |url, page| {
+                let mut found_mut = found.borrow_mut();
+                let before = found_mut.items.len();
+                if let Ok(page) = page {
+                    pages_read += 1;
+                    found_mut.add_reddit_json(&page.html, &label, &names);
+                }
+                let codes = found_mut.items.len();
+                if codes > before {
+                    let snap = found_mut.snapshot();
+                    drop(found_mut);
+                    report.send(
+                        "reading",
+                        read_message("reddit.com", codes - before),
+                        "reddit.com",
+                        "ok",
+                        |progress| {
+                            progress.codes = codes;
+                            progress.page_url = shown_url(url);
+                            progress.found_coupons = snap;
+                        },
+                    );
+                }
+            },
+        )?;
     }
 
     let region = current.shopping_region.trim().to_string();
@@ -566,9 +572,7 @@ pub fn find_coupons(app: &AppHandle, id: u32, force: bool) -> Result<CouponSearc
         .filter(|url| {
             let host = host_of(url);
             let canonical = crate::prices::canonical_url(url);
-            let already_read_url = canonical
-                .as_ref()
-                .is_some_and(|c| read_urls.contains(c));
+            let already_read_url = canonical.as_ref().is_some_and(|c| read_urls.contains(c));
             let is_community = host.contains("reddit.com") || host.contains("slickdeals.net");
             !already_read_url && (is_community || !read_hosts_with_codes.contains(&host))
         })
@@ -1098,13 +1102,7 @@ const COUPON_PAGE_SCRIPT: &str = r#"(function () {
   return out;
 })()"#;
 
-fn scan_open_store_page(
-    app: &AppHandle,
-    id: u32,
-    page_url: &str,
-    label: &str,
-    found: &mut Found,
-) {
+fn scan_open_store_page(app: &AppHandle, id: u32, page_url: &str, label: &str, found: &mut Found) {
     let Some(webview) = crate::tabs::page_view(app, id) else {
         return;
     };
@@ -1116,7 +1114,9 @@ fn scan_open_store_page(
     if let Some(snippets) = value.get("snippets").and_then(|v| v.as_array()) {
         for item in snippets {
             if let Some(text) = item.as_str() {
-                for (code, ctx) in text_codes(text).into_iter().chain(explicit_keyword_codes(text))
+                for (code, ctx) in text_codes(text)
+                    .into_iter()
+                    .chain(explicit_keyword_codes(text))
                 {
                     let code = unwrap_code(&code);
                     if plausible(&code, label) {
@@ -1575,7 +1575,8 @@ impl Found {
                 let permalink = shopping::field(data, "permalink");
                 let combined = format!("{title} {selftext} {body}");
                 let lower = combined.to_ascii_lowercase();
-                let mentions_store = (!label.is_empty() && lower.contains(&label.to_ascii_lowercase()))
+                let mentions_store = (!label.is_empty()
+                    && lower.contains(&label.to_ascii_lowercase()))
                     || names
                         .iter()
                         .any(|n| !n.is_empty() && lower.contains(&n.to_ascii_lowercase()));
@@ -1589,7 +1590,9 @@ impl Found {
                 };
                 if !title.is_empty()
                     && !permalink.is_empty()
-                    && (lower.contains("code") || lower.contains("coupon") || lower.contains("promo"))
+                    && (lower.contains("code")
+                        || lower.contains("coupon")
+                        || lower.contains("promo"))
                 {
                     let thread_json = format!("https://old.reddit.com{permalink}.json?limit=25");
                     if !threads.contains(&thread_json) {
@@ -2028,7 +2031,10 @@ fn explicit_keyword_codes(text: &str) -> Vec<(String, String)> {
             if !has_digit && COMMON_WORDS.contains(&upper.as_str()) {
                 continue;
             }
-            if !out.iter().any(|(kept, _)| kept.eq_ignore_ascii_case(&upper)) {
+            if !out
+                .iter()
+                .any(|(kept, _)| kept.eq_ignore_ascii_case(&upper))
+            {
                 out.push((upper, context_of(text, after_start)));
             }
         }
@@ -2131,11 +2137,7 @@ fn append_common_guesses(coupons: &mut Vec<Coupon>, label: &str, lookup: &str) {
         if added >= limit {
             break;
         }
-        if !plausible(&code, label)
-            || coupons
-                .iter()
-                .any(|c| c.code.eq_ignore_ascii_case(&code))
-        {
+        if !plausible(&code, label) || coupons.iter().any(|c| c.code.eq_ignore_ascii_case(&code)) {
             continue;
         }
         coupons.push(Coupon {
@@ -2604,7 +2606,15 @@ mod tests {
 
         let mut coupons = Vec::new();
         super::append_common_guesses(&mut coupons, "mugshop", "mugshop.com");
-        assert!(coupons.iter().any(|c| c.code == "WELCOME10" && c.origin == "guess"));
-        assert!(coupons.iter().any(|c| c.code == "MUGSHOP10" && c.origin == "guess"));
+        assert!(
+            coupons
+                .iter()
+                .any(|c| c.code == "WELCOME10" && c.origin == "guess")
+        );
+        assert!(
+            coupons
+                .iter()
+                .any(|c| c.code == "MUGSHOP10" && c.origin == "guess")
+        );
     }
 }

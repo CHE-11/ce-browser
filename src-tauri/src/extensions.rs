@@ -5,7 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -81,6 +81,25 @@ struct ExtensionRecord {
 }
 
 static STORE_BUSY: Mutex<()> = Mutex::new(());
+
+/// Chrome Web Store and Edge Add-ons ids for Bitwarden. A copied folder can carry either.
+const BITWARDEN_IDS: &[&str] = &[
+    "nngceckbapebfimnlniiiahkandclblb",
+    "jbkfoedolllekgbhcbcoahefnbanhhlh",
+];
+/// Appended to a folder WebView2 must not see until the window exists.
+const HOLD_SUFFIX: &str = ".startup-hold";
+/// `disable_reasons` value Chromium writes when the user turns an extension off.
+const DISABLE_USER_ACTION: u64 = 1;
+
+/// An extension folder moved aside so its service worker does not start with the process.
+#[derive(Clone)]
+struct DeferredLoad {
+    folder: String,
+    id: String,
+}
+
+static DEFERRED: Mutex<Vec<DeferredLoad>> = Mutex::new(Vec::new());
 
 /// Shortcuts and the new-tab override, refreshed whenever the extension list is built.
 struct ExtensionRuntime {
@@ -416,7 +435,7 @@ pub fn sync_on_startup(app: &AppHandle) -> Result<(), String> {
     let mut changed = false;
 
     for record in records.clone() {
-        if !root.join(&record.folder).join("manifest.json").is_file() {
+        if folder_on_disk(&root, &record.folder).is_none() {
             if installed.iter().any(|extension| extension.id == record.id) {
                 let _ = act_on(app, &record.id, None);
             }
@@ -432,6 +451,9 @@ pub fn sync_on_startup(app: &AppHandle) -> Result<(), String> {
             continue;
         }
         let name = entry.file_name().to_string_lossy().into_owned();
+        if name.ends_with(HOLD_SUFFIX) {
+            continue;
+        }
         let known = records.iter().any(|record| {
             record.folder == name && installed.iter().any(|extension| extension.id == record.id)
         });
@@ -466,6 +488,275 @@ pub fn sync_on_startup(app: &AppHandle) -> Result<(), String> {
     remember_extensions_root(app);
     emit(app);
     Ok(())
+}
+
+/// Bitwarden's service worker starts as soon as WebView2 creates its environment. On a
+/// new profile that worker treats the load as a fresh install and opens the vault. On a
+/// normal launch it starts before the window exists. Either one takes the process down.
+/// The folder is moved aside until the window is up, then put back and loaded.
+pub fn defer_startup_loads(app: &AppHandle) {
+    if crate::guest::active() {
+        return;
+    }
+    let root = paths::extensions_dir(app);
+    recover_held_folders(&root);
+    let disabled = user_disabled_extension_ids(app);
+    let saved = records(app);
+    let Ok(entries) = fs::read_dir(&root) else {
+        return;
+    };
+    let mut deferred = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.ends_with(HOLD_SUFFIX) || !entry.path().join("manifest.json").is_file() {
+            continue;
+        }
+        let id = saved
+            .iter()
+            .find(|record| record.folder == name)
+            .map(|record| record.id.clone())
+            .unwrap_or_default();
+        if !id.is_empty() && disabled.contains(&id) {
+            continue;
+        }
+        let manifest_name = Manifest::read(&entry.path()).name.unwrap_or_default();
+        if !defers_startup_load(&name, &id, &manifest_name) {
+            continue;
+        }
+        if hold_folder(&root, &name) {
+            eprintln!("extensions: {name} waits until the browser window is up");
+            deferred.push(DeferredLoad { folder: name, id });
+        }
+    }
+    *DEFERRED.lock().expect("deferred extensions") = deferred;
+}
+
+/// `true` while a startup load is still waiting for the window.
+pub fn startup_load_is_deferred() -> bool {
+    !DEFERRED.lock().expect("deferred extensions").is_empty()
+}
+
+/// `true` when `id` is a store extension whose page must not load yet.
+pub fn load_is_deferred(app: &AppHandle, id: &str) -> bool {
+    let deferred = DEFERRED.lock().expect("deferred extensions");
+    if deferred.iter().any(|item| item.id == id) {
+        return true;
+    }
+    let saved = records(app);
+    deferred.iter().any(|item| {
+        saved
+            .iter()
+            .any(|record| record.id == id && record.folder == item.folder)
+    })
+}
+
+/// Puts deferred folders back and turns on any extension WebView2 disabled because the
+/// folder was missing. `sync_on_startup` adds one that WebView2 dropped.
+pub fn release_startup_loads(app: &AppHandle) {
+    let deferred = DEFERRED.lock().expect("deferred extensions").clone();
+    if deferred.is_empty() {
+        return;
+    }
+    wait_for_browser_window(app);
+    let root = paths::extensions_dir(app);
+    for item in &deferred {
+        let held = root.join(held_name(&item.folder));
+        let live = root.join(&item.folder);
+        if held.join("manifest.json").is_file() && !live.exists() {
+            if let Err(error) = fs::rename(&held, &live) {
+                eprintln!("extensions: could not bring {} back: {error}", item.folder);
+            } else {
+                eprintln!("extensions: loading {}", item.folder);
+            }
+        }
+    }
+    let Ok(installed) = installed(app) else {
+        return;
+    };
+    for item in &deferred {
+        if item.id.is_empty() {
+            continue;
+        }
+        let Some(found) = installed.iter().find(|extension| extension.id == item.id) else {
+            continue;
+        };
+        if found.enabled {
+            continue;
+        }
+        if let Err(error) = act_on(app, &item.id, Some(true)) {
+            eprintln!(
+                "extensions: enabling {} failed ({error}), so it will be added again",
+                item.id
+            );
+            let _ = act_on(app, &item.id, None);
+        }
+    }
+}
+
+/// Startup loads may open their pages after this.
+pub fn finish_deferred_loads() {
+    DEFERRED.lock().expect("deferred extensions").clear();
+}
+
+/// `true` when every extension held at startup is installed and enabled.
+/// An id learned while it was added is read back from the saved records.
+pub fn deferred_extensions_ready(app: &AppHandle) -> bool {
+    let deferred = DEFERRED.lock().expect("deferred extensions").clone();
+    if deferred.is_empty() {
+        return true;
+    }
+    let Ok(installed) = installed(app) else {
+        return false;
+    };
+    let saved = records(app);
+    deferred.iter().all(|item| {
+        let id = if item.id.is_empty() {
+            saved
+                .iter()
+                .find(|record| record.folder == item.folder)
+                .map(|record| record.id.as_str())
+                .unwrap_or("")
+        } else {
+            item.id.as_str()
+        };
+        if id.is_empty() {
+            return false;
+        }
+        match installed.iter().find(|extension| extension.id == id) {
+            Some(extension) if extension.enabled => true,
+            Some(_) => act_on(app, id, Some(true)).is_ok(),
+            None => false,
+        }
+    })
+}
+
+fn defers_startup_load(folder: &str, id: &str, manifest_name: &str) -> bool {
+    if BITWARDEN_IDS.contains(&id) {
+        return true;
+    }
+    let folder = folder.to_ascii_lowercase();
+    let name = manifest_name.to_ascii_lowercase();
+    folder.contains("bitwarden") || name.contains("bitwarden")
+}
+
+fn held_name(folder: &str) -> String {
+    format!("{folder}{HOLD_SUFFIX}")
+}
+
+/// The live folder, or the held copy when startup has not put it back yet.
+fn folder_on_disk(root: &Path, folder: &str) -> Option<PathBuf> {
+    let live = root.join(folder);
+    if live.join("manifest.json").is_file() {
+        return Some(live);
+    }
+    let held = root.join(held_name(folder));
+    held.join("manifest.json").is_file().then_some(held)
+}
+
+fn hold_folder(root: &Path, folder: &str) -> bool {
+    let live = root.join(folder);
+    if !live.join("manifest.json").is_file() {
+        return folder_on_disk(root, folder).is_some_and(|path| path != live);
+    }
+    let held = root.join(held_name(folder));
+    if held.exists() {
+        let _ = fs::remove_dir_all(&held);
+    }
+    match fs::rename(&live, &held) {
+        Ok(()) => true,
+        Err(error) => {
+            eprintln!("extensions: could not defer {folder}: {error}");
+            false
+        }
+    }
+}
+
+/// A crash while a folder is held leaves `name.startup-hold`. The next launch puts it back
+/// before deciding whether to hold it again.
+fn recover_held_folders(root: &Path) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(folder) = name.strip_suffix(HOLD_SUFFIX) else {
+            continue;
+        };
+        if folder.is_empty() {
+            continue;
+        }
+        let held = entry.path();
+        let live = root.join(folder);
+        if !live.exists() {
+            if let Err(error) = fs::rename(&held, &live) {
+                eprintln!("extensions: could not restore {folder}: {error}");
+            }
+            continue;
+        }
+        if live.join("manifest.json").is_file() {
+            let _ = fs::remove_dir_all(&held);
+        }
+    }
+}
+
+fn user_disabled_extension_ids(app: &AppHandle) -> HashSet<String> {
+    let path = paths::profile_dir(app)
+        .join("EBWebView")
+        .join("Default")
+        .join("Secure Preferences");
+    let Ok(text) = fs::read_to_string(path) else {
+        return HashSet::new();
+    };
+    user_disabled_ids_from(&text)
+}
+
+fn user_disabled_ids_from(text: &str) -> HashSet<String> {
+    let Ok(json) = serde_json::from_str::<Value>(text) else {
+        return HashSet::new();
+    };
+    let Some(settings) = json
+        .get("extensions")
+        .and_then(|extensions| extensions.get("settings"))
+        .and_then(Value::as_object)
+    else {
+        return HashSet::new();
+    };
+    settings
+        .iter()
+        .filter(|(_, value)| user_turned_off(value))
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
+fn user_turned_off(value: &Value) -> bool {
+    match value.get("disable_reasons") {
+        Some(Value::Array(reasons)) => reasons
+            .iter()
+            .any(|reason| reason.as_u64() == Some(DISABLE_USER_ACTION)),
+        Some(reason) => reason.as_u64() == Some(DISABLE_USER_ACTION),
+        None => false,
+    }
+}
+
+/// The browser UI has a document, and a short pause has passed, before a deferred
+/// extension is allowed to start. Gives up after a couple of seconds so a slow page
+/// cannot leave the extension unloaded.
+fn wait_for_browser_window(app: &AppHandle) {
+    let start = Instant::now();
+    let limit = Duration::from_secs(2);
+    let settle = Duration::from_millis(400);
+    while start.elapsed() < limit {
+        let ready = tabs::any_ui(app).is_some_and(|view| {
+            view.url().is_ok_and(|url| {
+                let text = url.as_str();
+                !text.is_empty() && !text.starts_with("about:blank")
+            })
+        });
+        if ready && start.elapsed() >= settle {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 fn extensions_root_marker(app: &AppHandle) -> PathBuf {
@@ -825,9 +1116,9 @@ fn manifest_for(app: &AppHandle, id: &str) -> Result<Manifest, String> {
         .into_iter()
         .find(|record| record.id == id)
         .ok_or("That extension is not installed.")?;
-    Ok(Manifest::read(
-        &paths::extensions_dir(app).join(record.folder),
-    ))
+    let root = paths::extensions_dir(app);
+    let folder = folder_on_disk(&root, &record.folder).unwrap_or_else(|| root.join(record.folder));
+    Ok(Manifest::read(&folder))
 }
 
 fn next_seq(records: &[ExtensionRecord]) -> u64 {
@@ -1877,5 +2168,59 @@ mod tests {
         assert_eq!(edge.side_panel.as_deref(), Some("edge.html"));
         assert!(!edge.network);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bitwarden_waits_until_the_window_exists() {
+        assert!(defers_startup_load(
+            "Bitwarden-2",
+            "nngceckbapebfimnlniiiahkandclblb",
+            "Bitwarden"
+        ));
+        assert!(defers_startup_load(
+            "vault",
+            "jbkfoedolllekgbhcbcoahefnbanhhlh",
+            "Extension"
+        ));
+        assert!(defers_startup_load(
+            "copied",
+            "",
+            "Bitwarden Password Manager"
+        ));
+        assert!(!defers_startup_load(
+            "uBlock",
+            "cjpalhdlnbpafiamejdnhcphjbkeiagm",
+            "uBlock Origin"
+        ));
+    }
+
+    #[test]
+    fn a_held_extension_folder_comes_back() {
+        let root = std::env::temp_dir().join(format!("ce-ext-hold-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let live = root.join("Bitwarden-2");
+        fs::create_dir_all(&live).unwrap();
+        fs::write(live.join("manifest.json"), "{}").unwrap();
+        assert!(hold_folder(&root, "Bitwarden-2"));
+        assert!(!live.exists());
+        assert!(folder_on_disk(&root, "Bitwarden-2").is_some());
+        assert!(
+            root.join("Bitwarden-2.startup-hold")
+                .join("manifest.json")
+                .is_file()
+        );
+        recover_held_folders(&root);
+        assert!(live.join("manifest.json").is_file());
+        assert!(!root.join("Bitwarden-2.startup-hold").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_user_disabled_extension_is_not_deferred() {
+        let text = r#"{"extensions":{"settings":{"abc":{"disable_reasons":[1]},"def":{"disable_reasons":[32]},"ghi":{"state":1}}}}"#;
+        let ids = user_disabled_ids_from(text);
+        assert!(ids.contains("abc"));
+        assert!(!ids.contains("def"));
+        assert!(!ids.contains("ghi"));
     }
 }

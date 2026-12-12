@@ -478,10 +478,7 @@ fn run_deals(
     }
     let mut sources = gathered.sources;
     for extra in agg.sources {
-        if !sources
-            .iter()
-            .any(|kept| same_url(&kept.url, &extra.url))
-        {
+        if !sources.iter().any(|kept| same_url(&kept.url, &extra.url)) {
             sources.push(extra);
         }
     }
@@ -1762,7 +1759,10 @@ pub(crate) fn combine_engines_multi(query: &str, attempts: &[SyncAttempt]) -> Se
             }
             Ok(results) => {
                 let mut any = false;
-                for result in results.into_iter().filter(|result| relevant(result, &terms)) {
+                for result in results
+                    .into_iter()
+                    .filter(|result| relevant(result, &terms))
+                {
                     let dup = merged.iter().any(|kept| {
                         same_url(&kept.url, &result.url)
                             || (prices::canonical_url(&kept.url).is_some()
@@ -2492,9 +2492,9 @@ fn append_unverified_offers(
             break;
         }
         if same_url(&agg.url, page_url)
-            || offers
-                .iter()
-                .any(|kept| same_url(&kept.url, &agg.url) || (!agg.store.is_empty() && kept.store == agg.store))
+            || offers.iter().any(|kept| {
+                same_url(&kept.url, &agg.url) || (!agg.store.is_empty() && kept.store == agg.store)
+            })
         {
             continue;
         }
