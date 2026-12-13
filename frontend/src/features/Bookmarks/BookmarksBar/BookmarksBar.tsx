@@ -11,9 +11,10 @@ import { bookmarksBarAlign, bookmarksBarAlignClass } from "@/lib/bookmarks-bar-a
 import { CHROME, metric, remBox } from "@/lib/chrome-metrics";
 import { cn } from "@/lib/cn";
 import { focusRing } from "@/lib/focus-ring";
+import { httpNeedsConfirm } from "@/lib/http-confirm";
 import { faviconKey } from "@/lib/format";
-import { BOOKMARK_DRAG_TYPE, useSiteFavicons } from "@/lib/use-browser";
-import { BookmarkTree, BookmarkNode, type BookmarksBarAlign } from "@type/browser";
+import { BOOKMARK_DRAG_TYPE, useSettingsState, useSiteFavicons } from "@/lib/use-browser";
+import { BookmarkTree, BookmarkNode, type BookmarksBarAlign, type BrowserSettings } from "@type/browser";
 import { setDividerPlace } from "./BookmarksBarContextMenu";
 
 type BookmarksBarProps = {
@@ -196,16 +197,36 @@ function openFolderPopup(element: HTMLElement, node: BookmarkNode, dragOpened = 
   });
 }
 
-export function openBookmarkLink(url: string, activeId: number | null, event?: MouseEvent, pinned = false) {
+export function openBookmarkLink(url: string, activeId: number | null, settings: BrowserSettings | null, event?: MouseEvent, pinned = false) {
   const background = !!event && (event.ctrlKey || event.button === 1);
+  if (httpNeedsConfirm(url, settings)) {
+    const params = new URLSearchParams({ url });
+    if (background || activeId === null || pinned) {
+      params.set("new", "1");
+    } else {
+      params.set("id", String(activeId));
+    }
+    if (background) {
+      params.set("background", "1");
+    }
+    const anchor = event?.currentTarget.getBoundingClientRect() ?? { x: 0, y: 0 };
+    void openPopup("http-confirm", anchor, {
+      params: params.toString(),
+      placement: "bottom-start",
+      replace: true,
+    });
+    return true;
+  }
   if (background || activeId === null || pinned) {
     void createTab(url, background);
   } else {
     void navigate(activeId, url);
   }
+  return false;
 }
 
 export function BookmarksBar({ tree, activeId, activePinned = false, textSize, padding, iconSize, height, folderIcons = true, align, divider }: BookmarksBarProps) {
+  const { settings } = useSettingsState();
   const items = tree?.bar.children ?? [];
   const icons = useSiteFavicons(items.map((node) => node.url));
   const icon = metric(iconSize, CHROME.bookmarksBarIconSize);
@@ -366,12 +387,12 @@ export function BookmarksBar({ tree, activeId, activePinned = false, textSize, p
                   drag.dragged.current = false;
                   return;
                 }
-                openBookmarkLink(node.url ?? "", activeId, event, activePinned);
+                openBookmarkLink(node.url ?? "", activeId, settings, event, activePinned);
               }}
               onAuxClick={(event) => {
                 if (event.button === 1) {
                   event.preventDefault();
-                  openBookmarkLink(node.url ?? "", activeId, event, activePinned);
+                  openBookmarkLink(node.url ?? "", activeId, settings, event, activePinned);
                 }
               }}
               {...drag.itemProps(node, index)}

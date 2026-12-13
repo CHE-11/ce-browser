@@ -166,8 +166,8 @@ export function BookmarksBarOverflow({ ids }: BookmarksBarOverflowProps) {
       return;
     }
     const background = event.ctrlKey || event.button === 1;
-    openBookmarkLink(url, activeId, event, activePinned);
-    if (!background) {
+    const confirming = openBookmarkLink(url, activeId, settings, event, activePinned);
+    if (!background && !confirming) {
       void closePopup();
     }
   };
