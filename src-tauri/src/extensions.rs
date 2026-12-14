@@ -525,7 +525,10 @@ pub fn defer_startup_loads(app: &AppHandle) {
         }
         if hold_folder(&root, &name) {
             eprintln!("extensions: {name} waits until the browser window is up");
+            crate::panel_startup::log(app, &format!("worker held id={id}"));
             deferred.push(DeferredLoad { folder: name, id });
+        } else {
+            crate::panel_startup::log(app, &format!("worker hold failed id={id}"));
         }
     }
     *DEFERRED.lock().expect("deferred extensions") = deferred;
@@ -539,6 +542,9 @@ pub fn startup_load_is_deferred() -> bool {
 /// `true` when `id` is a store extension whose page must not load yet.
 pub fn load_is_deferred(app: &AppHandle, id: &str) -> bool {
     let deferred = DEFERRED.lock().expect("deferred extensions");
+    if deferred.is_empty() {
+        return false;
+    }
     if deferred.iter().any(|item| item.id == id) {
         return true;
     }

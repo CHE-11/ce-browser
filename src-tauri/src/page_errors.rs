@@ -449,8 +449,14 @@ pub fn browser_process_exited(app: &AppHandle) {
     if EXITING.load(Ordering::SeqCst) || RESTARTING.swap(true, Ordering::SeqCst) {
         return;
     }
+    crate::panel_startup::log(app, "WebView2 browser process exited, restarting");
+    crate::panel_startup::arm(app);
     let _ = crate::session::save_now(app);
     app.restart();
+}
+
+pub fn restarting() -> bool {
+    RESTARTING.load(Ordering::SeqCst)
 }
 
 #[cfg(test)]

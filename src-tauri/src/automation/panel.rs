@@ -900,44 +900,22 @@ pub fn open_scripting_window(app: &AppHandle, owner: &str) -> Result<(), String>
 
 /// Reopens the dock saved in the session onto the active tab. Missing extensions are skipped.
 pub fn restore_dock(app: &AppHandle, panels: &[tabs::DockRecord]) {
-    for panel in panels {
-        let id = panel.id.as_str();
-        let width = if panel.width.is_finite() && panel.width >= 1.0 {
-            panel.width
-        } else {
-            saved_width(app)
-        };
-        let opened = if let Some(kind) = builtin_kind(id) {
-            ensure_kind(app, tabs::WINDOW, kind).is_ok() && {
-                tabs::open_dock_panel(
-                    app,
-                    tabs::WINDOW,
-                    id,
-                    kind.title(),
-                    builtin_edge(app, kind),
-                    width,
-                    panel_min(kind),
-                    true,
-                );
-                true
-            }
-        } else if let Some(extension) = tabs::extension_id_of(id) {
-            let edge = tabs::parse_panel_edge(&panel.edge);
-            crate::host_extensions::reopen_extension_panel(
-                app,
-                tabs::WINDOW,
-                extension,
-                edge,
-                width,
-            )
-            .is_ok()
-        } else {
-            false
-        };
-        if opened && panel.collapsed {
-            tabs::set_dock_collapsed(app, tabs::WINDOW, id, true);
-        }
+    if panels.is_empty() {
+        return;
     }
+    let entries = panels
+        .iter()
+        .filter_map(|record| {
+            let mut entry = entry_from_record(app, record)?;
+            if let Some(kind) = builtin_kind(&record.id) {
+                entry.edge = builtin_edge(app, kind);
+            }
+            Some(entry)
+        })
+        .collect();
+    tabs::restore_active_dock(app, entries);
+    tabs::layout(app, tabs::WINDOW);
+    tabs::emit_tabs(app);
 }
 
 /// Writes a restored tab's dock without opening those panels on whichever tab is active.
@@ -981,8 +959,14 @@ pub fn prepare_active_panels(app: &AppHandle, window: &str) {
     for entry in tabs::dock_panels(app, window) {
         if let Some(kind) = builtin_kind(&entry.id) {
             let _ = ensure_kind(app, window, kind);
-        } else if let Some(extension) = tabs::extension_id_of(&entry.id) {
-            let _ = crate::host_extensions::ensure_panel_view(app, window, extension);
+        } else if !entry.collapsed
+            && !crate::panel_startup::restoring()
+            && let Some(extension) = tabs::extension_id_of(&entry.id)
+            && !crate::extensions::load_is_deferred(app, extension)
+            && let Err(error) = crate::host_extensions::ensure_panel_view(app, window, extension)
+        {
+            crate::panel_startup::log(app, &format!("prepare failed id={extension}"));
+            eprintln!("panel: prepare {extension} failed: {error}");
         }
     }
 }

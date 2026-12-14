@@ -43,6 +43,7 @@ mod ocr;
 mod page_console;
 mod page_dialogs;
 mod page_errors;
+mod panel_startup;
 mod page_menu;
 mod page_rules;
 mod password;
@@ -3749,6 +3750,7 @@ pub fn run() {
             extensions::init(&handle);
             // Before any webview. WebView2 starts installed extension workers while the
             // environment is created, and Bitwarden's worker crashes that startup.
+            panel_startup::begin(&handle);
             extensions::defer_startup_loads(&handle);
             host_extensions::init(&handle);
             tabs::init(&handle);
@@ -3786,6 +3788,7 @@ pub fn run() {
                     return;
                 }
                 if let Err(error) = session::restore(&handle) {
+                    panel_startup::log(&handle, "session restore failed");
                     eprintln!("session restore: {error}");
                     if let Err(error) = tabs::ensure_bookmarks_host(&handle, tabs::WINDOW) {
                         eprintln!("bookmarks: {error}");
@@ -3796,9 +3799,15 @@ pub fn run() {
                 update::note_version(&handle);
                 let extensions_app = handle.clone();
                 let deferred = extensions::startup_load_is_deferred();
-                let loaded = tauri::async_runtime::spawn_blocking(move || {
+                panel_startup::arm(&handle);
+                let result = tauri::async_runtime::spawn_blocking(move || {
+                    panel_startup::log(
+                        &extensions_app,
+                        &format!("extension sync deferred={deferred}"),
+                    );
                     if deferred {
                         extensions::release_startup_loads(&extensions_app);
+                        panel_startup::log(&extensions_app, "deferred worker release finished");
                     }
                     let ready = match extensions::sync_on_startup(&extensions_app) {
                         Ok(()) if deferred => {
@@ -3822,14 +3831,19 @@ pub fn run() {
                     if !deferred || ready {
                         extensions::finish_deferred_loads();
                     }
+                    panel_startup::log(&extensions_app, &format!("extensions ready={ready}"));
                     sync::start(&extensions_app);
-                    deferred && ready
+                    ready
                 })
-                .await
-                .unwrap_or(false);
-                if loaded {
-                    host_extensions::show_deferred_panels(&handle);
+                .await;
+                match result {
+                    Ok(true) => panel_startup::log(&handle, "extension sync ready"),
+                    Ok(false) => {
+                        panel_startup::log(&handle, "extension sync failed or still deferred")
+                    }
+                    Err(_) => panel_startup::log(&handle, "extension sync worker failed"),
                 }
+                panel_startup::resume(&handle);
             });
             Ok(())
         })

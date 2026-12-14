@@ -173,6 +173,7 @@ pub fn shutdown(app: &AppHandle) {
     crate::undo::finish_all(app);
     if !crate::guest::active() {
         let _ = save_now(app);
+        crate::panel_startup::clear(app);
     }
     crate::placement::flush(app);
     crate::status::flush(app);
@@ -183,6 +184,7 @@ pub fn shutdown(app: &AppHandle) {
 
 pub fn restore(app: &AppHandle) -> Result<(), String> {
     let mut file: SessionFile = files::read_json(&paths::data_file(app, FILE));
+    crate::panel_startup::recover(app, &mut file);
     let side_panels = std::mem::take(&mut file.side_panels);
     tabs::restore_closed_list(app, std::mem::take(&mut file.closed));
     let restore_all = settings::get(app).startup == "restore";

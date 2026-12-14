@@ -23,12 +23,12 @@ use tauri::{
 };
 use url::Url;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS, COREWEBVIEW2_WEB_ERROR_STATUS, ICoreWebView2,
-    ICoreWebView2_3,
+    COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS, COREWEBVIEW2_PROCESS_FAILED_KIND,
+    COREWEBVIEW2_WEB_ERROR_STATUS, ICoreWebView2, ICoreWebView2_3,
 };
 use webview2_com::{
     AddScriptToExecuteOnDocumentCreatedCompletedHandler, ExecuteScriptCompletedHandler,
-    NavigationCompletedEventHandler, WebMessageReceivedEventHandler,
+    NavigationCompletedEventHandler, ProcessFailedEventHandler, WebMessageReceivedEventHandler,
 };
 use windows::core::{HSTRING, Interface};
 
@@ -378,15 +378,6 @@ pub fn init(app: &AppHandle) {
     app.manage(HostExtensions(Mutex::new(HostState {
         records: file.extensions,
     })));
-}
-
-/// Loads extension panels that waited out startup. The page layout has not changed, so a
-/// normal layout pass would return before opening them.
-pub fn show_deferred_panels(app: &AppHandle) {
-    for window in tabs::browser_labels(app) {
-        crate::automation::panel::prepare_active_panels(app, &window);
-        crate::automation::panel::reveal_active_panels(app, &window);
-    }
 }
 
 /// Starts background pages after the browser window exists. `add_child` waits on the main
@@ -760,44 +751,32 @@ fn show_host_panel(app: &AppHandle, window: &str, loaded: &Loaded) -> Result<(),
     Ok(())
 }
 
-/// Opens one extension panel from a restored session. Host folders win over store extensions.
-pub fn reopen_extension_panel(
-    app: &AppHandle,
-    window: &str,
-    id: &str,
-    edge: tabs::PanelEdge,
-    width: f64,
-) -> Result<(), String> {
-    if let Ok(mut loaded) = require_enabled(app, id) {
-        loaded.record.panel_side = match edge {
-            tabs::PanelEdge::Left => "left".to_string(),
-            tabs::PanelEdge::Right => "right".to_string(),
-        };
-        if width > 0.0 {
-            loaded.record.panel_width = width.round().clamp(0.0, u32::MAX as f64) as u32;
-        }
-        return show_host_panel(app, window, &loaded);
-    }
-    let url = crate::extensions::store_panel_url(app, id)?;
-    open_store_panel(app, window, id, url, edge, Some(width), false)
-}
-
 /// Creates the extension panel webview when this window does not have one yet.
 pub fn ensure_panel_view(app: &AppHandle, window: &str, extension_id: &str) -> Result<(), String> {
     let label = tabs::host_panel_label(window, extension_id);
     if app.get_webview(&label).is_some() && panel_target_url(&label).is_some() {
         return Ok(());
     }
-    let url = panel_document_url(app, extension_id)?;
-    ensure_child(app, window, &label, url.clone())?;
-    remember_panel_target(&label, url.as_str(), false);
-    Ok(())
+    // add_child pumps window events. A nested layout must not create the same child
+    // or wait on a lock held by the thread that is waiting for WebView2.
+    static CREATING: std::sync::LazyLock<Mutex<HashSet<String>>> =
+        std::sync::LazyLock::new(|| Mutex::new(HashSet::new()));
+    if !CREATING.lock().expect("creating panels").insert(label.clone()) {
+        return Ok(());
+    }
+    let result = panel_document_url(app, extension_id).and_then(|url| {
+        ensure_child(app, window, &label, url.clone())?;
+        remember_panel_target(&label, url.as_str(), false);
+        Ok(())
+    });
+    CREATING.lock().expect("creating panels").remove(&label);
+    result
 }
 
 /// Navigates an expanded extension panel that is still on the blank document it was created with.
 pub fn reveal_panel_if_needed(app: &AppHandle, window: &str, extension_id: &str) {
     let panel_id = tabs::extension_panel_id(extension_id);
-    if !tabs::dock_expanded(app, window, &panel_id) {
+    if crate::panel_startup::restoring() || !tabs::dock_expanded(app, window, &panel_id) {
         return;
     }
     let label = tabs::host_panel_label(window, extension_id);
@@ -1315,6 +1294,7 @@ fn ensure_child(app: &AppHandle, window: &str, label: &str, url: Url) -> Result<
         .ok_or("The browser window is missing.")?;
     let is_panel = label.starts_with("cext-panel-");
     if is_panel {
+        crate::panel_startup::log(app, &format!("creating {label}"));
         tabs::set_panel_view_loaded(label, false);
     }
     let surface = if is_panel {
@@ -1361,6 +1341,7 @@ fn ensure_child(app: &AppHandle, window: &str, label: &str, url: Url) -> Result<
             let label = close_label.clone();
             std::thread::spawn(move || panel_close_requested(&app, &label));
         });
+        crate::panel_startup::log(app, &format!("created {label}"));
         eprintln!("panel: created {label}");
     } else {
         let _ = view.navigate(url);
@@ -1686,7 +1667,9 @@ fn reveal_panel_document(app: &AppHandle, label: &str, url: &Url) {
         "panel: load {label} from {current} to {url} at {}",
         panel_bounds(&view)
     );
+    crate::panel_startup::log(app, &format!("navigating {label}"));
     if let Err(error) = view.navigate(url.clone()) {
+        crate::panel_startup::log(app, &format!("navigate failed {label}"));
         eprintln!("panel: navigate {label} failed: {error}");
     }
     schedule_panel_check(app, label);
@@ -1888,6 +1871,23 @@ fn watch_panel_navigation(app: &AppHandle, view: &Webview, label: &str) {
             eprintln!("panel: {label} has no webview to watch");
             return;
         };
+        let failed_app = app.clone();
+        let failed_label = label.clone();
+        let mut failed_token = 0i64;
+        let failed = ProcessFailedEventHandler::create(Box::new(move |_, args| {
+            if let Some(args) = args {
+                let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                args.ProcessFailedKind(&mut kind)?;
+                crate::panel_startup::log(
+                    &failed_app,
+                    &format!("{failed_label} WebView2 process failure kind={}", kind.0),
+                );
+            }
+            Ok(())
+        }));
+        if core.add_ProcessFailed(&failed, &mut failed_token).is_err() {
+            crate::panel_startup::log(&app, &format!("process watcher failed {label}"));
+        }
         let watch_app = app.clone();
         let watch_label = label.clone();
         let mut token = 0i64;
@@ -1951,6 +1951,9 @@ fn settle_panel_navigation(app: &AppHandle, label: &str, success: bool, code: &s
     };
     if !panel_column_open(app, label) {
         return;
+    }
+    if !panel_placeholder(source) || !success {
+        crate::panel_startup::log(app, &format!("{label} success={success} status={code}"));
     }
     eprintln!("panel: {label} navigation finished success={success} status={code} url={source}");
     if success && panel_document_ready(source, &wanted) {

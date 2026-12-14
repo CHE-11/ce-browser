@@ -8994,6 +8994,15 @@ pub fn set_tab_panels(app: &AppHandle, id: u32, panels: Vec<DockEntry>) {
     });
 }
 
+pub fn restore_active_dock(app: &AppHandle, entries: Vec<DockEntry>) {
+    with_state(app, |state| {
+        if let Some(panels) = state.active_panels_mut(WINDOW) {
+            *panels = entries;
+            state.spread_pinned(WINDOW);
+        }
+    });
+}
+
 pub fn set_dock_collapsed(app: &AppHandle, window: &str, id: &str, collapsed: bool) {
     let span = content_span(app, window);
     let changed = with_state(app, |state| {
@@ -9126,7 +9135,7 @@ fn panel_view_label(window: &str, id: &str) -> Option<String> {
 /// Places the dock's panel views beside the pages without moving the pages.
 /// `place_pages` skips the dock when the page layout is unchanged, which is the case when a
 /// panel's document finishes loading.
-fn place_dock_views(app: &AppHandle, window: &str) {
+pub(crate) fn place_dock_views(app: &AppHandle, window: &str) {
     let (position, page_size) = page_rect(app, window);
     let scale = app
         .get_window(window)
