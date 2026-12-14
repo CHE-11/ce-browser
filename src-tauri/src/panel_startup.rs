@@ -9,7 +9,12 @@ use tauri::AppHandle;
 
 use crate::{paths, session::SessionFile, tabs};
 
+pub const RECOVERY_MESSAGE: &str =
+    "Extensions paused after a crash. Close and reopen the browser to retry.";
+
 static RESTORING: AtomicBool = AtomicBool::new(false);
+static RECOVERY: AtomicBool = AtomicBool::new(false);
+static MARKER_LOCK: Mutex<()> = Mutex::new(());
 static LOG: Mutex<()> = Mutex::new(());
 
 pub fn restoring() -> bool {
@@ -35,14 +40,27 @@ pub fn log(app: &AppHandle, event: &str) {
         .unwrap_or_default()
         .as_millis();
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(file, "{ms} pid={} {event}", std::process::id());
+        let (used, total) = crate::status::system_memory();
+        let available = total.saturating_sub(used) / (1024 * 1024);
+        let _ = writeln!(
+            file,
+            "{ms} pid={} available_mib={available} {event}",
+            std::process::id()
+        );
     }
 }
 
 pub fn begin(app: &AppHandle) {
     if !crate::guest::active() {
         RESTORING.store(true, Ordering::Release);
-        log(app, "startup begin");
+        // Check before WebView2 can start an installed worker, even when the
+        // previous process died before it could read session.json.
+        let recovery = marker(app).exists();
+        RECOVERY.store(recovery, Ordering::Release);
+        log(app, &format!("startup begin recovery={recovery}"));
+        if !recovery {
+            arm(app);
+        }
     }
 }
 
@@ -50,46 +68,49 @@ fn marker(app: &AppHandle) -> std::path::PathBuf {
     paths::profile_dir(app).join("restoring-panels.json")
 }
 
-fn collapse_interrupted(file: &mut SessionFile, ids: &[String]) {
+pub fn recovering() -> bool {
+    RECOVERY.load(Ordering::Acquire)
+}
+
+fn collapse_panels(file: &mut SessionFile, collapse_extension: impl Fn(&str) -> bool) -> usize {
+    let mut count = 0;
     for panel in file.side_panels.iter_mut().chain(
         file.tabs.iter_mut().flat_map(|tab| &mut tab.side_panels),
     ) {
-        if tabs::extension_id_of(&panel.id).is_some() && ids.contains(&panel.id) {
+        // Built-ins need a full WebView too. Keep their geometry and pinning
+        // but let the first explicit expansion pay the cost of loading them.
+        if !panel.collapsed && tabs::extension_id_of(&panel.id).is_none_or(&collapse_extension) {
             panel.collapsed = true;
+            count += 1;
         }
     }
+    count
 }
 
 pub fn recover(app: &AppHandle, file: &mut SessionFile) {
-    if let Ok(bytes) = fs::read(marker(app))
-        && let Ok(ids) = serde_json::from_slice::<Vec<String>>(&bytes)
-    {
-        log(app, &format!("interrupted restore, collapsing {ids:?}"));
-        collapse_interrupted(file, &ids);
-    }
+    let count = collapse_panels(file, |id| {
+        recovering() || crate::extensions::manual_panel_restore(app, id)
+    });
+    log(app, &format!("restored {count} expanded panel records as collapsed"));
 }
 
-pub fn arm(app: &AppHandle) {
-    if crate::guest::active() {
-        return;
+/// Only restart when the next process can detect this failure.
+pub fn arm(app: &AppHandle) -> bool {
+    if crate::guest::active() || recovering() {
+        return false;
     }
-    let ids: Vec<_> = tabs::dock_panels(app, tabs::WINDOW)
-        .into_iter()
-        .filter(|p| !p.collapsed && tabs::extension_id_of(&p.id).is_some())
-        .map(|p| p.id)
-        .collect();
-    log(app, &format!("expanded panels {ids:?}"));
-    if !ids.is_empty()
-        && let Err(error) = fs::write(marker(app), serde_json::json!(ids).to_string())
-    {
-        log(
-            app,
-            &format!("recovery marker write failed {:?}", error.kind()),
-        );
+    let _guard = MARKER_LOCK.lock().expect("startup marker");
+    let result = fs::create_dir_all(paths::profile_dir(app))
+        .and_then(|_| fs::write(marker(app), b"[]"));
+    if let Err(error) = result {
+        log(app, &format!("recovery marker failed {:?}", error.kind()));
+        return false;
     }
+    true
 }
 
 pub fn clear(app: &AppHandle) {
+    let _guard = MARKER_LOCK.lock().expect("startup marker");
     if !crate::guest::active()
         && !crate::page_errors::restarting()
         && fs::remove_file(marker(app)).is_ok()
@@ -106,6 +127,17 @@ pub fn resume(app: &AppHandle) {
         tabs::place_dock_views(app, &window);
         crate::automation::panel::reveal_active_panels(app, &window);
     }
+    // Keep recovery active until a clean shutdown, even if a second failure
+    // happens well after the UI has appeared.
+    if recovering() {
+        let params = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("id", "0")
+            .append_pair("message", RECOVERY_MESSAGE)
+            .append_pair("undo", "0")
+            .finish();
+        let _ = tabs::show_toast(app, tabs::WINDOW, &params);
+        return;
+    }
     // A successful navigate call only queues the WebView2 load.
     let app = app.clone();
     std::thread::spawn(move || {
@@ -119,6 +151,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn builtins_wait_for_expansion_even_on_a_clean_start() {
+        let mut file = SessionFile::default();
+        for id in [
+            tabs::AGENT_PANEL_ID,
+            tabs::AUTOMATIONS_PANEL_ID,
+            tabs::SCRIPTING_PANEL_ID,
+            tabs::CONSOLE_PANEL_ID,
+            tabs::SHOPPING_PANEL_ID,
+        ] {
+            file.side_panels.push(tabs::DockRecord {
+                id: id.into(),
+                pinned: true,
+                width: 380.0,
+                ..Default::default()
+            });
+        }
+        assert_eq!(collapse_panels(&mut file, |_| false), 5);
+        assert_eq!(collapse_panels(&mut file, |_| false), 0);
+        assert!(file.side_panels.iter().all(|panel| {
+            panel.collapsed && panel.pinned && panel.width == 380.0
+        }));
+    }
+
+    #[test]
     fn interrupted_panels_collapse_in_both_session_formats() {
         let mut file: SessionFile = serde_json::from_str(
             r#"{"sidePanels":[{"id":"ext:a","width":400}],
@@ -126,11 +182,14 @@ mod tests {
                 {"id":"ext:b"},{"id":"agent"}]}]}"#,
         )
         .unwrap();
-        collapse_interrupted(&mut file, &["ext:a".into(), "agent".into()]);
+        assert_eq!(collapse_panels(&mut file, |id| id == "a"), 3);
         assert!(file.side_panels[0].collapsed);
         assert_eq!(file.side_panels[0].width, 400.0);
         let panels = &file.tabs[0].side_panels;
         assert!(panels[0].collapsed && panels[0].pinned);
-        assert!(!panels[1].collapsed && !panels[2].collapsed);
+        assert!(!panels[1].collapsed && panels[2].collapsed);
+        assert_eq!(collapse_panels(&mut file, |_| true), 1);
+        let panels = &file.tabs[0].side_panels;
+        assert!(panels[1].collapsed && panels[2].collapsed);
     }
 }

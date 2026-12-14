@@ -3,6 +3,7 @@
 //! Dragging its left edge calls `track_resize`. The pointer leaves the panel webview as the
 //! column grows, so the drag follows the screen cursor until the mouse button comes up.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, mpsc};
 use std::thread;
@@ -107,10 +108,17 @@ fn toggle_kind(
     focus: bool,
 ) -> Result<bool, String> {
     let id = kind.dock_id();
-    let showing = tabs::dock_contains(app, window, id);
+    let showing = tabs::dock_expanded(app, window, id);
     let want = open.unwrap_or(!showing);
     if want {
         ensure_kind(app, window, kind)?;
+        if tabs::dock_contains(app, window, id) && !showing {
+            tabs::set_dock_collapsed(app, window, id, false);
+            if focus {
+                tabs::request_panel_view_focus(app, window, id);
+            }
+            return Ok(true);
+        }
         let min = panel_min(kind);
         tabs::open_dock_panel(
             app,
@@ -797,6 +805,27 @@ fn ensure_view(app: &AppHandle, window: &str, label: &str, page: &str) -> Result
     if app.get_webview(label).is_some() {
         return Ok(());
     }
+    // add_child can pump another layout before the view is registered. Never
+    // hold this lock across WebView2 calls or wait for a nested layout.
+    static CREATING: std::sync::LazyLock<Mutex<HashSet<String>>> =
+        std::sync::LazyLock::new(|| Mutex::new(HashSet::new()));
+    if !CREATING.lock().expect("creating panels").insert(label.into()) {
+        return Ok(());
+    }
+    let result = if app.get_webview(label).is_some() {
+        Ok(())
+    } else {
+        crate::panel_startup::log(app, &format!("creating {label}"));
+        let result = create_view(app, window, label, page);
+        let event = if result.is_ok() { "created" } else { "creation failed" };
+        crate::panel_startup::log(app, &format!("{event} {label}"));
+        result
+    };
+    CREATING.lock().expect("creating panels").remove(label);
+    result
+}
+
+fn create_view(app: &AppHandle, window: &str, label: &str, page: &str) -> Result<(), String> {
     let host = app
         .get_window(window)
         .ok_or("The browser window is missing.")?;
@@ -956,12 +985,18 @@ fn entry_from_record(app: &AppHandle, record: &tabs::DockRecord) -> Option<tabs:
 
 /// Creates a panel webview when the active tab's dock needs one that this window does not have yet.
 pub fn prepare_active_panels(app: &AppHandle, window: &str) {
+    if crate::panel_startup::restoring() {
+        return;
+    }
     for entry in tabs::dock_panels(app, window) {
+        if entry.collapsed {
+            continue;
+        }
         if let Some(kind) = builtin_kind(&entry.id) {
-            let _ = ensure_kind(app, window, kind);
-        } else if !entry.collapsed
-            && !crate::panel_startup::restoring()
-            && let Some(extension) = tabs::extension_id_of(&entry.id)
+            if let Err(error) = ensure_kind(app, window, kind) {
+                eprintln!("panel: prepare {} failed: {error}", entry.id);
+            }
+        } else if let Some(extension) = tabs::extension_id_of(&entry.id)
             && !crate::extensions::load_is_deferred(app, extension)
             && let Err(error) = crate::host_extensions::ensure_panel_view(app, window, extension)
         {

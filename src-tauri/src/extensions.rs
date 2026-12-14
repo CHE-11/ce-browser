@@ -195,6 +195,9 @@ fn with_profile<T: Send + 'static>(
     app: &AppHandle,
     work: impl FnOnce(ICoreWebView2Profile7, Sender<Result<T, String>>) + Send + 'static,
 ) -> Result<T, String> {
+    if crate::panel_startup::recovering() {
+        return Err(crate::panel_startup::RECOVERY_MESSAGE.into());
+    }
     let webview = tabs::any_ui(app).ok_or("The browser UI is not ready yet.")?;
     let (tx, rx) = mpsc::channel();
     let fail = tx.clone();
@@ -418,7 +421,7 @@ pub fn reload(app: &AppHandle) -> Result<(), String> {
 }
 
 pub fn sync_on_startup(app: &AppHandle) -> Result<(), String> {
-    if crate::guest::active() {
+    if crate::guest::active() || crate::panel_startup::recovering() {
         return Ok(());
     }
     if extensions_root_changed(app) {
@@ -500,6 +503,9 @@ pub fn defer_startup_loads(app: &AppHandle) {
     }
     let root = paths::extensions_dir(app);
     recover_held_folders(&root);
+    if crate::panel_startup::recovering() {
+        return;
+    }
     let disabled = user_disabled_extension_ids(app);
     let saved = records(app);
     let Ok(entries) = fs::read_dir(&root) else {
@@ -539,8 +545,16 @@ pub fn startup_load_is_deferred() -> bool {
     !DEFERRED.lock().expect("deferred extensions").is_empty()
 }
 
+/// Restore Bitwarden as a rail so startup never requests its popup automatically.
+pub fn manual_panel_restore(app: &AppHandle, id: &str) -> bool {
+    BITWARDEN_IDS.contains(&id) || load_is_deferred(app, id)
+}
+
 /// `true` when `id` is a store extension whose page must not load yet.
 pub fn load_is_deferred(app: &AppHandle, id: &str) -> bool {
+    if crate::panel_startup::recovering() {
+        return true;
+    }
     let deferred = DEFERRED.lock().expect("deferred extensions");
     if deferred.is_empty() {
         return false;

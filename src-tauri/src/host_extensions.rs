@@ -23,12 +23,12 @@ use tauri::{
 };
 use url::Url;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS, COREWEBVIEW2_PROCESS_FAILED_KIND,
+    COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS,
     COREWEBVIEW2_WEB_ERROR_STATUS, ICoreWebView2, ICoreWebView2_3,
 };
 use webview2_com::{
     AddScriptToExecuteOnDocumentCreatedCompletedHandler, ExecuteScriptCompletedHandler,
-    NavigationCompletedEventHandler, ProcessFailedEventHandler, WebMessageReceivedEventHandler,
+    NavigationCompletedEventHandler, WebMessageReceivedEventHandler,
 };
 use windows::core::{HSTRING, Interface};
 
@@ -383,6 +383,9 @@ pub fn init(app: &AppHandle) {
 /// Starts background pages after the browser window exists. `add_child` waits on the main
 /// thread, so this must not run on that thread.
 pub fn start(app: &AppHandle) {
+    if crate::panel_startup::recovering() {
+        return;
+    }
     let app = app.clone();
     std::thread::spawn(move || {
         reconcile_permissions(&app);
@@ -979,6 +982,9 @@ fn cached_toolbars(app: &AppHandle) -> Vec<CachedToolbar> {
 }
 
 fn enabled_page_toolbars(app: &AppHandle) -> Vec<CachedToolbar> {
+    if crate::panel_startup::recovering() {
+        return Vec::new();
+    }
     let mut bars = Vec::new();
     for record in state(app) {
         if !record.enabled {
@@ -1273,6 +1279,9 @@ fn bookmarks_view(app: &AppHandle, window: &str) -> Option<Webview> {
 }
 
 fn ensure_child(app: &AppHandle, window: &str, label: &str, url: Url) -> Result<Webview, String> {
+    if crate::panel_startup::recovering() {
+        return Err(crate::panel_startup::RECOVERY_MESSAGE.into());
+    }
     if let Some(view) = app.get_webview(label) {
         if !label.starts_with("cext-panel-") || panel_view_alive(&view) {
             return Ok(view);
@@ -1871,23 +1880,7 @@ fn watch_panel_navigation(app: &AppHandle, view: &Webview, label: &str) {
             eprintln!("panel: {label} has no webview to watch");
             return;
         };
-        let failed_app = app.clone();
-        let failed_label = label.clone();
-        let mut failed_token = 0i64;
-        let failed = ProcessFailedEventHandler::create(Box::new(move |_, args| {
-            if let Some(args) = args {
-                let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
-                args.ProcessFailedKind(&mut kind)?;
-                crate::panel_startup::log(
-                    &failed_app,
-                    &format!("{failed_label} WebView2 process failure kind={}", kind.0),
-                );
-            }
-            Ok(())
-        }));
-        if core.add_ProcessFailed(&failed, &mut failed_token).is_err() {
-            crate::panel_startup::log(&app, &format!("process watcher failed {label}"));
-        }
+        webview2::watch_panel_failures(&app, &core, &label);
         let watch_app = app.clone();
         let watch_label = label.clone();
         let mut token = 0i64;
@@ -2249,6 +2242,9 @@ fn park(view: &Webview) {
 }
 
 fn sync_backgrounds(app: &AppHandle) {
+    if crate::panel_startup::recovering() {
+        return;
+    }
     let wanted: HashSet<String> = state(app)
         .iter()
         .filter_map(|record| {
@@ -4300,12 +4296,18 @@ pub fn prepare_core(app: &AppHandle, core: &ICoreWebView2, label: &str) {
         return;
     }
     crate::scripting::map_pyodide(app, core);
+    if crate::panel_startup::recovering() {
+        return;
+    }
     sync_mappings(app, core, label);
     ensure_bridge(core, label);
     sync_content_script(app, core, label);
 }
 
 fn refresh_webviews(app: &AppHandle) {
+    if crate::panel_startup::recovering() {
+        return;
+    }
     let _ = cached_content(app);
     let labels: Vec<String> = app.webviews().keys().cloned().collect();
     for label in labels {

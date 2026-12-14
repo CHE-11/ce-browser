@@ -3352,6 +3352,9 @@ async fn collapse_side_panel(
     let next = collapsed.unwrap_or_else(|| {
         !tabs::dock_entry(&app, &window, &id).is_some_and(|entry| entry.collapsed)
     });
+    if !next && panel_startup::recovering() && tabs::extension_id_of(&id).is_some() {
+        return Err(panel_startup::RECOVERY_MESSAGE.into());
+    }
     tabs::set_dock_collapsed(&app, &window, &id, next);
     Ok(())
 }
@@ -3770,7 +3773,9 @@ pub fn run() {
             update::start(&handle);
             if !guest::active() {
                 prices::start(&handle);
-                extension_store::start(&handle);
+                if !panel_startup::recovering() {
+                    extension_store::start(&handle);
+                }
                 automation::agent::init(&handle);
                 automation::mcp::init(&handle);
                 automation::scheduler::init(&handle);
@@ -3799,7 +3804,12 @@ pub fn run() {
                 update::note_version(&handle);
                 let extensions_app = handle.clone();
                 let deferred = extensions::startup_load_is_deferred();
-                panel_startup::arm(&handle);
+                if panel_startup::recovering() {
+                    panel_startup::log(&handle, "skipping extension startup in recovery");
+                    panel_startup::resume(&handle);
+                    sync::start(&handle);
+                    return;
+                }
                 let result = tauri::async_runtime::spawn_blocking(move || {
                     panel_startup::log(
                         &extensions_app,

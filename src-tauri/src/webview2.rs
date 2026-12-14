@@ -1774,12 +1774,46 @@ fn clip_round(hwnd: HWND, radius: i32, width: i32, height: i32) {
     }
 }
 
-/// The docked agent panel takes the browser's shortcuts the way the browser UI does.
+/// Capture WebView2's failure reason for built-in and extension panels alike.
+pub(crate) fn watch_panel_failures(app: &AppHandle, core: &ICoreWebView2, label: &str) {
+    let failed_app = app.clone();
+    let failed_label = label.to_string();
+    let mut token = 0i64;
+    let handler = ProcessFailedEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else {
+            return Ok(());
+        };
+        let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+        unsafe { args.ProcessFailedKind(&mut kind)? };
+        let reason = args
+            .cast::<ICoreWebView2ProcessFailedEventArgs2>()
+            .ok()
+            .map(|details| {
+                let mut reason = COREWEBVIEW2_PROCESS_FAILED_REASON::default();
+                let _ = unsafe { details.Reason(&mut reason) };
+                process_failed_reason(reason)
+            })
+            .unwrap_or_default();
+        crate::panel_startup::log(
+            &failed_app,
+            &format!("{failed_label} WebView2 process failure kind={} {reason}", kind.0),
+        );
+        Ok(())
+    }));
+    if unsafe { core.add_ProcessFailed(&handler, &mut token) }.is_err() {
+        crate::panel_startup::log(app, &format!("process watcher failed {label}"));
+    }
+}
+
+/// Docked panels take the browser's shortcuts the way the browser UI does.
 pub fn attach_panel_hooks(app: &AppHandle, webview: &Webview) {
     let app = app.clone();
     let label = webview.label().to_string();
     let _ = webview.with_webview(move |platform| {
         let controller = platform.controller();
+        if let Ok(core) = core(&platform) {
+            watch_panel_failures(&app, &core, &label);
+        }
         if let Err(error) = attach_accelerators(&app, &controller, Target::Ui, Some(label.clone()))
         {
             eprintln!("WebView2 shortcuts for {label}: {error}");

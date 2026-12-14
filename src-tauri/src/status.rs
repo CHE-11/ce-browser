@@ -527,7 +527,7 @@ fn site_host(host: &str) -> &str {
     }
 }
 
-fn system_memory() -> (u64, u64) {
+pub(crate) fn system_memory() -> (u64, u64) {
     let mut status = unsafe { std::mem::zeroed::<MemoryStatusEx>() };
     status.length = size_of::<MemoryStatusEx>() as u32;
     if unsafe { GlobalMemoryStatusEx(&mut status) } == 0 {

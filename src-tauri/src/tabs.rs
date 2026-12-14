@@ -1387,7 +1387,7 @@ pub fn base_builder(app: &AppHandle, label: &str, url: WebviewUrl) -> WebviewBui
     let mut builder = WebviewBuilder::new(label, url)
         .additional_browser_args(&browser_args(&dir))
         .data_directory(dir)
-        .browser_extensions_enabled(!crate::guest::active())
+        .browser_extensions_enabled(!crate::guest::active() && !crate::panel_startup::recovering())
         .zoom_hotkeys_enabled(false);
     if let Some(environment) = any_ui(app).and_then(|ui| webview2::environment_of(&ui)) {
         builder = builder.with_environment(environment);
@@ -2704,7 +2704,7 @@ fn script_window(
         .decorations(true)
         .shadow(true)
         .focused(true)
-        .browser_extensions_enabled(!crate::guest::active())
+        .browser_extensions_enabled(!crate::guest::active() && !crate::panel_startup::recovering())
         .devtools(true)
         .with_environment(environment)
         .on_new_window(move |url, features| new_window(&host, None, url, features));

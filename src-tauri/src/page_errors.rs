@@ -443,16 +443,23 @@ pub fn note_exiting() {
     EXITING.store(true, Ordering::SeqCst);
 }
 
-/// Every page view died with the WebView2 browser process. The session is saved and the app
-/// starts again, which restores every tab.
+/// Permit one automatic restart into recovery. A failed recovery must stop.
 pub fn browser_process_exited(app: &AppHandle) {
     if EXITING.load(Ordering::SeqCst) || RESTARTING.swap(true, Ordering::SeqCst) {
         return;
     }
-    crate::panel_startup::log(app, "WebView2 browser process exited, restarting");
-    crate::panel_startup::arm(app);
-    let _ = crate::session::save_now(app);
-    app.restart();
+    crate::panel_startup::log(app, "WebView2 browser process exited");
+    let retry = crate::panel_startup::arm(app);
+    if !crate::panel_startup::restoring() {
+        let _ = crate::session::save_now(app);
+    }
+    if retry {
+        crate::panel_startup::log(app, "restarting in recovery");
+        app.restart();
+    } else {
+        crate::panel_startup::log(app, "automatic restart suppressed");
+        app.exit(1);
+    }
 }
 
 pub fn restarting() -> bool {
