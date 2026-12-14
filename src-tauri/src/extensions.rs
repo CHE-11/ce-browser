@@ -345,10 +345,62 @@ fn act_on(app: &AppHandle, id: &str, enable: Option<bool>) -> Result<(), String>
     })
 }
 
+#[derive(Serialize)]
+pub struct Inventory {
+    extensions: Vec<ExtensionInfo>,
+    notice: Option<String>,
+}
+
+/// Saved packages can be inspected without starting workers or changing runtime overrides.
+pub fn inventory(app: &AppHandle) -> Inventory {
+    if crate::panel_startup::recovering() {
+        return saved_inventory(
+            &paths::extensions_dir(app),
+            &records(app),
+            crate::panel_startup::RECOVERY_MESSAGE.into(),
+        );
+    }
+    match list(app) {
+        Ok(extensions) => Inventory {
+            extensions,
+            notice: None,
+        },
+        Err(error) => saved_inventory(&paths::extensions_dir(app), &records(app), error),
+    }
+}
+
+fn saved_inventory(root: &Path, records: &[ExtensionRecord], error: String) -> Inventory {
+    let mut seen = HashSet::new();
+    let saved = records
+        .iter()
+        .filter(|record| !record.id.is_empty() && seen.insert(&record.id))
+        .map(|record| Installed {
+            id: record.id.clone(),
+            name: record.folder.clone(),
+            enabled: false,
+        })
+        .collect();
+    let (extensions, _, _) = describe_extensions(root, records, saved);
+    Inventory {
+        extensions,
+        notice: Some(error),
+    }
+}
+
 pub fn list(app: &AppHandle) -> Result<Vec<ExtensionInfo>, String> {
     let installed = installed(app)?;
     let records = records(app);
-    let root = paths::extensions_dir(app);
+    let (infos, network, downloads) =
+        describe_extensions(&paths::extensions_dir(app), &records, installed);
+    remember_runtime(&records, &infos, network, downloads);
+    Ok(infos)
+}
+
+fn describe_extensions(
+    root: &Path,
+    records: &[ExtensionRecord],
+    installed: Vec<Installed>,
+) -> (Vec<ExtensionInfo>, bool, bool) {
     let mut network = false;
     let mut downloads = false;
     let infos = installed
@@ -358,7 +410,9 @@ pub fn list(app: &AppHandle) -> Result<Vec<ExtensionInfo>, String> {
             let folder = record.map(|record| record.folder.clone());
             let manifest = folder
                 .as_ref()
-                .map(|folder| Manifest::read(&root.join(folder)))
+                .filter(|folder| safe_folder_name(folder))
+                .and_then(|folder| folder_on_disk(root, folder))
+                .map(|path| Manifest::read(&path))
                 .unwrap_or_default();
             if extension.enabled && manifest.network {
                 network = true;
@@ -394,14 +448,11 @@ pub fn list(app: &AppHandle) -> Result<Vec<ExtensionInfo>, String> {
             }
         })
         .collect::<Vec<_>>();
-    remember_runtime(&records, &infos, network, downloads);
-    Ok(infos)
+    (infos, network, downloads)
 }
 
 fn emit(app: &AppHandle) {
-    if let Ok(list) = list(app) {
-        let _ = app.emit("extensions-changed", &list);
-    }
+    let _ = app.emit("extensions-changed", &inventory(app));
 }
 
 /// Loads `extensions.json` into memory without installing or rewriting it.
@@ -424,16 +475,25 @@ pub fn sync_on_startup(app: &AppHandle) -> Result<(), String> {
     if crate::guest::active() || crate::panel_startup::recovering() {
         return Ok(());
     }
-    if extensions_root_changed(app) {
-        if let Ok(installed) = installed(app) {
-            for extension in installed {
-                let _ = act_on(app, &extension.id, None);
-            }
-        }
-    }
     let root = paths::extensions_dir(app);
     fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-    let installed = installed(app)?;
+    // The UI can exist before WebView2 answers profile queries. Retry only the
+    // read, never replay removals or installations after a timeout.
+    let started = std::time::Instant::now();
+    let mut current = match installed(app) {
+        Err(_) if started.elapsed() < Duration::from_secs(1) => {
+            std::thread::sleep(Duration::from_millis(350));
+            installed(app)?
+        }
+        result => result?,
+    };
+    if extensions_root_changed(app) {
+        for extension in &current {
+            let _ = act_on(app, &extension.id, None);
+        }
+        current = installed(app)?;
+    }
+    let installed = current;
     let mut records = records(app);
     let mut changed = false;
 
@@ -465,14 +525,18 @@ pub fn sync_on_startup(app: &AppHandle) -> Result<(), String> {
         }
         match add_to_profile(app, &folder) {
             Ok((id, _)) => {
-                let available_version = records
+                let previous = records
                     .iter()
-                    .find(|record| record.folder == name)
+                    .find(|record| record.folder == name);
+                let available_version = previous
                     .map(|record| record.available_version.clone())
                     .unwrap_or_default();
                 let available_version = kept_available(&folder, &available_version);
+                // Repairing a registration should not change which new-tab override wins.
+                let enabled_seq = previous
+                    .map(|record| record.enabled_seq)
+                    .unwrap_or_else(|| next_seq(&records));
                 records.retain(|record| record.folder != name && record.id != id);
-                let enabled_seq = next_seq(&records);
                 records.push(ExtensionRecord {
                     id,
                     folder: name,
@@ -614,8 +678,12 @@ pub fn release_startup_loads(app: &AppHandle) {
 }
 
 /// Startup loads may open their pages after this.
-pub fn finish_deferred_loads() {
+pub fn finish_deferred_loads(app: &AppHandle) {
+    let had_deferred = startup_load_is_deferred();
     DEFERRED.lock().expect("deferred extensions").clear();
+    if had_deferred {
+        emit(app);
+    }
 }
 
 /// `true` when every extension held at startup is installed and enabled.
@@ -630,15 +698,12 @@ pub fn deferred_extensions_ready(app: &AppHandle) -> bool {
     };
     let saved = records(app);
     deferred.iter().all(|item| {
-        let id = if item.id.is_empty() {
-            saved
-                .iter()
-                .find(|record| record.folder == item.folder)
-                .map(|record| record.id.as_str())
-                .unwrap_or("")
-        } else {
-            item.id.as_str()
-        };
+        // Re-registering an unpacked package can give it a new profile id.
+        let id = saved
+            .iter()
+            .find(|record| record.folder == item.folder)
+            .map(|record| record.id.as_str())
+            .unwrap_or(&item.id);
         if id.is_empty() {
             return false;
         }
@@ -799,16 +864,18 @@ fn remember_extensions_root(app: &AppHandle) {
     let _ = fs::write(path, paths::extensions_dir(app).to_string_lossy().as_ref());
 }
 
-fn refuse_guest() -> Result<(), String> {
+fn require_active_profile() -> Result<(), String> {
     if crate::guest::active() {
         Err("Guest windows don't run extensions.".into())
+    } else if crate::panel_startup::recovering() {
+        Err(crate::panel_startup::RECOVERY_MESSAGE.into())
     } else {
         Ok(())
     }
 }
 
 pub fn install_folder(app: &AppHandle, source: &Path) -> Result<ExtensionInfo, String> {
-    refuse_guest()?;
+    require_active_profile()?;
     let source =
         find_manifest_root(source).ok_or("That folder does not contain a manifest.json.")?;
     let manifest = Manifest::read(&source);
@@ -819,7 +886,7 @@ pub fn install_folder(app: &AppHandle, source: &Path) -> Result<ExtensionInfo, S
 }
 
 pub fn install_zip(app: &AppHandle, archive: &Path) -> Result<ExtensionInfo, String> {
-    refuse_guest()?;
+    require_active_profile()?;
     let bytes = fs::read(archive)
         .map_err(|error| format!("Could not open {}: {error}", archive.display()))?;
     if bytes.len() > MAX_EXTENSION_ZIP {
@@ -835,7 +902,7 @@ pub fn install_zip(app: &AppHandle, archive: &Path) -> Result<ExtensionInfo, Str
 }
 
 pub fn install_from_store(app: &AppHandle, url: &str) -> Result<ExtensionInfo, String> {
-    refuse_guest()?;
+    require_active_profile()?;
     let _busy = store_busy();
     let listing = extension_store::parse_listing(url)?;
     let verified = verified_download(listing.store, &listing.id)?;
@@ -858,6 +925,7 @@ pub fn install_from_store(app: &AppHandle, url: &str) -> Result<ExtensionInfo, S
 }
 
 pub fn update_extension(app: &AppHandle, id: &str) -> Result<ExtensionInfo, String> {
+    require_active_profile()?;
     let _busy = store_busy();
     let record = records(app)
         .into_iter()
@@ -873,6 +941,7 @@ pub fn update_extension(app: &AppHandle, id: &str) -> Result<ExtensionInfo, Stri
 
 /// Checks store extensions for a newer version. Nothing is installed.
 pub fn check_store_updates(app: &AppHandle, announce: bool) -> Result<Vec<ExtensionInfo>, String> {
+    require_active_profile()?;
     let watches = store_watches(app);
     if watches.is_empty() {
         return list(app);
@@ -2143,6 +2212,38 @@ mod tests {
         assert!(newer_override(Some((2, 0)), 2, 1));
         assert!(newer_override(Some((2, 1)), 3, 0));
         assert!(!newer_override(Some((2, 1)), 2, 0));
+    }
+
+    #[test]
+    fn paused_inventory_keeps_held_and_unreadable_packages_inactive() {
+        let root = std::env::temp_dir().join(format!("ce-ext-paused-{}", std::process::id()));
+        let held = root.join(held_name("sample"));
+        fs::create_dir_all(&held).unwrap();
+        fs::write(
+            held.join("manifest.json"),
+            r#"{"manifest_version":3,"name":"Sample","version":"2.1","permissions":["downloads"]}"#,
+        )
+        .unwrap();
+        let record = ExtensionRecord {
+            id: "one".into(),
+            folder: "sample".into(),
+            ..Default::default()
+        };
+        let missing = ExtensionRecord {
+            id: "two".into(),
+            folder: "Unavailable".into(),
+            ..Default::default()
+        };
+        let entries = [record.clone(), record, missing];
+        let inventory = saved_inventory(&root, &entries, "Paused".into());
+        assert_eq!(inventory.notice.as_deref(), Some("Paused"));
+        assert_eq!(inventory.extensions.len(), 2);
+        assert_eq!(inventory.extensions[0].name, "Sample");
+        assert_eq!(inventory.extensions[0].version, "2.1");
+        assert_eq!(inventory.extensions[1].name, "Unavailable");
+        assert!(inventory.extensions.iter().all(|extension| !extension.enabled));
+        assert!(held.is_dir());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

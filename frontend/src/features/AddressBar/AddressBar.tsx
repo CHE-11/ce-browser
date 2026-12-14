@@ -216,9 +216,11 @@ export function AddressBar({ snapshot, bookmarks, downloads, history, extensions
       return;
     }
     restoringPins.current = true;
-    void restorePinnedTabs().finally(() => {
-      restoringPins.current = false;
-    });
+    void restorePinnedTabs()
+      .catch((reason: unknown) => showNotice(String(reason)).catch(() => undefined))
+      .finally(() => {
+        restoringPins.current = false;
+      });
   };
 
   const toggleSplit = () => {

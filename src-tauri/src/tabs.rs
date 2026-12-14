@@ -7181,13 +7181,17 @@ fn pinned_local(state: &TabsState, window: &str, workspace: &str, id: u32) -> Op
 /// Opens settings pins that were closed, lines the saved pins up in list order, and reloads the ones already open.
 pub fn restore_saved_pins(app: &AppHandle, window: &str) -> Result<(), String> {
     let pins = settings::get(app).pinned_tabs;
-    let (workspace, bound) = with_state(app, |state| {
+    let (workspace, bound, refresh) = with_state(app, |state| {
         let workspace = state.workspace_of(window);
         let bound = bind_pins(state, window, &pins);
-        (workspace, bound)
+        let refresh = state.tabs.iter()
+            .filter(|tab| tab.info.window == window && tab.info.pinned)
+            .map(|tab| tab.info.id)
+            .collect::<Vec<_>>();
+        (workspace, bound, refresh)
     });
     let mut next_local = 0usize;
-    let mut refresh = Vec::new();
+    let mut targets = HashMap::new();
     for (index, pin) in pins.iter().enumerate() {
         match bound.get(index) {
             Some(PinBind::Tab(id)) => {
@@ -7199,15 +7203,7 @@ pub fn restore_saved_pins(app: &AppHandle, window: &str) -> Result<(), String> {
                     }
                     next_local += 1;
                 }
-                let pinned = with_state(app, |state| {
-                    state
-                        .tabs
-                        .iter()
-                        .any(|tab| tab.info.id == id && tab.info.pinned)
-                });
-                if pinned {
-                    refresh.push(id);
-                }
+                targets.insert(id, pin.as_str());
             }
             Some(PinBind::Missing) => {
                 let url = resolve(app, pin);
@@ -7228,31 +7224,44 @@ pub fn restore_saved_pins(app: &AppHandle, window: &str) -> Result<(), String> {
             _ => {}
         }
     }
+    let mut result = Ok(());
     for id in refresh {
-        refresh_pinned_tab(app, id);
+        result = result.and(refresh_pinned_tab(app, id, targets.get(&id).copied()));
     }
-    Ok(())
+    result
 }
 
-/// Reloads a pinned tab that is already open. One that has no page view yet is loaded instead.
-fn refresh_pinned_tab(app: &AppHandle, id: u32) {
+/// Reset saved pins to their target. Manual pins reload their current page.
+fn refresh_pinned_tab(app: &AppHandle, id: u32, pin: Option<&str>) -> Result<(), String> {
+    let target = pin.map(|pin| resolve(app, pin));
+    let display = target.as_ref().map(|url| paths::display_url(app, url.as_str()));
     quiet_pinned_history(app, id);
-    let needs_view = with_state(app, |state| {
-        state
-            .tabs
-            .iter()
-            .find(|tab| tab.info.id == id && tab.info.pinned)
-            .map(|tab| tab.webview.is_none())
+    let plan = with_state(app, |state| {
+        let tab = state.tab_mut(id).filter(|tab| tab.info.pinned)?;
+        let changed = display.as_ref().is_some_and(|url| *url != tab.info.url);
+        if tab.webview.is_none() {
+            if let Some(url) = display {
+                if changed {
+                    tab.info.title.clone_from(&url);
+                    tab.title_ready = false;
+                }
+                tab.info.url = url;
+                tab.pending_url = target.clone();
+            }
+        }
+        Some((tab.webview.is_none(), changed))
     });
-    let Some(needs_view) = needs_view else {
-        return;
+    let Some((needs_view, changed)) = plan else {
+        return Ok(());
     };
+    ready_pinned(app, id);
     if needs_view {
-        let _ = ready_pinned(app, id);
-        return;
+        return Ok(());
     }
-    let _ = ready_pinned(app, id);
-    let _ = reload(app, id);
+    if let Some(url) = target.filter(|_| changed) {
+        return navigate_resolved(app, id, url, false);
+    }
+    reload(app, id)
 }
 
 impl TabsState {

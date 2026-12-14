@@ -319,12 +319,17 @@ fn merge_startup_pins(saved: Vec<SessionTabFile>, pins: &[String]) -> Vec<Sessio
         match found {
             paths::PinMatch::Open(index) => {
                 let mut tab = saved[index].clone();
+                // Site-only pins can resume a redirect. Explicit page pins start at their saved URL.
+                if (paths::pin_specificity(pin) > 0 || pin.contains(['?', '#'])) && tab.url != *pin {
+                    tab.url.clone_from(pin);
+                    tab.title.clone_from(pin);
+                }
                 tab.pinned = true;
                 used[index] = true;
                 merged.push(tab);
             }
             paths::PinMatch::Missing => merged.push(SessionTabFile {
-                url: paths::pin_key(pin),
+                url: pin.clone(),
                 pinned: true,
                 workspace: crate::tabs::DEFAULT_WORKSPACE.to_string(),
                 ..SessionTabFile::default()
@@ -436,6 +441,16 @@ mod tests {
         assert!(merged[1].pinned);
         assert!(!merged[2].pinned);
         assert_eq!(merged[2].url, "https://news.example/");
+    }
+
+    #[test]
+    fn startup_restores_the_full_page_pin_over_a_partial_session_url() {
+        let pin = "https://outlook.cloud.microsoft/mail/?actSwt=true";
+        let saved = vec![tab("https://outlook.cloud.microsoft/mai", true)];
+        let merged = merge_startup_pins(saved, &[pin.into()]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].url, pin);
+        assert_eq!(merged[0].title, pin);
     }
 
     #[test]

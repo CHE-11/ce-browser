@@ -10,7 +10,7 @@ type PinContextMenuProps = {
 /** Same comparison the settings list uses: one trailing slash still matches. */
 function pinKey(url: string) {
   const trimmed = url.trim();
-  if (!trimmed.endsWith("/")) {
+  if (!trimmed.endsWith("/") || /[?#]/.test(trimmed)) {
     return trimmed;
   }
   const scheme = trimmed.indexOf("://");
@@ -20,7 +20,7 @@ function pinKey(url: string) {
   return trimmed.slice(0, -1);
 }
 
-/** Address stored for the page in front of the user. A website contributes its origin. */
+/** Keep the page path, query and fragment when saving a web pin. */
 function currentSitePin(raw: string) {
   const trimmed = raw.trim();
   if (!trimmed || trimmed.toLowerCase() === "ce://newtab") {
@@ -33,7 +33,9 @@ function currentSitePin(raw: string) {
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-      return parsed.origin;
+      parsed.username = "";
+      parsed.password = "";
+      return parsed.href;
     }
     if (parsed.protocol === "file:") {
       return trimmed.split(/[?#]/)[0];
@@ -78,9 +80,9 @@ export function PinContextMenu({ url }: PinContextMenuProps) {
         <PopupMenuItem
           id="pin-menu-add"
           icon={<Pin />}
-          label="Add current site to Pinned tabs"
+          label="Add current page to Pinned tabs"
           disabled={!site || alreadyPinned}
-          title={alreadyPinned ? "This site is already in Pinned tabs" : undefined}
+          title={alreadyPinned ? "This page is already in Pinned tabs" : undefined}
           onClick={() => void addSite().finally(() => void closePopup())}
         />
         <PopupMenuItem

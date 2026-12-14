@@ -133,6 +133,7 @@ export function StoreExtensionsTable({
   loaded,
   settings,
   busy,
+  paused,
   onPlacement,
   onOpenAs,
   onPanelSide,
@@ -147,6 +148,7 @@ export function StoreExtensionsTable({
   loaded: boolean;
   settings: BrowserSettings | null;
   busy: boolean;
+  paused: boolean;
   onPlacement: (id: string, placement: ToolbarPlacement) => void;
   onOpenAs: (id: string, mode: ExtensionOpenAs) => void;
   onPanelSide: (id: string, side: HostPanelSide) => void;
@@ -211,7 +213,7 @@ export function StoreExtensionsTable({
             {loaded && list.length === 0 ? (
               <tr id="store-extensions-empty-row">
                 <td id="store-extensions-empty" colSpan={6} className="px-3 py-4 text-xs text-zinc-400">
-                  No third-party extensions installed.
+                  {paused ? "No saved extension records found." : "No third-party extensions installed."}
                 </td>
               </tr>
             ) : null}
@@ -237,7 +239,7 @@ export function StoreExtensionsTable({
                         <p id={`${domId}-title`} className="truncate font-medium text-zinc-100">
                           {extension.name}
                           <span id={`${domId}-version`} className="font-normal text-zinc-500">
-                            {` (${extension.version})`}
+                            {extension.version && ` (${extension.version})`}
                           </span>
                         </p>
                         <p id={`${domId}-description`} className="whitespace-normal text-xs text-zinc-400">
@@ -321,7 +323,7 @@ export function StoreExtensionsTable({
                     />
                   </td>
                   <td id={`${domId}-actions`} className="w-[80px] px-1 py-2.5 align-middle">
-                    <div id={`${domId}-action-row`} className="flex flex-wrap items-center gap-1">
+                    {!paused && <div id={`${domId}-action-row`} className="flex flex-wrap items-center gap-1">
                       {extension.updateVersion ? (
                         <Button id={`${domId}-update`} size="sm" variant="primary" disabled={busy} onClick={() => onUpdate(extension.id)}>
                           Update to {extension.updateVersion}
@@ -344,15 +346,15 @@ export function StoreExtensionsTable({
                       >
                         <Trash2 id={`${domId}-remove-icon`} className="size-3.5" aria-hidden />
                       </Button>
-                    </div>
+                    </div>}
                   </td>
                   <td id={`${domId}-enabled`} className="px-3 py-2.5 align-middle">
-                    <Toggle
+                    {paused ? <span className="text-xs text-amber-300">Paused</span> : <Toggle
                       id={`${domId}-toggle`}
                       checked={extension.enabled}
                       title={extension.enabled ? "Disable" : "Enable"}
                       onChange={(enabled) => onEnabled(extension.id, enabled)}
-                    />
+                    />}
                   </td>
                 </tr>
               );

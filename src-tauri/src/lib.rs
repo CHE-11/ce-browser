@@ -1229,8 +1229,8 @@ async fn site_info(app: AppHandle, id: u32) -> Result<site_info::SiteInfo, Strin
 // Extensions. Every call waits for WebView2 on the main thread, so they run on the blocking pool.
 
 #[tauri::command]
-async fn list_extensions(app: AppHandle) -> Result<Vec<ExtensionInfo>, String> {
-    blocking(move || extensions::list(&app)).await
+async fn list_extensions(app: AppHandle) -> Result<extensions::Inventory, String> {
+    blocking(move || Ok(extensions::inventory(&app))).await
 }
 
 #[tauri::command]
@@ -3839,7 +3839,7 @@ pub fn run() {
                     // this wait is avoiding. Leave it deferred so a later layout does not
                     // navigate there either.
                     if !deferred || ready {
-                        extensions::finish_deferred_loads();
+                        extensions::finish_deferred_loads(&extensions_app);
                     }
                     panel_startup::log(&extensions_app, &format!("extensions ready={ready}"));
                     sync::start(&extensions_app);

@@ -127,7 +127,7 @@ function folderCanSort(children: { separator: boolean }[] | null | undefined) {
 /** Same comparison the settings list uses: one trailing slash still matches. */
 function pinKey(url: string) {
   const trimmed = url.trim();
-  if (!trimmed.endsWith("/")) {
+  if (!trimmed.endsWith("/") || /[?#]/.test(trimmed)) {
     return trimmed;
   }
   const scheme = trimmed.indexOf("://");

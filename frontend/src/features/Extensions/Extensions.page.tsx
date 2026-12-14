@@ -19,7 +19,8 @@ import { StoreExtensionsTable } from "./StoreExtensionsTable";
 
 
 export function ExtensionsPage() {
-  const { extensions, error: loadError, loaded } = useExtensions();
+  const { extensions, error: loadError, loaded, notice } = useExtensions();
+  const paused = !!notice;
   const host = useHostExtensions();
   const settings = useSettings();
   const [status, setStatus] = useState<{ tone: "info" | "error"; text: string } | null>(null);
@@ -129,11 +130,11 @@ export function ExtensionsPage() {
       title="Extensions"
       actions={
         <>
-          <Button id="extensions-page-install-zip" variant="primary" disabled={busy} onClick={() => void install(installExtensionZip)}>
+          <Button id="extensions-page-install-zip" variant="primary" disabled={busy || paused} onClick={() => void install(installExtensionZip)}>
             <FileArchive id="extensions-page-install-zip-icon" className="size-4" aria-hidden />
             Install .zip or .crx
           </Button>
-          <Button id="extensions-page-install-folder" variant="outline" disabled={busy} onClick={() => void install(installExtensionFolder)}>
+          <Button id="extensions-page-install-folder" variant="outline" disabled={busy || paused} onClick={() => void install(installExtensionFolder)}>
             <FolderOpen id="extensions-page-install-folder-icon" className="size-4" aria-hidden />
             Load unpacked
           </Button>
@@ -200,21 +201,22 @@ export function ExtensionsPage() {
             className="flex flex-col gap-2 sm:flex-row"
             onSubmit={(event) => {
               event.preventDefault();
-              installFromStore();
+              if (!paused) installFromStore();
             }}
           >
             <input
               id="extensions-page-store-url"
+              disabled={paused}
               value={storeUrl}
               spellCheck={false}
               placeholder="https://chromewebstore.google.com/detail/…"
               className="h-8 min-w-0 flex-1 rounded-md border border-zinc-700 bg-zinc-950 px-2 text-sm text-zinc-100 outline-none focus:border-sky-500"
               onChange={(event) => setStoreUrl(event.target.value)}
             />
-            <Button id="extensions-page-store-install" type="submit" variant="primary" disabled={busy || storeUrl.trim() === ""}>
+            <Button id="extensions-page-store-install" type="submit" variant="primary" disabled={busy || paused || storeUrl.trim() === ""}>
               Install from store
             </Button>
-            <Button id="extensions-page-store-check" variant="outline" disabled={busy} onClick={() => void checkUpdates()}>
+            <Button id="extensions-page-store-check" variant="outline" disabled={busy || paused} onClick={() => void checkUpdates()}>
               Check for updates
             </Button>
           </form>
@@ -231,12 +233,18 @@ export function ExtensionsPage() {
           </div>
         ) : null}
 
-        {loaded && extensions.length === 0 ? (
+        {notice ? (
+          <p id="extensions-page-paused" role="status" className="text-sm text-amber-300">
+            {notice} Showing saved extensions. Your enabled and disabled settings are unchanged.
+          </p>
+        ) : null}
+        {loaded && !notice && !loadError && extensions.length === 0 ? (
           <p id="extensions-page-empty" className="text-xs text-zinc-400">
             No third-party extensions installed yet. Paste a store link, or install a .zip, .crx, or unpacked folder.
           </p>
         ) : null}
         <StoreExtensionsTable
+          paused={paused}
           extensions={storeExtensions}
           loaded={loaded}
           settings={settings}

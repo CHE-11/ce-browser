@@ -31,7 +31,7 @@ type Status = { tone: "info" | "error"; text: string };
 type PendingRemove = { kind: "installed" | "host"; id: string; name: string };
 
 export function AddressBarExtensionPopover() {
-  const { extensions, error: loadError, loaded } = useExtensions();
+  const { extensions, error: loadError, loaded, notice } = useExtensions();
   const host = useHostExtensions();
   const { settings, loaded: settingsLoaded } = useSettingsState();
   const [status, setStatus] = useState<Status | null>(null);
@@ -103,6 +103,7 @@ export function AddressBarExtensionPopover() {
 
   const renderInstalled = (extension: ExtensionInfo, removable = true) => (
     <InstalledRow
+      paused={!!notice}
       key={extension.id}
       extension={extension}
       settings={settings}
@@ -171,6 +172,11 @@ export function AddressBarExtensionPopover() {
         />
       </div>
 
+      {notice && (
+        <p id="address-extension-popover-paused" role="status" className="px-3 pb-2 text-xs text-amber-300">
+          {notice} Showing saved extensions.
+        </p>
+      )}
       {status || loadError || host.error ? (
         <p
           id="address-extension-popover-status"
@@ -195,7 +201,7 @@ export function AddressBarExtensionPopover() {
               type="button"
               title="Check for updates"
               aria-label="Check for updates"
-              disabled={busy}
+              disabled={busy || !!notice}
               className={cn(
                 "inline-flex size-5 shrink-0 items-center justify-center rounded text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-40",
                 focusRing,
@@ -210,8 +216,8 @@ export function AddressBarExtensionPopover() {
             </button>
           }
         >
-          {installed.length === 0 ? (
-            <Empty id="address-extension-popover-installed-empty" text={needle ? "No matching extensions." : "No third-party extensions installed."} />
+          {installed.length === 0 && loaded && !loadError ? (
+            <Empty id="address-extension-popover-installed-empty" text={needle ? "No matching extensions." : notice ? "No saved extension records found." : "No third-party extensions installed."} />
           ) : (
             installed.map((extension) => renderInstalled(extension))
           )}
@@ -363,6 +369,7 @@ function Empty({ id, text }: { id: string; text: string }) {
 }
 
 function Row({
+  paused = false,
   id,
   name,
   detail,
@@ -386,6 +393,7 @@ function Row({
   enabledDisabled: boolean;
   onEnabled: (enabled: boolean) => void;
   actions?: ReactNode;
+  paused?: boolean;
 }) {
   return (
     <div id={id} title={detail} className={cn("flex items-center gap-1.5 px-2 py-1 hover:bg-zinc-800/70", !enabled && "opacity-70")}>
@@ -402,13 +410,18 @@ function Row({
           —
         </span>
       )}
-      {actions}
-      <Toggle id={`${id}-enabled`} size="sm" checked={enabled} disabled={enabledDisabled} title={enabled ? `Disable ${name}` : `Enable ${name}`} onChange={onEnabled} />
+      {paused ? <span className="text-xs text-amber-300">Paused</span> : (
+        <>
+          {actions}
+          <Toggle id={`${id}-enabled`} size="sm" checked={enabled} disabled={enabledDisabled} title={enabled ? `Disable ${name}` : `Enable ${name}`} onChange={onEnabled} />
+        </>
+      )}
     </div>
   );
 }
 
 function InstalledRow({
+  paused,
   extension,
   settings,
   busy,
@@ -419,6 +432,7 @@ function InstalledRow({
   onUpdate,
 }: {
   extension: ExtensionInfo;
+  paused: boolean;
   settings: BrowserSettings | null;
   busy: boolean;
   onPlacement: (id: string, placement: ToolbarPlacement) => void;
@@ -430,6 +444,7 @@ function InstalledRow({
   const id = `address-extension-popover-ext-${extension.id}`;
   return (
     <Row
+      paused={paused}
       id={id}
       name={extension.name}
       detail={extension.description || extension.id}

@@ -336,7 +336,7 @@ export function useHistory() {
 
 export function useExtensions() {
   const { value, error, loaded } = useLiveValue("extensions", listExtensions, onExtensionsChanged);
-  return { extensions: value ?? [], error, loaded };
+  return { extensions: value?.extensions ?? [], error, loaded, notice: value?.notice ?? null };
 }
 
 /** Icon, badge text, and tooltip extensions have set on their toolbar buttons. */

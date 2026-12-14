@@ -1814,8 +1814,10 @@ export function onHistoryChanged(handler: (items: HistoryItem[]) => void): Promi
 
 // Extensions
 
+type ExtensionInventory = { extensions: ExtensionInfo[]; notice: string | null };
+
 export function listExtensions() {
-  return invoke<ExtensionInfo[]>("list_extensions");
+  return invoke<ExtensionInventory>("list_extensions");
 }
 
 export async function installExtensionFolder() {
@@ -1873,8 +1875,8 @@ export function updateExtension(id: string) {
   return invoke<ExtensionInfo>("update_extension", { id });
 }
 
-export function onExtensionsChanged(handler: (extensions: ExtensionInfo[]) => void): Promise<UnlistenFn> {
-  return listen<ExtensionInfo[]>("extensions-changed", (event) => handler(event.payload));
+export function onExtensionsChanged(handler: (inventory: ExtensionInventory) => void): Promise<UnlistenFn> {
+  return listen<ExtensionInventory>("extensions-changed", (event) => handler(event.payload));
 }
 
 export function listExtensionActions() {

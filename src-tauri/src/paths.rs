@@ -260,7 +260,7 @@ pub fn pin_url(app: &AppHandle, input: &str, search_url: &str) -> Option<String>
         return None;
     }
     let resolved = resolve_input(app, text, search_url);
-    let display = pin_key(&display_url(app, resolved.as_str()));
+    let display = display_url(app, resolved.as_str());
     if display.is_empty() {
         None
     } else {
@@ -271,6 +271,9 @@ pub fn pin_url(app: &AppHandle, input: &str, search_url: &str) -> Option<String>
 /// Compares pin URLs so a trailing slash on the host or path still matches.
 pub fn pin_key(url: &str) -> String {
     let url = url.trim();
+    if url.contains(['?', '#']) {
+        return url.to_string();
+    }
     let Some(stripped) = url.strip_suffix('/') else {
         return url.to_string();
     };
@@ -384,6 +387,10 @@ pub fn same_pin(pin: &str, url: &str) -> bool {
 
 /// The same address, not merely a page under it. `www` and a trailing slash do not count as different.
 pub fn same_pin_page(pin: &str, url: &str) -> bool {
+    let suffix = |s: &str| s.find(['?', '#']).unwrap_or(s.len());
+    if pin[suffix(pin)..] != url[suffix(url)..] {
+        return false;
+    }
     let Some(pin) = pin_parts(pin) else {
         return false;
     };
@@ -422,23 +429,44 @@ pub enum PinMatch {
     Missing,
 }
 
-/// Pairs each saved pin with one open tab, given as `(url, pinned)`. A navigated, `www`, or
-/// trailing-slash address matches first. A pinned tab elsewhere on the pin's site is the fallback.
+/// Reserve exact pinned tabs first, then match navigated pins and finally same-site redirects.
 pub fn match_pins(pins: &[String], open: &[(&str, bool)]) -> Vec<PinMatch> {
     let mut claimed = vec![false; open.len()];
     let mut order: Vec<usize> = (0..pins.len()).collect();
     order.sort_by(|&left, &right| pin_specificity(&pins[right]).cmp(&pin_specificity(&pins[left])));
     let mut matches = vec![PinMatch::Missing; pins.len()];
+    // Reserve exact addresses before a same-site match can claim another account's tab.
     for &index in &order {
-        if pin_key(&pins[index]).is_empty() {
+        let key = pin_key(&pins[index]);
+        if key.is_empty() {
             matches[index] = PinMatch::Duplicate;
+        } else if let Some(at) = open
+            .iter()
+            .position(|(url, pinned)| *pinned && pin_key(url) == key)
+        {
+            matches[index] = if claimed[at] {
+                PinMatch::Duplicate
+            } else {
+                claimed[at] = true;
+                PinMatch::Open(at)
+            };
+        }
+    }
+    for &index in &order {
+        if matches[index] != PinMatch::Missing {
             continue;
         }
         let wanted = pin_specificity(&pins[index]);
         let best = open
             .iter()
             .enumerate()
-            .filter(|(at, (url, _))| !claimed[*at] && same_pin(&pins[index], url))
+            .filter(|(at, (url, pinned))| {
+                !claimed[*at] && if *pinned {
+                    same_pin(&pins[index], url)
+                } else {
+                    pin_key(&pins[index]) == pin_key(url)
+                }
+            })
             .min_by_key(|(at, (url, pinned))| (!pinned, pin_specificity(url).abs_diff(wanted), *at))
             .map(|(at, _)| at);
         if let Some(at) = best {
@@ -597,6 +625,19 @@ mod tests {
             "https://a.example",
             "https://a.example/inbox"
         ));
+    }
+
+    #[test]
+    fn pins_with_different_queries_keep_their_own_tabs() {
+        let pins = vec![
+            "https://a.example/mail/?id=1".into(),
+            "https://a.example/mail/?id=2".into(),
+        ];
+        let open = [("https://a.example/mail/?id=2", true)];
+        assert_eq!(
+            match_pins(&pins, &open),
+            vec![PinMatch::Missing, PinMatch::Open(0)]
+        );
     }
 
     #[test]
