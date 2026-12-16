@@ -377,6 +377,7 @@ struct Tab {
     /// here: a player is silent between tracks, during ads and while it buffers, and suspending
     /// it then leaves audio running with a frozen picture when the tab is shown again.
     last_heard: Instant,
+    meeting_live: bool,
     /// The controller was made invisible to suspend the page. It must be made visible before it is shown.
     hidden: bool,
     /// Mute state last sent to the page view, so unchanged tabs skip the COM call.
@@ -1685,6 +1686,7 @@ pub fn open(app: &AppHandle, tab: OpenTab) -> Result<u32, String> {
                 hold_download: false,
                 last_shown: Instant::now(),
                 last_heard: Instant::now(),
+                meeting_live: false,
                 hidden: false,
                 applied_mute: None,
                 last_refresh: Instant::now(),
@@ -1822,6 +1824,7 @@ pub(crate) fn build_page_view(
         .initialization_script_for_all_frames(webview2::WEBVIEW_CLOAK_SCRIPT)
         .initialization_script_for_all_frames(webview2::CLONE_MESSAGE_SCRIPT)
         .initialization_script(AUTOPLAY_GUARD_SCRIPT)
+        .initialization_script(include_str!("teams_pip.js"))
         .initialization_script(page_background_script(app))
         .initialization_script(PEEK_CLICK_SCRIPT)
         .initialization_script(FORM_POST_SCRIPT)
@@ -2660,6 +2663,8 @@ fn script_window(
     features: NewWindowFeatures,
 ) -> NewWindowResponse<Wry> {
     let extension = url.scheme() == "chrome-extension";
+    let meeting = url.as_str() == "about:blank#ce-meeting-pip"
+        && opener.and_then(|id| tab_page_url(app, id)).is_some_and(|page| teams_page(&page));
     let Some(size) = features.size().or_else(|| {
         extension.then_some(LogicalSize::new(
             EXTENSION_POPOUT_WIDTH,
@@ -2703,7 +2708,8 @@ fn script_window(
         )
         .decorations(true)
         .shadow(true)
-        .focused(true)
+        .focused(!meeting)
+        .always_on_top(meeting)
         .browser_extensions_enabled(!crate::guest::active() && !crate::panel_startup::recovering())
         .devtools(true)
         .with_environment(environment)
@@ -2728,6 +2734,11 @@ fn script_window(
                 }
                 let _ = window.set_title(&crate::profiles::dev_window_title(title));
             });
+    }
+    if meeting {
+        builder = builder.on_navigation(|url| {
+            matches!(url.as_str(), "about:blank" | "about:blank#ce-meeting-pip")
+        });
     }
     if let Some(position) = position {
         builder = builder.position(position.x, position.y);
@@ -4975,6 +4986,7 @@ pub fn navigation_started(app: &AppHandle, id: u32, uri: &str, user_initiated: b
     let target = displayed_navigation(app, uri);
     let plan = with_state(app, |state| {
         let tab = state.tab_mut(id)?;
+        tab.meeting_live = false;
         // The pin's own load is started by the browser, so it is not user-initiated.
         // A reload stays quiet even when WebView2 reports it as the user's.
         if user_initiated && !reload {
@@ -10179,6 +10191,26 @@ pub fn toggle_selected_muted(app: &AppHandle) -> Result<(), String> {
 
 // Sleep
 
+pub(crate) fn teams_page(raw: &str) -> bool {
+    Url::parse(raw).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url.port().is_none()
+            && matches!(url.host_str(), Some("teams.microsoft.com" | "teams.cloud.microsoft" | "teams.live.com"))
+    })
+}
+
+pub(crate) fn meeting_state(app: &AppHandle, id: u32, source: &str, live: bool) {
+    if teams_page(source) {
+        with_state(app, |state| {
+            if let Some(tab) = state.tab_mut(id)
+                && teams_page(&tab.info.url)
+            {
+                tab.meeting_live = live;
+            }
+        });
+    }
+}
+
 /// Tabs the sleep timer may suspend now.
 pub fn sleep_candidates(app: &AppHandle) -> Vec<u32> {
     let sleep = settings::get(app).tab_sleep;
@@ -10207,6 +10239,7 @@ pub fn sleep_candidates(app: &AppHandle) -> Vec<u32> {
                     && !tab.hidden
                     && !tab.info.sleeping
                     && !tab.info.audible
+                    && !tab.meeting_live
                     && !residents.contains(&tab.info.id)
                     && !tab.info.loading
                     && !tab.info.pinned
@@ -10244,7 +10277,7 @@ pub fn sleep_tab(app: &AppHandle, id: u32) -> Result<(), String> {
             return None;
         }
         let tab = state.tab_mut(id)?;
-        if tab.info.pinned || tab.info.sleeping || tab.hidden {
+        if tab.info.pinned || tab.info.sleeping || tab.hidden || tab.meeting_live {
             return None;
         }
         let label = tab.webview.clone()?;
@@ -11302,6 +11335,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn teams_pip_requires_an_exact_secure_origin() {
+        assert!(teams_page("https://teams.microsoft.com/v2/"));
+        assert!(teams_page("https://teams.cloud.microsoft/meet"));
+        assert!(teams_page("https://teams.live.com/"));
+        assert!(!teams_page("https://teams.microsoft.com.example.org/"));
+        assert!(!teams_page("https://teams.microsoft.com@other.example/"));
+        assert!(!teams_page("http://teams.microsoft.com/"));
+        assert!(!teams_page("https://teams.microsoft.com:444/"));
+    }
+
+    #[test]
     fn a_controller_zoom_snaps_to_the_nearest_page_step() {
         assert_eq!(super::nearest_page_zoom(1.0, 1.0), 1.0);
         assert_eq!(super::nearest_page_zoom(0.9, 1.12), 1.1);
@@ -11505,6 +11549,7 @@ mod tests {
             hold_download: false,
             last_shown: Instant::now(),
             last_heard: Instant::now(),
+            meeting_live: false,
             hidden: false,
             applied_mute: None,
             last_refresh: Instant::now(),

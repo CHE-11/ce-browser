@@ -2332,6 +2332,12 @@ fn page_hooks(app: &AppHandle, platform: &PlatformWebview, id: u32) -> windows::
                             });
                         }
                     }
+                    Some("ce-meeting-live") => {
+                        let source = read_pwstr(|value| args.Source(value));
+                        if let Some(live) = message.get("live").and_then(|v| v.as_bool()) {
+                            tabs::meeting_state(&message_app, id, &source, live);
+                        }
+                    }
                     Some("ce-mic") => {
                         let active = message
                             .get("active")
