@@ -1347,6 +1347,10 @@ function defaultPlacement(anchor: PopupAnchor, rect: PopupRect): PopupPlacement 
 /** Opens a popup beside `anchor`. It sizes itself to its content once that has rendered.
  * Resolves false when the request closed the same popup instead. */
 export function openPopup(kind: PopupKind, anchor: PopupAnchor, options: PopupOptions = {}) {
+  if (anchor instanceof HTMLElement) {
+    const overflow = anchor.closest<HTMLElement>("[data-overflow-anchor]")?.dataset.overflowAnchor;
+    if (overflow) anchor = document.getElementById(overflow) ?? anchor;
+  }
   const rect = anchorRect(anchor);
   const request: PopupRequest = {
     kind,

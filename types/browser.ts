@@ -839,6 +839,7 @@ export type PeekInfo = {
 };
 
 export type BrowserCommand =
+  | `address-action:${string}`
   | "focus-address"
   | "new-tab"
   | "find"
@@ -863,6 +864,7 @@ export type PopupKind =
   | "bookmark-rename"
   | "tab-menu"
   | "address-bar-ellipsis-menu"
+  | "address-overflow"
   | "extensions-menu"
   | "status"
   | "omnibox"

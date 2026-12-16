@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { PopupShow } from "@type/browser";
 import { AddressBarEllipsisMenu } from "@/features/AddressBar/AddressBarEllipsisMenu";
+import { AddressOverflowMenu } from "@/features/AddressBar/AddressOverflowMenu";
 import { HttpConfirm } from "@/features/AddressBar/HttpConfirm";
 import { AddressBarExtensionPopover } from "@/features/AddressBar/AddressBarExtensionPopover";
 import { PopupFrame } from "@/components/PopupFrame";
@@ -224,6 +225,8 @@ function PopupContent({ popup, params }: PopupPageProps) {
       return <BookmarkRename id={params.get("id") ?? ""} />;
     case "tab-menu":
       return <TabContextMenu tabId={Number(params.get("id"))} />;
+    case "address-overflow":
+      return <AddressOverflowMenu params={params} />;
     case "address-bar-ellipsis-menu":
       return <AddressBarEllipsisMenu />;
     case "extensions-menu":

@@ -688,6 +688,40 @@ html[data-backdrop] #browser .bg-zinc-900 {
   height: var(--toolbar-height, 2.5rem);
 }
 
+/* Reduce horizontal padding and gaps while keeping glyphs and button heights intact. */
+#address-bar,
+#address-actions {
+  column-gap: calc(var(--spacing) * (1 - var(--address-tightness, 0)));
+}
+
+#address-bar .chrome-toolbar-button {
+  --button-room: max(0px, var(--toolbar-button) - max(18px, var(--toolbar-icon) + 4px));
+  width: calc(var(--toolbar-button) - var(--button-room) * var(--address-tightness, 0));
+}
+
+/* Intrinsic width of the expanded toolbar, excluding the editable text. */
+#address-bar[data-measuring] {
+  min-width: max-content;
+  max-width: max-content;
+
+  #address-field { flex: none; }
+  #address-input-wrap { flex: none; width: 0; }
+  #address-overflow { display: none; }
+  #address-actions, #address-field-actions { position: static; }
+}
+
+/* Let the focused input fill the row without changing the overflow measurement. */
+#address-bar[data-narrow]:not([data-measuring]):has(#address-input:focus) {
+  #address-input-wrap ~ *,
+  #address-actions,
+  #address-overflow,
+  #address-menu {
+    position: absolute;
+    right: 0;
+    visibility: hidden;
+  }
+}
+
 .chrome-tool-strip {
   width: calc(var(--toolbar-button, 2rem) + 1rem);
   min-width: calc(var(--toolbar-button, 2rem) + 1rem);

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import {
   ArrowLeft,
   ArrowRight,
+  ChevronDown,
   Columns2,
   Download,
   EllipsisVertical,
@@ -88,6 +89,7 @@ import { WindowControls } from "../../components/WindowControls";
 import { AddressBarExtensions } from "./AddressBarExtensions";
 import { AddressBarFieldExtensions } from "./AddressBarFieldExtensions";
 import { ProfileSwitcherButton } from "./ProfileSwitcherButton";
+import { activateAddressAction, openAddressOverflow, useAddressOverflow } from "@/lib/useAddressOverflow";
 
 type AddressBarProps = {
   snapshot: WindowTabsState;
@@ -232,6 +234,8 @@ export function AddressBar({ snapshot, bookmarks, downloads, history, extensions
   };
 
   const inputRef = useRef<HTMLInputElement>(null);
+  const compact = useAddressOverflow();
+  const collapsed = compact && "invisible absolute right-0";
   const activeRef = useRef(activeTab);
   activeRef.current = activeTab;
   const fieldRef = useRef<HTMLDivElement>(null);
@@ -865,6 +869,10 @@ export function AddressBar({ snapshot, bookmarks, downloads, history, extensions
         }
       }),
       onBrowserCommand((command) => {
+        if (command.startsWith("address-action:")) {
+          activateAddressAction(command.slice("address-action:".length));
+          return;
+        }
         if (command === "new-tab") {
           beginNewTabRef.current(false);
           return;
@@ -1403,29 +1411,35 @@ export function AddressBar({ snapshot, bookmarks, downloads, history, extensions
             <Mic id="address-microphone-icon" className="size-3.5" aria-hidden />
           </button>
         ) : null}
-        <AddressBarFieldExtensions
-          fieldExtensions={fieldExtensions}
-          toolbarExtensions={toolbarExtensions}
-          activeTab={activeTab}
-          settings={settings}
-          onMove={(from, dropIndex) => moveToolbar(fieldExtensions, from, dropIndex)}
-        />
-        {paletteKeys ? (
-          <button
-            id="address-command-palette-kbd"
-            type="button"
-            title="Open the command palette"
-            aria-label="Open the command palette"
-            className={cn(
-              "shrink-0 cursor-pointer rounded border border-zinc-600 bg-zinc-900/60 px-1.5 py-px font-sans text-[10px] leading-4 text-zinc-400 hover:border-zinc-500 hover:bg-zinc-800 hover:text-zinc-200",
-              focusRing,
-            )}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={openCommandPalette}
-          >
-            <kbd id="address-command-palette-keys">{paletteKeys}</kbd>
-          </button>
-        ) : null}
+        <div
+          id="address-field-actions"
+          data-overflow-anchor={compact ? "address-overflow" : undefined}
+          className={cn("flex w-max shrink-0 items-center gap-2 empty:hidden", collapsed)}
+        >
+          <AddressBarFieldExtensions
+            fieldExtensions={fieldExtensions}
+            toolbarExtensions={toolbarExtensions}
+            activeTab={activeTab}
+            settings={settings}
+            onMove={(from, dropIndex) => moveToolbar(fieldExtensions, from, dropIndex)}
+          />
+          {paletteKeys ? (
+            <button
+              id="address-command-palette-kbd"
+              type="button"
+              title="Open the command palette"
+              aria-label="Open the command palette"
+              className={cn(
+                "shrink-0 cursor-pointer rounded border border-zinc-600 bg-zinc-900/60 px-1.5 py-px font-sans text-[10px] leading-4 text-zinc-400 hover:border-zinc-500 hover:bg-zinc-800 hover:text-zinc-200",
+                focusRing,
+              )}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={openCommandPalette}
+            >
+              <kbd id="address-command-palette-keys">{paletteKeys}</kbd>
+            </button>
+          ) : null}
+        </div>
         <button
           id="address-star"
           ref={starRef}
@@ -1444,108 +1458,125 @@ export function AddressBar({ snapshot, bookmarks, downloads, history, extensions
         </button>
       </div>
 
-      <AddressBarExtensions
-        addressExtensions={addressExtensions}
-        hasSecondaryExtensions={secondaryExtensions.length > 0}
-        toolbarExtensions={toolbarExtensions}
-        activeTab={activeTab}
-        settings={settings}
-        onMove={(from, dropIndex) => moveToolbar(addressExtensions, from, dropIndex)}
-      />
-      
-      <div id="address-extensions-end" className="mx-0.5 h-4 w-px shrink-0 bg-zinc-600" />
-
-      <IconButton
-        id="address-downloads"
-        ref={downloadsRef}
-        label="Downloads (Ctrl+J)"
-        className={cn(downloadFlash && "animate-pulse bg-sky-500/25 text-sky-300")}
-        onClick={(event) =>
-          void openPopup("downloads", event.currentTarget)
-        }
-      >
-        {activeDownloads.length > 0 ? (
-          <svg id="address-downloads-ring" className="-rotate-90" viewBox="0 0 36 36" aria-hidden>
-            <circle id="address-downloads-ring-track" cx="18" cy="18" r="16" fill="none" stroke="rgb(63 63 70)" strokeWidth="3" />
-            <circle
-              id="address-downloads-ring-value"
-              cx="18"
-              cy="18"
-              r="16"
-              fill="none"
-              stroke="rgb(56 189 248)"
-              strokeWidth="3"
-              strokeLinecap="round"
-              style={{ strokeDasharray: `${(progress ?? 0.25) * 100.5} 100.5` }}
-              className={progress === null ? "origin-center animate-spin" : "transition-[stroke-dasharray] duration-300"}
-            />
-          </svg>
-        ) : (
-          <Download id="address-downloads-icon" aria-hidden />
-        )}
-      </IconButton>
-      
-      <IconButton
-        id="address-history"
-        ref={historyRef}
-        label="History"
-        onClick={(event) => void openPopup("history", event.currentTarget)}
-      >
-        <History id="address-history-icon" aria-hidden />
-      </IconButton>
-      <IconButton
-        id="address-split"
-        label={inSplit ? "Exit split view" : "Split view with the next tab"}
-        active={inSplit}
-        disabled={!inSplit && !canSplit}
-        onClick={toggleSplit}
-      >
-        <Columns2 id="address-split-icon" aria-hidden />
-      </IconButton>
-      <div
-        id="address-pin-menu-anchor"
-        className="shrink-0"
-        onContextMenu={(event) => {
-          event.preventDefault();
-          const params = new URLSearchParams();
-          if (activeTab?.url) {
-            params.set("url", activeTab.url);
-          }
-          void openPopup("pin-menu", { x: event.clientX, y: event.clientY }, { params: params.toString() });
-        }}
-      >
-        <IconButton id="address-restore-pins" label="Refresh pinned tabs" onClick={restorePins}>
-          <Pin id="address-restore-pins-icon" aria-hidden />
-        </IconButton>
-      </div>
-
-      <ProfileSwitcherButton />
-      <IconButton id="address-settings" label="Settings" onClick={() => void createTab("ce://settings")}>
-        <Settings id="address-settings-icon" aria-hidden />
-      </IconButton>
-      {update?.available ? (
-        <button
-          id="address-update"
-          type="button"
-          title={update.installing ? "Downloading the update…" : `Restart to update to ${update.available}`}
-          aria-label={update.installing ? "Downloading the update…" : "Click to Update!"}
-          disabled={update.installing}
-          className={cn(
-            "relative inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full bg-sky-500 px-2.5 text-xs font-medium text-white ring-2 ring-sky-300 shadow-[0_0_12px_var(--app-sky-400)] hover:bg-sky-400 disabled:pointer-events-none disabled:bg-sky-600 disabled:opacity-100",
-            focusRing,
-          )}
-          onClick={() => void installUpdate()}
+      {compact ? (
+        <IconButton
+          id="address-overflow"
+          label="Extensions and tools"
+          aria-haspopup="menu"
+          className={cn(downloadFlash && "animate-pulse bg-sky-500/25 text-sky-300")}
+          onClick={(event) => void openAddressOverflow(event.currentTarget)}
         >
-          <RefreshCw
-            id="address-update-icon"
-            aria-hidden
-            strokeWidth={2.75}
-            className={cn("size-4", update.installing && "animate-spin")}
-          />
-          <span id="address-update-label">{update.installing ? "Updating…" : "Click to Update!"}</span>
-        </button>
+          <ChevronDown id="address-overflow-icon" aria-hidden />
+        </IconButton>
       ) : null}
+      <div
+        id="address-actions"
+        data-overflow-anchor={compact ? "address-overflow" : undefined}
+        className={cn("flex w-max shrink-0 items-center gap-1", collapsed)}
+      >
+        <AddressBarExtensions
+          addressExtensions={addressExtensions}
+          hasSecondaryExtensions={secondaryExtensions.length > 0}
+          toolbarExtensions={toolbarExtensions}
+          activeTab={activeTab}
+          settings={settings}
+          onMove={(from, dropIndex) => moveToolbar(addressExtensions, from, dropIndex)}
+        />
 
+        <div id="address-extensions-end" className="mx-0.5 h-4 w-px shrink-0 bg-zinc-600" />
+
+        <IconButton
+          id="address-downloads"
+          ref={downloadsRef}
+          label="Downloads (Ctrl+J)"
+          className={cn(downloadFlash && "animate-pulse bg-sky-500/25 text-sky-300")}
+          onClick={(event) =>
+            void openPopup("downloads", event.currentTarget)
+          }
+        >
+          {activeDownloads.length > 0 ? (
+            <svg id="address-downloads-ring" className="-rotate-90" viewBox="0 0 36 36" aria-hidden>
+              <circle id="address-downloads-ring-track" cx="18" cy="18" r="16" fill="none" stroke="rgb(63 63 70)" strokeWidth="3" />
+              <circle
+                id="address-downloads-ring-value"
+                cx="18"
+                cy="18"
+                r="16"
+                fill="none"
+                stroke="rgb(56 189 248)"
+                strokeWidth="3"
+                strokeLinecap="round"
+                style={{ strokeDasharray: `${(progress ?? 0.25) * 100.5} 100.5` }}
+                className={progress === null ? "origin-center animate-spin" : "transition-[stroke-dasharray] duration-300"}
+              />
+            </svg>
+          ) : (
+            <Download id="address-downloads-icon" aria-hidden />
+          )}
+        </IconButton>
+
+        <IconButton
+          id="address-history"
+          ref={historyRef}
+          label="History"
+          onClick={(event) => void openPopup("history", event.currentTarget)}
+        >
+          <History id="address-history-icon" aria-hidden />
+        </IconButton>
+        <IconButton
+          id="address-split"
+          label={inSplit ? "Exit split view" : "Split view with the next tab"}
+          active={inSplit}
+          disabled={!inSplit && !canSplit}
+          onClick={toggleSplit}
+        >
+          <Columns2 id="address-split-icon" aria-hidden />
+        </IconButton>
+        <div
+          id="address-pin-menu-anchor"
+          className="shrink-0"
+          onContextMenu={(event) => {
+            event.preventDefault();
+            const params = new URLSearchParams();
+            if (activeTab?.url) {
+              params.set("url", activeTab.url);
+            }
+            void openPopup("pin-menu", { x: event.clientX, y: event.clientY }, { params: params.toString() });
+          }}
+        >
+          <IconButton id="address-restore-pins" label="Refresh pinned tabs" onClick={restorePins}>
+            <Pin id="address-restore-pins-icon" aria-hidden />
+          </IconButton>
+        </div>
+
+        <ProfileSwitcherButton />
+        <IconButton id="address-settings" label="Settings" onClick={() => void createTab("ce://settings")}>
+          <Settings id="address-settings-icon" aria-hidden />
+        </IconButton>
+        {update?.available ? (
+          <button
+            id="address-update"
+            type="button"
+            title={update.installing ? "Downloading the update…" : `Restart to update to ${update.available}`}
+            aria-label={update.installing ? "Downloading the update…" : "Click to Update!"}
+            disabled={update.installing}
+            className={cn(
+              "relative inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full bg-sky-500 px-2.5 text-xs font-medium text-white ring-2 ring-sky-300 shadow-[0_0_12px_var(--app-sky-400)] hover:bg-sky-400 disabled:pointer-events-none disabled:bg-sky-600 disabled:opacity-100",
+              focusRing,
+            )}
+            onClick={() => void installUpdate()}
+          >
+            <RefreshCw
+              id="address-update-icon"
+              aria-hidden
+              strokeWidth={2.75}
+              className={cn("size-4", update.installing && "animate-spin")}
+            />
+            <span id="address-update-label">{update.installing ? "Updating…" : "Click to Update!"}</span>
+          </button>
+        ) : null}
+
+      </div>
       <IconButton
         id="address-menu"
         ref={menuRef}
