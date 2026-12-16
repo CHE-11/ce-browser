@@ -156,7 +156,8 @@ export function BookmarksBarContextMenuItems({
     { icon: metric(settings?.bookmarksBarMenuIconSize, CHROME.bookmarksBarMenuIconSize) },
   );
   const openAdd = (mode: "link" | "folder", after?: boolean) => {
-    const params = new URLSearchParams({ mode, parent: parentId });
+    const parent = mode === "folder" && after === undefined && target?.kind === "folder" ? target.id : parentId;
+    const params = new URLSearchParams({ mode, parent });
     if (mode === "folder" && after !== undefined) {
       params.set("index", String(dividerInsertIndex(tree, parentId, anchorId, index, after)));
     }
