@@ -3142,7 +3142,9 @@ pub fn create_browser_window(app: &AppHandle, label: &str) -> Result<(), String>
     .ok_or("The browser window is missing.")?;
     // Mica and Acrylic only show through a window created transparent.
     let backdrop = crate::backdrop::wanted(app).is_some();
-    let saved = (label == WINDOW)
+    let hidden = cfg!(debug_assertions)
+        && std::env::var("CE_BROWSER_DEV_HIDDEN").as_deref() == Ok("1");
+    let saved = (!hidden && label == WINDOW)
         .then(|| crate::placement::saved(app))
         .flatten();
     let restoring = saved.is_some();
@@ -3153,7 +3155,9 @@ pub fn create_browser_window(app: &AppHandle, label: &str) -> Result<(), String>
         .decorations(false)
         .shadow(true)
         .transparent(backdrop);
-    if restoring {
+    if hidden {
+        builder = builder.visible(false).focused(false);
+    } else if restoring {
         builder = builder.visible(false);
     }
     let window = builder.build().map_err(|error| error.to_string())?;
@@ -3193,6 +3197,9 @@ pub fn create_browser_window(app: &AppHandle, label: &str) -> Result<(), String>
         crate::backdrop::apply_all(app);
     }
     crate::popup::ensure_pool(app, label);
+    if hidden {
+        return Ok(());
+    }
     if restoring {
         let _ = window.show();
     }

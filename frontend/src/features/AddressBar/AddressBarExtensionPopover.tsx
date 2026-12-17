@@ -14,6 +14,7 @@ import {
   removeExtension,
   removeHostExtension,
   saveSettings,
+  sendUiCommand,
   setExtensionEnabled,
   setHostExtensionEnabled,
   updateExtension,
@@ -372,6 +373,7 @@ function Row({
   paused = false,
   id,
   name,
+  actionId,
   detail,
   enabled,
   icon,
@@ -384,6 +386,7 @@ function Row({
 }: {
   id: string;
   name: string;
+  actionId?: string;
   detail: string;
   enabled: boolean;
   icon: ReactNode;
@@ -400,9 +403,15 @@ function Row({
       <span id={`${id}-icon-wrap`} className="grid size-5 shrink-0 place-items-center">
         {icon}
       </span>
-      <span id={`${id}-name`} className="min-w-0 flex-1 truncate text-xs text-zinc-100">
+      <button
+        id={`${id}-name`}
+        type="button"
+        disabled={!actionId || !enabled || paused || enabledDisabled}
+        className={cn("min-w-0 flex-1 truncate rounded text-left text-xs text-zinc-100 enabled:cursor-pointer enabled:hover:underline", focusRing)}
+        onClick={() => actionId && void sendUiCommand(`activate-extension:${actionId}`)}
+      >
         {name}
-      </span>
+      </button>
       {placement ? (
         <PinPlacement id={`${id}-pin`} placement={placement} disabled={placementDisabled} onChange={onPlacement} />
       ) : (
@@ -446,6 +455,7 @@ function InstalledRow({
     <Row
       paused={paused}
       id={id}
+      actionId={extension.popup || extension.sidePanel ? extension.id : undefined}
       name={extension.name}
       detail={extension.description || extension.id}
       enabled={extension.enabled}
@@ -500,6 +510,7 @@ function HostRow({
   return (
     <Row
       id={id}
+      actionId={extension.surfaces.popup || extension.surfaces.panel || extension.surfaces.popout ? pinId : undefined}
       name={extension.name}
       detail={extension.description || extension.permissions.join(", ") || extension.id}
       enabled={extension.enabled}
@@ -535,6 +546,7 @@ function BuiltinRow({
   return (
     <Row
       id={id}
+      actionId={tool.id}
       name={tool.name}
       detail={tool.description}
       enabled={enabled}

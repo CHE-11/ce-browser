@@ -87,6 +87,7 @@ import { IconButton } from "../../components/IconButton";
 import { LoadBar } from "../../components/LoadBar";
 import { WindowControls } from "../../components/WindowControls";
 import { AddressBarExtensions } from "./AddressBarExtensions";
+import { ExtensionMenuAction } from "./ExtensionMenuAction";
 import { AddressBarFieldExtensions } from "./AddressBarFieldExtensions";
 import { ProfileSwitcherButton } from "./ProfileSwitcherButton";
 import { activateAddressAction, openAddressOverflow, useAddressOverflow } from "@/lib/useAddressOverflow";
@@ -237,6 +238,7 @@ export function AddressBar({ snapshot, bookmarks, downloads, history, extensions
   const compact = useAddressOverflow();
   const collapsed = compact && "invisible absolute right-0";
   const activeRef = useRef(activeTab);
+  const [extensionAction, setExtensionAction] = useState<{ id: string } | null>(null);
   activeRef.current = activeTab;
   const fieldRef = useRef<HTMLDivElement>(null);
   const starRef = useRef<HTMLButtonElement>(null);
@@ -869,6 +871,11 @@ export function AddressBar({ snapshot, bookmarks, downloads, history, extensions
         }
       }),
       onBrowserCommand((command) => {
+        if (command.startsWith("activate-extension:")) {
+          const id = command.slice("activate-extension:".length);
+          void closePopup().then(() => setExtensionAction({ id }));
+          return;
+        }
         if (command.startsWith("address-action:")) {
           activateAddressAction(command.slice("address-action:".length));
           return;
@@ -1123,7 +1130,8 @@ export function AddressBar({ snapshot, bookmarks, downloads, history, extensions
   }, [activeDownloads]);
 
   const toolbarExtensions = extensions.filter((extension) => extension.enabled);
-  const hostIds = hostToolbarIds(useHostExtensions().extensions);
+  const hostExtensions = useHostExtensions().extensions;
+  const hostIds = hostToolbarIds(hostExtensions);
   const { address: addressExtensions, ab: fieldExtensions, tools: secondaryExtensions, all: toolbarOrderIds } = splitToolbar(settings, [
     ...toolbarExtensions.map((extension) => extension.id),
     ...hostIds,
@@ -1469,6 +1477,18 @@ export function AddressBar({ snapshot, bookmarks, downloads, history, extensions
           <ChevronDown id="address-overflow-icon" aria-hidden />
         </IconButton>
       ) : null}
+      {extensionAction && (
+        <ExtensionMenuAction
+          action={extensionAction}
+          extensions={toolbarExtensions}
+          hosts={hostExtensions}
+          settings={settings}
+          panels={snapshot.sidePanels}
+          activeTab={activeTab}
+          pinned={addressExtensions.includes(extensionAction.id) || fieldExtensions.includes(extensionAction.id) ||
+            (settings?.showToolsToolbar !== false && secondaryExtensions.includes(extensionAction.id))}
+        />
+      )}
       <div
         id="address-actions"
         data-overflow-anchor={compact ? "address-overflow" : undefined}

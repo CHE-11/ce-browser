@@ -844,6 +844,7 @@ export type BrowserCommand =
   | "guest-print"
   | "exit-guest"
   | `address-action:${string}`
+  | `activate-extension:${string}`
   | "focus-address"
   | "new-tab"
   | "find"

@@ -6,6 +6,18 @@
   command: "pnpm install"
   color: "#8fbce1"
 
+"Run Dev Hidden":
+  command: "pnpm tauri dev"
+  detail: "Default for agent testing. Inspect the hidden app with Passage. Reuse either active dev task."
+  options:
+    env:
+      CE_BROWSER_DEV_HIDDEN: "1"
+  presentation:
+    reveal: silent
+  isBackground: true
+  readyPattern: "passage: listening"
+  mcpServer: "ce-browser"
+
 "Run Dev":
   command: "pnpm tauri dev"
   color: "#cef413"
