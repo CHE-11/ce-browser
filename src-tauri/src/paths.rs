@@ -188,6 +188,9 @@ pub fn resolve_input(app: &AppHandle, input: &str, search_url: &str) -> Url {
         return internal_url(app, "newtab");
     }
     if let Some(page) = text.strip_prefix(INTERNAL_SCHEME) {
+        if crate::guest::minimal() {
+            return internal_url(app, crate::guest::page(page));
+        }
         if let Some(url) = crate::host_extensions::redirect_internal(app, page) {
             return url;
         }
@@ -215,6 +218,16 @@ pub fn resolve_input(app: &AppHandle, input: &str, search_url: &str) -> Url {
     if has_scheme {
         if let Ok(url) = Url::parse(text) {
             let origin = app_origin(app);
+            if crate::guest::minimal() {
+                if is_app_url(&origin, &url) {
+                    return internal_url(app, crate::guest::page(url.fragment().unwrap_or_default()));
+                }
+                if url.scheme() == "chrome-extension"
+                    && !crate::guest::component(url.host_str().unwrap_or_default())
+                {
+                    return internal_url(app, "newtab");
+                }
+            }
             if is_app_url(&origin, &url) && url.scheme() != origin.scheme() {
                 let mut fixed = url;
                 let _ = fixed.set_scheme(origin.scheme());

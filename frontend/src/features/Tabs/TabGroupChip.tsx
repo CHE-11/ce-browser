@@ -62,7 +62,7 @@ export function TabGroupChip({ group, tabs, orientation, compact, alert, notific
       aria-expanded={!group.collapsed}
       aria-label={`${label}, ${group.collapsed ? "collapsed" : "expanded"} tab group${alert ? `. ${alert.replaceAll("\n", ". ")}` : ""}${notification ? `. ${notification.replaceAll("\n", ". ")}` : ""}`}
       className={cn(
-        "relative flex shrink-0 select-none items-center gap-1.5 rounded-md text-xs font-medium transition-[color,background-color,max-width] duration-200",
+        "relative flex shrink-0 select-none items-center gap-1.5 rounded-md text-xs font-medium motion-safe:transition-colors motion-safe:duration-200",
         focusRing,
         colors.chip,
         vertical ? (compact ? "h-6 w-9 justify-center" : "h-7 w-full px-2") : "mb-1 h-6 max-w-40 px-2",

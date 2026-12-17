@@ -1,6 +1,6 @@
 //! WebView2 page engine. Every method delegates to the existing Tauri child webview.
 
-use tauri::{AppHandle, LogicalPosition, PhysicalPosition, PhysicalSize};
+use tauri::AppHandle;
 use url::Url;
 
 use super::{PageBounds, PageEngine};
@@ -56,12 +56,7 @@ impl PageEngine for WebView2Engine {
         let Some(webview) = crate::tabs::page_view(app, id) else {
             return;
         };
-        let _ = webview.set_size(PhysicalSize::new(bounds.width, bounds.height));
-        if bounds.parked {
-            let _ = webview.set_position(LogicalPosition::new(-10000.0, -10000.0));
-        } else {
-            let _ = webview.set_position(PhysicalPosition::new(bounds.x, bounds.y));
-        }
+        crate::tabs::apply_page_bounds(app, &webview, bounds, "remote_write");
         // Moving a controller offscreen leaves document.visibilityState "visible".
         // Hide Teams without suspending it. Always restore on display, even if the
         // hidden tab navigated to a different origin in the meantime.

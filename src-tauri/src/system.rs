@@ -259,7 +259,16 @@ pub fn write_handoff(app: &AppHandle, profile: &str) {
 }
 
 pub fn start(app: &AppHandle) {
-    let _ = register_browser(app);
+    #[cfg(debug_assertions)]
+    if crate::debug::performance::guest_workload().is_some() {
+        return;
+    }
+    // Registry and handler maintenance can take hundreds of milliseconds. It
+    // doesn't participate in dispatching the launch already in progress.
+    let registration = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _ = register_browser(&registration);
+    });
     start_hotkey(app.clone());
     let _ = install_tray(app);
     apply_launch(app);
@@ -276,6 +285,10 @@ fn launch_file(launch: &Launch) -> serde_json::Value {
 }
 
 pub fn apply_launch(app: &AppHandle) {
+    #[cfg(debug_assertions)]
+    if crate::debug::performance::guest_workload().is_some() {
+        return;
+    }
     let pending = {
         let mut guard = LAUNCH.lock().expect("launch");
         std::mem::replace(&mut *guard, Launch::None)
@@ -1211,6 +1224,8 @@ const FILE_ASSOCIATIONS: &str =
     r"Software\Clients\StartMenuInternet\ce-browser\Capabilities\FileAssociations";
 
 pub fn register_browser(app: &AppHandle) -> Result<(), String> {
+    static REGISTRATION: Mutex<()> = Mutex::new(());
+    let _registration = REGISTRATION.lock().unwrap_or_else(|e| e.into_inner());
     let exe = paths::launch_exe().map_err(|error| error.to_string())?;
     let command = format!("\"{}\" \"%1\"", exe.display());
     set_key(r"Software\Classes\ce-browser", "", "ce-browser")?;

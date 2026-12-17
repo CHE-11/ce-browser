@@ -17,6 +17,7 @@ pub enum Target {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
+    GuestPrint,
     NewTab,
     CloseTab,
     ReopenTab,
@@ -89,6 +90,14 @@ const VK_OEM_6: u32 = 0xDD;
 const VK_OEM_7: u32 = 0xDE;
 
 pub fn action_for(key: u32, ctrl: bool, shift: bool, alt: bool, target: Target) -> Option<Action> {
+    if crate::guest::minimal() && ctrl && !alt {
+        match key {
+            0x50 if !shift => return Some(Action::GuestPrint),
+            0x44 | 0x48 | 0xBC => return Some(Action::ChordWait),
+            0x42 if shift => return Some(Action::ChordWait),
+            _ => {}
+        }
+    }
     if target == Target::Popup && key == VK_ESCAPE && !ctrl && !alt {
         return Some(Action::ClosePopup);
     }
@@ -113,9 +122,21 @@ pub fn dispatch(app: &AppHandle, action: Action) {
 }
 
 pub fn run(app: &AppHandle, action: Action) -> Result<(), String> {
+    if crate::guest::minimal() && !matches!(action,
+        Action::NewTab | Action::CloseTab | Action::ReopenTab | Action::NextTab
+        | Action::PreviousTab | Action::SelectTab(_) | Action::LastTab | Action::FocusAddress
+        | Action::Reload | Action::Back | Action::Forward | Action::Downloads | Action::Find
+        | Action::ZoomIn | Action::ZoomOut | Action::ZoomReset | Action::ClosePopup | Action::GuestPrint
+    ) {
+        return Ok(());
+    }
     let active = tabs::active_id(app);
     let window = tabs::focused_window(app);
     match action {
+        Action::GuestPrint => {
+            tabs::send_command(app, &window, "guest-print");
+            Ok(())
+        }
         Action::NewTab => tabs::create_tab(app, None, false, None).map(|_| ()),
         Action::CloseTab => tabs::close_selected(app),
         Action::ReopenTab => tabs::reopen_closed(app).map(|_| ()),

@@ -61,7 +61,7 @@ export function PageLoading({ tab, className, style }: PageLoadingProps) {
   return (
     <div id={rootId} className={cn("flex items-center justify-center", className)} style={style} role="status">
       <div id={`${rootId}-status`} className="flex max-w-[70%] items-center gap-2 text-sm text-zinc-500">
-        <LoaderCircle id={`${rootId}-icon`} className="size-4 shrink-0 animate-spin text-sky-400" aria-hidden />
+        <LoaderCircle id={`${rootId}-icon`} className="size-4 shrink-0 motion-safe:animate-spin text-sky-400" aria-hidden />
         <span id={`${rootId}-label`} className="truncate">
           {loadingText(tab.url)}
         </span>

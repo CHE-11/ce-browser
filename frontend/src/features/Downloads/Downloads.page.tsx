@@ -22,7 +22,7 @@ function dayLabel(ms: number) {
   return date.toLocaleDateString(undefined, { dateStyle: "long" });
 }
 
-export function DownloadsPage() {
+export function DownloadsPage({ guest = false }: { guest?: boolean }) {
   const { downloads, loaded } = useDownloadsState();
   const [query, setQuery] = useState("");
 
@@ -47,6 +47,7 @@ export function DownloadsPage() {
     <PageShell
       id="downloads-page"
       page="downloads"
+      nav={guest ? false : undefined}
       title="Downloads"
       actions={
         <>

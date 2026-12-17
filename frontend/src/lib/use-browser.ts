@@ -158,6 +158,10 @@ export function useTabs() {
   const live = useLiveValue("tabs", listTabs, subscribeTabs);
   const snapshot = live.value ?? EMPTY_TABS;
   const label = currentWindowLabel();
+  return useMemo(() => windowSnapshot(snapshot, label, live.loaded), [snapshot, label, live.loaded]);
+}
+
+function windowSnapshot(snapshot: TabsSnapshot, label: string, loaded: boolean) {
   const mine = snapshot.windows?.find((item) => item.label === label);
   const workspace = mine?.workspace ?? "default";
   /** Every tab in this window, across workspaces. */
@@ -165,7 +169,9 @@ export function useTabs() {
   const tabs = windowTabs.filter((tab) => (tab.workspace || "default") === workspace);
   const activeId = mine ? mine.activeId : label === "main" ? snapshot.activeId : null;
   const fullscreen = mine ? mine.fullscreen : label === "main" && snapshot.fullscreen;
-  const selectedIds = (snapshot.selectedIds ?? []).filter((id) => tabs.some((tab) => tab.id === id));
+  const selection = snapshot.selectedIds ?? [];
+  const visibleIds = selection.length > 1 ? new Set(tabs.map((tab) => tab.id)) : null;
+  const selectedIds = selection.filter((id) => visibleIds ? visibleIds.has(id) : tabs.some((tab) => tab.id === id));
   const groups = (snapshot.groups ?? []).filter((group) => group.window === label);
   return {
     ...snapshot,
@@ -190,7 +196,7 @@ export function useTabs() {
     sidePanels: mine?.sidePanels ?? [],
     groups,
     selectedIds: selectedIds.length > 0 ? selectedIds : activeId === null ? [] : [activeId],
-    loaded: live.loaded,
+    loaded,
   };
 }
 

@@ -327,6 +327,15 @@ pub fn taskbar_png(bytes: &[u8]) -> Vec<u8> {
     if !cfg!(all(windows, debug_assertions)) {
         return bytes.to_vec();
     }
+    // The tray and default-profile windows use the same expensive debug outline.
+    if bytes == default_png() {
+        static ICON: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+        return ICON.get_or_init(|| outlined_png(bytes)).clone();
+    }
+    outlined_png(bytes)
+}
+
+fn outlined_png(bytes: &[u8]) -> Vec<u8> {
     let Ok(image) = image::load_from_memory(bytes) else {
         return bytes.to_vec();
     };

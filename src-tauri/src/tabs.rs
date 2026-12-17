@@ -373,6 +373,8 @@ struct Tab {
     hold_download: bool,
     /// Last time the page was on screen. The sleep timer counts from here.
     last_shown: Instant,
+    applied_bounds: Option<crate::engine::PageBounds>,
+    device_chrome_applied: bool,
     /// Last time the page started or stopped playing sound. The sleep timer also counts from
     /// here: a player is silent between tracks, during ads and while it buffers, and suspending
     /// it then leaves audio running with a frozen picture when the tab is shown again.
@@ -592,6 +594,8 @@ struct WindowChrome {
     toast: Option<String>,
     /// Page views on screen and where each one sits.
     shown: Vec<(String, Slot)>,
+    resize_pending: bool,
+    resize_running: bool,
     split: Option<Split>,
     devtools: DevtoolsState,
     workspace: String,
@@ -611,6 +615,16 @@ struct WindowChrome {
 }
 
 impl WindowChrome {
+    fn queue_resize(&mut self) -> bool {
+        self.resize_pending = true;
+        !std::mem::replace(&mut self.resize_running, true)
+    }
+
+    fn take_resize(&mut self) -> bool {
+        self.resize_running = std::mem::take(&mut self.resize_pending);
+        self.resize_running
+    }
+
     fn new(label: &str, ui: &str) -> Self {
         Self {
             label: label.to_string(),
@@ -623,6 +637,8 @@ impl WindowChrome {
             fullscreen: false,
             toast: None,
             shown: Vec::new(),
+            resize_pending: false,
+            resize_running: false,
             split: None,
             devtools: DevtoolsState::new(),
             workspace: DEFAULT_WORKSPACE.to_string(),
@@ -1300,6 +1316,8 @@ pub fn emit_tabs(app: &AppHandle) {
         }
     }
     let snapshot = snapshot(app);
+    #[cfg(debug_assertions)]
+    crate::debug::performance::mark("snapshot");
     for chrome in &snapshot.windows {
         let Some(window) = app.get_window(&chrome.label) else {
             continue;
@@ -1316,7 +1334,7 @@ pub fn emit_tabs(app: &AppHandle) {
     }
     let _ = app.emit("tabs-changed", &snapshot);
     session::schedule(app);
-    crate::host_extensions::note_tabs(app);
+    crate::host_extensions::note_tabs(app, &snapshot);
 }
 
 /// Settings every webview shares. WebView2 refuses to create a webview whose environment
@@ -1685,6 +1703,8 @@ pub fn open(app: &AppHandle, tab: OpenTab) -> Result<u32, String> {
                 restore_address: None,
                 hold_download: false,
                 last_shown: Instant::now(),
+                applied_bounds: None,
+                device_chrome_applied: false,
                 last_heard: Instant::now(),
                 meeting_live: false,
                 hidden: false,
@@ -1701,6 +1721,9 @@ pub fn open(app: &AppHandle, tab: OpenTab) -> Result<u32, String> {
         let none_active = state.active_of(&window).is_none();
         if !tab.shelf && current && (!tab.background || (none_active && !tab.lazy)) {
             state.set_window_active(&window, Some(id));
+            if display == paths::NEW_TAB {
+                state.select_only(id);
+            }
         }
         id
     });
@@ -1719,7 +1742,8 @@ pub fn open(app: &AppHandle, tab: OpenTab) -> Result<u32, String> {
         let later = app.clone();
         std::thread::spawn(move || {
             std::thread::sleep(NEW_TAB_VIEW_DELAY);
-            if let Err(error) = activate(&later, id) {
+            // Never select again here. A later click or a multi-selection wins.
+            if let Err(error) = finish_new_tab(&later, id, &window) {
                 eprintln!("new tab: {error}");
             }
         });
@@ -1741,6 +1765,9 @@ fn ensure_webview(app: &AppHandle, id: u32) -> Result<(), String> {
 
 /// Builds the page view for `id`. `dismiss` closes menus; a background tab leaves them open.
 fn open_page_view(app: &AppHandle, id: u32, dismiss: bool) -> Result<(), String> {
+    if with_state(app, |state| state.tab_mut(id).is_none_or(|tab| tab.webview.is_some() || tab.hold_download)) {
+        return Ok(());
+    }
     let fallback = paths::internal_url(app, "newtab");
     let pending = with_state(app, |state| {
         let tab = state.tab_mut(id)?;
@@ -1762,6 +1789,8 @@ fn open_page_view(app: &AppHandle, id: u32, dismiss: bool) -> Result<(), String>
             format!("tab-{id}")
         };
         tab.webview = Some(label.clone());
+        tab.applied_bounds = None;
+        tab.device_chrome_applied = false;
         tab.info.loaded = true;
         tab.info.loading = true;
         Some((label, url))
@@ -1769,6 +1798,8 @@ fn open_page_view(app: &AppHandle, id: u32, dismiss: bool) -> Result<(), String>
     let Some((label, url)) = pending else {
         return Ok(());
     };
+    #[cfg(debug_assertions)]
+    let _timer = crate::debug::performance::Span("create_view", std::time::Instant::now());
     if dismiss {
         if let Some(window) = with_state(app, |state| state.tab_window(id)) {
             crate::popup::close_all(app, &window, true);
@@ -1826,7 +1857,6 @@ pub(crate) fn build_page_view(
         .initialization_script(AUTOPLAY_GUARD_SCRIPT)
         .initialization_script(include_str!("teams_pip.js"))
         .initialization_script(page_background_script(app))
-        .initialization_script(PEEK_CLICK_SCRIPT)
         .initialization_script(FORM_POST_SCRIPT)
         .initialization_script(ZOOM_WHEEL_SCRIPT)
         .on_page_load(move |_, payload| {
@@ -1922,6 +1952,7 @@ pub(crate) fn build_page_view(
             }
             if finished
                 && extension_page
+                && !crate::guest::minimal()
                 && let Some(webview) = page_view(&load_app, id)
             {
                 webview2::run_script(&webview, crate::host_extensions::EXTENSION_TAB_JS);
@@ -1946,7 +1977,10 @@ pub(crate) fn build_page_view(
             }
         })
         .on_new_window(move |url, features| new_window(&window_app, Some(id), url, features));
-    if extension_page {
+    if !crate::guest::minimal() {
+        builder = builder.initialization_script(PEEK_CLICK_SCRIPT);
+    }
+    if extension_page && !crate::guest::minimal() {
         builder = builder.initialization_script(crate::host_extensions::EXTENSION_TAB_JS);
     }
     // A visible webview's first frame is white. Keep it off the page until the document has painted.
@@ -2845,6 +2879,9 @@ fn blank_tab(
     url: Url,
     features: NewWindowFeatures,
 ) -> NewWindowResponse<Wry> {
+    if crate::guest::minimal() && url.scheme() == "chrome-extension" {
+        return NewWindowResponse::Deny;
+    }
     if features.size().is_some() || url.scheme() == "chrome-extension" {
         return script_window(app, opener, url, features);
     }
@@ -2853,6 +2890,7 @@ fn blank_tab(
     let (shift, ctrl, alt) = webview2::pointer_modifiers();
     let remembered = opener.is_some_and(|id| crate::peek::remembers_click(id, url.as_str()));
     if let Some(id) = opener
+        && !crate::guest::minimal()
         && (crate::peek::from_new_window(shift, ctrl, alt, url.scheme()) || remembered)
     {
         let app = app.clone();
@@ -2989,6 +3027,8 @@ pub fn open_url_window(app: &AppHandle, url: &str) -> Result<(), String> {
 }
 
 pub fn show_main(app: &AppHandle) {
+    #[cfg(debug_assertions)]
+    crate::debug::performance::mark("show_main");
     if let Some(window) = app.get_window(WINDOW) {
         let _ = window.unminimize();
         let _ = window.show();
@@ -3285,6 +3325,7 @@ fn deliver_tab(
         };
         if let Some(tab) = state.tab_mut(id) {
             tab.info.window = label.to_string();
+            tab.applied_bounds = None;
             tab.info.workspace = workspace;
             tab.info.changed = false;
             tab.info.notified = false;
@@ -4733,7 +4774,13 @@ fn apply_device_chrome(app: &AppHandle, window: &str) {
         let chrome = state.chrome(window)?;
         let id = chrome.active?;
         let Some(viewport) = shown_viewport(chrome) else {
-            return Some((id, ChromeSpec::plain(), PageEnvironment::idle()));
+            // An ordinary page has no simulated controls to remove. Avoid
+            // generating and evaluating the device script on every switch.
+            let tab = state.tabs.iter().find(|tab| tab.info.id == id)?;
+            if !tab.device_chrome_applied {
+                return None;
+            }
+            return Some((id, ChromeSpec::plain(), PageEnvironment::idle(), false));
         };
         let (width, height) = viewport.size;
         Some((
@@ -4758,9 +4805,10 @@ fn apply_device_chrome(app: &AppHandle, window: &str) {
                 max_insets: viewport.max_insets,
                 browser: viewport.browser.clone(),
             },
+            true,
         ))
     });
-    let Some((id, spec, env)) = plan else {
+    let Some((id, spec, env, applied)) = plan else {
         return;
     };
     let challenge = with_state(app, |state| {
@@ -4771,8 +4819,14 @@ fn apply_device_chrome(app: &AppHandle, window: &str) {
     if challenge {
         return;
     }
-    if let Some(webview) = page_view(app, id) {
-        let _ = webview.eval(device_chrome_script(&spec));
+    if let Some(webview) = page_view(app, id)
+        && webview.eval(device_chrome_script(&spec)).is_ok()
+    {
+        with_state(app, |state| {
+            if let Some(tab) = state.tab_mut(id) {
+                tab.device_chrome_applied = applied;
+            }
+        });
     }
     sync_page_environment(app, id, env);
 }
@@ -5463,6 +5517,24 @@ pub fn activate(app: &AppHandle, id: u32) -> Result<(), String> {
     set_active(app, id, true, true)
 }
 
+fn still_active(state: &TabsState, window: &str, id: u32) -> bool {
+    state.active_of(window) == Some(id)
+        && state.tabs.iter().any(|tab| tab.info.id == id && tab.info.window == window)
+}
+
+fn finish_new_tab(app: &AppHandle, id: u32, window: &str) -> Result<(), String> {
+    if with_state(app, |state| still_active(state, window, id)) {
+        ensure_webview(app, id)?;
+        if with_state(app, |state| still_active(state, window, id)) {
+            place_pages(app, window, true);
+            emit_tabs(app);
+            apply_device_chrome(app, window);
+            focus_active(app, window);
+        }
+    }
+    Ok(())
+}
+
 /// Selects a restored tab. One held for a download stays without a page view.
 fn select_restored(app: &AppHandle, id: u32) -> Result<(), String> {
     let held = with_state(app, |state| {
@@ -5477,6 +5549,18 @@ fn select_restored(app: &AppHandle, id: u32) -> Result<(), String> {
 /// `collapse` replaces the selection with this tab. Shift- and ctrl-clicks keep the group.
 /// `load` builds a missing page view. Session restore leaves a held download unloaded.
 fn set_active(app: &AppHandle, id: u32, collapse: bool, load: bool) -> Result<(), String> {
+    #[cfg(debug_assertions)]
+    let _timer = crate::debug::performance::Span("activation", std::time::Instant::now());
+    #[cfg(debug_assertions)]
+    let _category = crate::debug::performance::Span(
+        with_state(app, |state| match state.tab_mut(id) {
+            Some(tab) if tab.info.sleeping || tab.hidden => "switch_sleeping",
+            Some(tab) if tab.webview.is_some() && tab.painted => "switch_warm",
+            Some(tab) if tab.restore_address.is_some() => "switch_restored",
+            _ => "switch_new",
+        }),
+        Instant::now(),
+    );
     if let Some(window) = with_state(app, |state| state.tab_window(id)) {
         crate::peek::close(app, &window);
         let previous = with_state(app, |state| state.active_of(&window));
@@ -5549,10 +5633,15 @@ fn set_active(app: &AppHandle, id: u32, collapse: bool, load: bool) -> Result<()
             }
         }
     }
+    if !with_state(app, |state| still_active(state, &window, id)) {
+        return Ok(());
+    }
     place_pages(app, &window, true);
     emit_tabs(app);
-    apply_device_chrome(app, &window);
-    focus_active(app, &window);
+    if with_state(app, |state| still_active(state, &window, id)) {
+        apply_device_chrome(app, &window);
+        focus_active(app, &window);
+    }
     Ok(())
 }
 
@@ -5667,10 +5756,51 @@ fn parked_position() -> LogicalPosition<f64> {
     LogicalPosition::new(-10000.0, -10000.0)
 }
 
+fn bounds_changes(previous: Option<crate::engine::PageBounds>, next: crate::engine::PageBounds) -> (bool, bool) {
+    let Some(old) = previous else { return (true, true) };
+    (old.width != next.width || old.height != next.height,
+     old.parked != next.parked || old.x != next.x || old.y != next.y)
+}
+
+pub(crate) fn apply_page_bounds(
+    app: &AppHandle,
+    view: &Webview,
+    bounds: crate::engine::PageBounds,
+    _metric: &'static str,
+) {
+    let Some(id) = crate::engine::id_from_label(view.label()) else { return };
+    let previous = with_state(app, |state| state.tab_mut(id)?.applied_bounds);
+    let (size, position) = bounds_changes(previous, bounds);
+    if !size && !position {
+        return;
+    }
+    #[cfg(debug_assertions)]
+    crate::debug::performance::mark(_metric);
+    let sized = !size || view.set_size(PhysicalSize::new(bounds.width, bounds.height)).is_ok();
+    let moved = !position || if bounds.parked {
+        view.set_position(parked_position()).is_ok()
+    } else {
+        view.set_position(PhysicalPosition::new(bounds.x, bounds.y)).is_ok()
+    };
+    #[cfg(debug_assertions)]
+    if sized && moved && !bounds.parked {
+        crate::debug::performance::mark("page_positioned");
+    }
+    with_state(app, |state| {
+        if let Some(tab) = state.tab_mut(id)
+            && tab.webview.as_deref() == Some(view.label())
+        {
+            tab.applied_bounds = (sized && moved).then_some(bounds);
+        }
+    });
+}
+
 /// Puts each painted page on screen, beside its split partner when it has one.
 /// A tab that has not painted yet leaves the browser UI showing through. A page that
 /// has already painted stays up while the next document loads.
 fn place_pages(app: &AppHandle, window: &str, resize: bool) {
+    #[cfg(debug_assertions)]
+    let _timer = crate::debug::performance::Span("placement", std::time::Instant::now());
     devtools_follow(app, window);
     let (position, page_size) = page_rect(app, window);
     let scale = app
@@ -5721,11 +5851,14 @@ fn place_pages(app: &AppHandle, window: &str, resize: bool) {
                 .unwrap_or_default()
         };
         let changed = previous != shown;
-        let parked: Vec<String> = state
-            .indexes_in(window)
-            .into_iter()
-            .filter_map(|index| state.tabs[index].webview.clone())
-            .filter(|label| !shown.iter().any(|(item, _)| item == label))
+        let parked: Vec<String> = state.tabs.iter()
+            .filter(|tab| tab.info.window == window)
+            .filter(|tab| !tab.applied_bounds.is_some_and(|b| {
+                b.parked && b.width == page_size.width && b.height == page_size.height
+            }) || teams_page(&tab.info.url))
+            .filter_map(|tab| tab.webview.as_ref())
+            .filter(|label| !shown.iter().any(|(item, _)| item == *label))
+            .cloned()
             .collect();
         let now = Instant::now();
         let mut wake = Vec::new();
@@ -5857,8 +5990,9 @@ fn place_pages(app: &AppHandle, window: &str, resize: bool) {
             continue;
         };
         if !remote {
-            let _ = webview.set_size(PhysicalSize::new(width, height));
-            let _ = webview.set_position(PhysicalPosition::new(position.x + x, position.y + y));
+            apply_page_bounds(app, &webview, crate::engine::PageBounds {
+                x: position.x + x, y: position.y + y, width, height, parked: false,
+            }, "visible_write");
         }
         clip_page_corners(
             app,
@@ -5891,8 +6025,9 @@ fn place_pages(app: &AppHandle, window: &str, resize: bool) {
             continue;
         }
         if let Some(webview) = app.get_webview(&label) {
-            let _ = webview.set_size(page_size);
-            let _ = webview.set_position(parked_position());
+            apply_page_bounds(app, &webview, crate::engine::PageBounds {
+                x: -10000, y: -10000, width: page_size.width, height: page_size.height, parked: true,
+            }, "park_write");
         }
     }
     if let Some(webview) = app.get_webview(&devtools::label(window)) {
@@ -5944,6 +6079,8 @@ pub fn refocus_window(app: &AppHandle, window: &str) {
 }
 
 fn focus_active(app: &AppHandle, window: &str) {
+    #[cfg(debug_assertions)]
+    let _timer = crate::debug::performance::Span("focus", Instant::now());
     let target = with_state(app, |state| {
         let id = state.active_of(window)?;
         let tab = state.tabs.iter().find(|tab| tab.info.id == id)?;
@@ -6770,6 +6907,7 @@ pub fn reveal_bookmarks(
         let moved = tab.info.workspace != workspace;
         tab.shelf = false;
         tab.info.window = window.to_string();
+        tab.applied_bounds = None;
         tab.info.workspace = workspace;
         if let Some(folder) = folder.filter(|folder| !folder.is_empty()) {
             tab.info.url = format!("{}?folder={folder}", paths::BOOKMARKS);
@@ -7403,7 +7541,7 @@ fn load_restored_later(app: &AppHandle, ids: Vec<u32>) {
             let still = with_state(&app, |state| {
                 state.index_of(id).is_some_and(|index| {
                     let tab = &state.tabs[index];
-                    tab.webview.is_none() && !tab.hold_download
+                    tab.info.window == WINDOW && tab.webview.is_none() && !tab.hold_download && !tab.shelf
                 })
             });
             if !still {
@@ -9559,7 +9697,32 @@ pub fn page_area(
     page_rect(app, window_label)
 }
 
+pub fn schedule_resize(app: &AppHandle, label: &str, dpi_changed: bool) {
+    let start = with_state(app, |state| {
+        if dpi_changed {
+            for tab in state.tabs.iter_mut().filter(|tab| tab.info.window == label) {
+                tab.applied_bounds = None;
+            }
+        }
+        let Some(chrome) = state.chrome_mut(label) else { return false };
+        chrome.queue_resize()
+    });
+    if !start { return; }
+    let app = app.clone();
+    let label = label.to_owned();
+    tauri::async_runtime::spawn(async move {
+        while with_state(&app, |state| {
+            let Some(chrome) = state.chrome_mut(&label) else { return false };
+            chrome.take_resize()
+        }) {
+            layout(&app, &label);
+        }
+    });
+}
+
 pub fn layout(app: &AppHandle, window_label: &str) {
+    #[cfg(debug_assertions)]
+    let _timer = crate::debug::performance::Span("layout", std::time::Instant::now());
     let Some(window) = app.get_window(window_label) else {
         return;
     };
@@ -9950,6 +10113,22 @@ pub struct RestoreState {
 
 /// Restored tabs get their entry back but no page view until they are selected.
 pub fn restore(app: &AppHandle, restored: RestoreState) -> Result<(), String> {
+    // Both open and update publish a full snapshot. Keep incomplete strips
+    // (and their session saves) private, including on early error returns.
+    let hold = TabEmitHold::new();
+    let result = restore_metadata(app, restored);
+    drop(hold);
+    flush_held_tab_emit(app);
+    let (target, ids) = result?;
+    let shown = match target {
+        Some(id) => select_restored(app, id),
+        None => create_tab(app, None, false, None).map(|_| ()),
+    };
+    load_restored_later(app, ids);
+    shown
+}
+
+fn restore_metadata(app: &AppHandle, restored: RestoreState) -> Result<(Option<u32>, Vec<u32>), String> {
     with_state(app, |state| {
         state.workspaces = normalize_workspaces(restored.workspaces);
         let active_workspace = if state
@@ -10058,12 +10237,9 @@ pub fn restore(app: &AppHandle, restored: RestoreState) -> Result<(), String> {
             .or_else(|| ids.iter().find(|id| in_workspace(id)))
             .copied()
     });
-    let shown = match target {
-        Some(id) => select_restored(app, id),
-        None => create_tab(app, None, false, None).map(|_| ()),
-    };
-    load_restored_later(app, ids);
-    shown
+    #[cfg(debug_assertions)]
+    crate::debug::performance::mark("metadata_ready");
+    Ok((target, ids))
 }
 
 fn clamp_ratio(ratio: f64) -> f64 {
@@ -11335,6 +11511,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn page_bounds_only_write_changed_dimensions() {
+        use crate::engine::PageBounds;
+        let page = PageBounds { x: 0, y: 90, width: 800, height: 600, parked: false };
+        assert_eq!(bounds_changes(None, page), (true, true));
+        assert_eq!(bounds_changes(Some(page), page), (false, false));
+        let parked = PageBounds { x: -10000, y: -10000, parked: true, ..page };
+        assert_eq!(bounds_changes(Some(page), parked), (false, true));
+        assert_eq!(bounds_changes(Some(parked), page), (false, true));
+        let resized = PageBounds { width: 850, ..page };
+        assert_eq!(bounds_changes(Some(page), resized), (true, false));
+    }
+
+    #[test]
+    fn resize_bursts_keep_one_worker_and_a_final_pass() {
+        let mut chrome = WindowChrome::new(WINDOW, UI);
+        assert!(chrome.queue_resize());
+        assert!(!chrome.queue_resize());
+        assert!(chrome.take_resize());
+        assert!(!chrome.queue_resize());
+        assert!(chrome.take_resize());
+        assert!(!chrome.take_resize());
+        assert!(chrome.queue_resize());
+    }
+
+    #[test]
+    fn delayed_activation_never_reselects_a_moved_closed_or_background_tab() {
+        let mut state = state(vec![tab(1, None, DEFAULT_WORKSPACE), tab(2, None, DEFAULT_WORKSPACE)], &[]);
+        state.set_window_active(WINDOW, Some(1));
+        assert!(still_active(&state, WINDOW, 1));
+        state.set_window_active(WINDOW, Some(2));
+        assert!(!still_active(&state, WINDOW, 1));
+        state.tabs[1].info.window = "second".into();
+        assert!(!still_active(&state, WINDOW, 2));
+        state.tabs.clear();
+        assert!(!still_active(&state, WINDOW, 2));
+    }
+
+    #[test]
     fn teams_pip_requires_an_exact_secure_origin() {
         assert!(teams_page("https://teams.microsoft.com/v2/"));
         assert!(teams_page("https://teams.cloud.microsoft/meet"));
@@ -11548,6 +11762,8 @@ mod tests {
             restore_address: None,
             hold_download: false,
             last_shown: Instant::now(),
+            applied_bounds: None,
+            device_chrome_applied: false,
             last_heard: Instant::now(),
             meeting_live: false,
             hidden: false,

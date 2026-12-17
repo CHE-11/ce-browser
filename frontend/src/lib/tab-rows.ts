@@ -24,12 +24,18 @@ export type TabRow =
  */
 export function buildTabRows(tabs: TabInfo[], groups: TabGroup[], activeId: number | null, split: SplitView | null) {
   const rows: TabRow[] = [];
-  const seen = new Set<number>();
+  const byId = new Map(groups.map(group => [group.id, group]));
+  const members = new Map<number, TabInfo[]>();
   tabs.forEach((tab, index) => {
-    const group = tab.groupId === null ? null : (groups.find((item) => item.id === tab.groupId) ?? null);
-    if (group && !seen.has(group.id)) {
-      seen.add(group.id);
-      rows.push({ kind: "group", group, tabs: tabs.filter((item) => item.groupId === group.id), index });
+    const group = tab.groupId === null ? null : byId.get(tab.groupId) ?? null;
+    if (group) {
+      let items = members.get(group.id);
+      if (!items) {
+        items = [];
+        members.set(group.id, items);
+        rows.push({ kind: "group", group, tabs: items, index });
+      }
+      items.push(tab);
     }
     if (group?.collapsed && tab.id !== activeId) {
       return;

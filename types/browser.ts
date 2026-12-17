@@ -838,7 +838,11 @@ export type PeekInfo = {
   favicon: string | null;
 };
 
+export type ProfileMode = { ephemeral: boolean; minimal: boolean };
+
 export type BrowserCommand =
+  | "guest-print"
+  | "exit-guest"
   | `address-action:${string}`
   | "focus-address"
   | "new-tab"
@@ -854,6 +858,8 @@ export type BrowserCommand =
   | "tab-overview";
 
 export type PopupKind =
+  | "guest-menu"
+  | "guest-tab"
   | "downloads"
   | "history"
   | "bookmark-edit"

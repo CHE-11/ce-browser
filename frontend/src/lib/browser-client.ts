@@ -170,6 +170,7 @@ import type {
   PopupRequest,
   PopupShow,
   FontPreview,
+  ProfileMode,
   ThemePreview,
   WindowsColorScheme,
   TabDragHover,
@@ -182,6 +183,14 @@ import { applyFontPreview, applyThemePreview } from "./appearance";
 import { invoke, listen } from "./ipc";
 
 // Tabs
+
+export function profileMode() {
+  return invoke<ProfileMode>("profile_mode");
+}
+
+export function printGuestTab(id: number) {
+  return invoke<void>("print_guest_tab", { id });
+}
 
 export function listTabs() {
   return invoke<TabsSnapshot>("list_tabs");

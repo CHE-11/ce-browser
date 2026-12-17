@@ -16,7 +16,7 @@ use url::Url;
 
 /// Physical pixels in the browser window's client area. `parked` is the off-screen slot
 /// at `(-10000, -10000)` so an unpainted page does not cover the chrome.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PageBounds {
     pub x: i32,
     pub y: i32,

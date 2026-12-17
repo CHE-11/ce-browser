@@ -2289,9 +2289,9 @@ fn background_label(id: &str) -> String {
     format!("cext-bg-{}", id.replace('.', "_"))
 }
 
-pub fn note_tabs(app: &AppHandle) {
+pub fn note_tabs(app: &AppHandle, snapshot: &tabs::TabsSnapshot) {
     broadcast(app, "tabs");
-    sync_panel_tabs(app);
+    sync_panel_tabs(app, snapshot);
 }
 
 /// Store panels whose page reads the current tab only once, when it loads. A panel on one of
@@ -2323,8 +2323,7 @@ fn follow_routes(extension_id: &str) -> Option<&'static [&'static str]> {
 
 /// Tells each expanded extension panel when the active tab changes site, so it can show the
 /// logins and suggestions for that page. A panel webview is shared by every tab in the window.
-fn sync_panel_tabs(app: &AppHandle) {
-    let snapshot = tabs::snapshot(app);
+fn sync_panel_tabs(app: &AppHandle, snapshot: &tabs::TabsSnapshot) {
     for window in &snapshot.windows {
         let Some(active) = window.active_id else {
             continue;

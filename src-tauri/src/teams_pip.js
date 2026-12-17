@@ -6,6 +6,8 @@
   let child = null;
   let autoHandler = null;
   let automatic = false;
+  let autoTimer;
+  let actionDelivered = false;
   let reported = false;
   let inCall = false;
   const host = window.__ceHost || window.chrome?.webview;
@@ -22,6 +24,12 @@
     child = null;
     if (old && !old.closed) old.close();
     report();
+  }
+
+  function cancelAuto() {
+    clearTimeout(autoTimer);
+    actionDelivered = false;
+    automatic = false;
   }
 
   function openChild(options = {}) {
@@ -51,17 +59,22 @@
     });
     pip.requestWindow = async (options) => {
       if (child && !child.closed) return child;
-      const auto = automatic && document.hidden && inCall;
-      try {
-        return await request(options);
-      } catch (error) {
-        if (!(error.name === "InvalidStateError" && /no window/i.test(error.message)) &&
-            !(auto && error.name === "NotAllowedError" && /activation|gesture/i.test(error.message))) throw error;
-        if (auto && !document.hidden) throw error;
-        const w = openChild(options);
-        pip.dispatchEvent(new DocumentPictureInPictureEvent("enter", { window: w }));
-        return w;
+      // Avoid waiting for native PiP on a hidden WebView2 controller.
+      // Use the browser-managed window directly during a meeting tab switch.
+      if (document.hidden && !inCall) update();
+      if (document.hidden && inCall) {
+        automatic = true;
+        clearTimeout(autoTimer);
+      } else {
+        try {
+          return await request(options);
+        } catch (error) {
+          if (error.name !== "InvalidStateError" || !/no window/i.test(error.message)) throw error;
+        }
       }
+      const w = openChild(options);
+      pip.dispatchEvent(new DocumentPictureInPictureEvent("enter", { window: w }));
+      return w;
     };
   }
 
@@ -70,15 +83,28 @@
   if (session) {
     const set = session.setActionHandler.bind(session);
     session.setActionHandler = (action, handler) => {
-      set(action, handler);
-      if (action === "enterpictureinpicture") autoHandler = handler;
+      if (action !== "enterpictureinpicture") return set(action, handler);
+      const wrapped = handler && ((details) => {
+        if (document.hidden) {
+          if (actionDelivered || pip?.window || document.pictureInPictureElement) return;
+          actionDelivered = true;
+          clearTimeout(autoTimer);
+          update();
+        }
+        return handler(details);
+      });
+      set(action, wrapped);
+      autoHandler = wrapped;
     };
   }
 
   function update() {
     if (child?.closed) child = null;
     const active = !!document.querySelector('#hangup-button,[data-tid="call-hangup"],[data-tid="hangup-button"]');
-    if (inCall && !active) closeChild();
+    if (inCall && !active) {
+      cancelAuto();
+      closeChild();
+    }
     inCall = active;
     report();
   }
@@ -86,18 +112,25 @@
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) {
       if (automatic) closeChild();
-      automatic = false;
+      cancelAuto();
       return;
     }
     update();
-    if (!inCall || !autoHandler || child || pip?.window || document.pictureInPictureElement) return;
-    automatic = true;
-    setTimeout(() => {
-      if (automatic && document.hidden && inCall && autoHandler && !pip?.window && !document.pictureInPictureElement) {
-        autoHandler({ action: "enterpictureinpicture", enterPictureInPictureReason: "contentoccluded" });
+    if (!inCall || !autoHandler || actionDelivered || child || pip?.window || document.pictureInPictureElement) return;
+    clearTimeout(autoTimer);
+    autoTimer = setTimeout(async () => {
+      if (document.hidden && inCall && autoHandler && !pip?.window && !document.pictureInPictureElement) {
+        try {
+          await autoHandler({ action: "enterpictureinpicture", enterPictureInPictureReason: "contentoccluded" });
+        } catch (error) {
+          console.warn("Teams auto-PiP failed", error);
+        }
       }
     }, 300);
   });
-  window.addEventListener("pagehide", closeChild);
+  window.addEventListener("pagehide", () => {
+    cancelAuto();
+    closeChild();
+  });
   setInterval(update, 1000);
 })();

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import type { PopupShow } from "@type/browser";
 import { AddressBarEllipsisMenu } from "@/features/AddressBar/AddressBarEllipsisMenu";
 import { AddressOverflowMenu } from "@/features/AddressBar/AddressOverflowMenu";
@@ -22,32 +22,14 @@ import { BookmarkEditor } from "../Bookmarks/BookmarksBar/BookmarkEditor";
 import { BookmarkFolderMenu } from "../Bookmarks/BookmarksBar/BookmarkFolderMenu";
 import { BookmarkRename } from "../Bookmarks/BookmarksBar/BookmarkRename";
 import { BookmarksBarOverflow } from "../Bookmarks/BookmarksBar/BookmarksBarOverflow";
-import { AdBlockerPopover } from "../../built_in_extensions/ad-blocker/AdBlockerPopover";
-import { ExtractPopover } from "../../built_in_extensions/automation/ExtractPopover";
-import { BoardImagesPopover } from "../../built_in_extensions/boards/BoardImagesPopover";
-import { BoardDropPopover } from "../../built_in_extensions/boards/popover/BoardDropPopover";
-import { BoardsPopover } from "../../built_in_extensions/boards/popover/BoardsPopover";
-import { ClearSiteDataPopover } from "../../built_in_extensions/clear-site-data/ClearSiteDataPopover";
 import { CommandPalette } from "../../built_in_extensions/command-palette/CommandPalette";
-import { MediaGrid } from "../../built_in_extensions/media/MediaGrid";
-import { MediaHub } from "../../built_in_extensions/media/MediaHub";
-import { NetworkPopover } from "../../built_in_extensions/network/NetworkPopover";
-import { NetworkSpeedPopover } from "../../built_in_extensions/network-speed/NetworkSpeedPopover";
-import { PageCapturePopover } from "../../built_in_extensions/page-capture/PageCapturePopover";
 import { PageControlsPopover } from "../../built_in_extensions/page-controls/PageControlsPopover";
-import { PasswordPopover } from "../../built_in_extensions/password/Password";
-import { PrintPdfPopover } from "../../built_in_extensions/print-to-pdf/PrintPdfPopover";
-import { ReadingPopover } from "../../built_in_extensions/reading/Reading";
-import { RewritePopover } from "../../built_in_extensions/rewrite/RewritePopover";
 import { SavedPrompt } from "../../built_in_extensions/shopping/SavedPrompt";
-import { SelectionTranslatePopover } from "../../built_in_extensions/translate/SelectionTranslate";
-import { TranslatePopover } from "../../built_in_extensions/translate/Translate";
-import { WebpageMarkdownPopover } from "../../built_in_extensions/webpage-markdown/WebpageMarkdownPopover";
-import { WhatRunsPopover } from "../../built_in_extensions/what-runs/WhatRunsPopover";
 import { DownloadsPopover } from "../Downloads/DownloadsPopover";
 import { FindAllPopover } from "../FindAll/FindAllPopover";
 import { HistoryPopover } from "../History/HistoryPopover";
 import { UnresponsivePrompt } from "../PageRecovery/UnresponsivePrompt";
+import { GuestMenu } from "../Guest/GuestMenu";
 import { PermissionPrompt } from "../Permissions/PermissionPrompt";
 import { ShortcutSheet } from "../Shortcuts/ShortcutSheet";
 import { SiteInfoPanel } from "../SiteInfo/SiteInfoPanel";
@@ -62,6 +44,29 @@ import { WorkspaceMenu } from "../Workspace/WorkspaceMenu";
 import { BookmarkMenuTarget, BookmarksBarContextMenu } from "../Bookmarks/BookmarksBar/BookmarksBarContextMenu";
 
 
+// Keep common menus synchronous in the reusable host. Load specialized
+// extension panels only when requested, before reporting their measured size.
+const AdBlockerPopover = lazy(() => import("../../built_in_extensions/ad-blocker/AdBlockerPopover").then((module) => ({ default: module.AdBlockerPopover })));
+const ExtractPopover = lazy(() => import("../../built_in_extensions/automation/ExtractPopover").then((module) => ({ default: module.ExtractPopover })));
+const BoardImagesPopover = lazy(() => import("../../built_in_extensions/boards/BoardImagesPopover").then((module) => ({ default: module.BoardImagesPopover })));
+const BoardDropPopover = lazy(() => import("../../built_in_extensions/boards/popover/BoardDropPopover").then((module) => ({ default: module.BoardDropPopover })));
+const BoardsPopover = lazy(() => import("../../built_in_extensions/boards/popover/BoardsPopover").then((module) => ({ default: module.BoardsPopover })));
+const ClearSiteDataPopover = lazy(() => import("../../built_in_extensions/clear-site-data/ClearSiteDataPopover").then((module) => ({ default: module.ClearSiteDataPopover })));
+const MediaGrid = lazy(() => import("../../built_in_extensions/media/MediaGrid").then((module) => ({ default: module.MediaGrid })));
+const MediaHub = lazy(() => import("../../built_in_extensions/media/MediaHub").then((module) => ({ default: module.MediaHub })));
+const NetworkPopover = lazy(() => import("../../built_in_extensions/network/NetworkPopover").then((module) => ({ default: module.NetworkPopover })));
+const NetworkSpeedPopover = lazy(() => import("../../built_in_extensions/network-speed/NetworkSpeedPopover").then((module) => ({ default: module.NetworkSpeedPopover })));
+const PageCapturePopover = lazy(() => import("../../built_in_extensions/page-capture/PageCapturePopover").then((module) => ({ default: module.PageCapturePopover })));
+const PasswordPopover = lazy(() => import("../../built_in_extensions/password/Password").then((module) => ({ default: module.PasswordPopover })));
+const PrintPdfPopover = lazy(() => import("../../built_in_extensions/print-to-pdf/PrintPdfPopover").then((module) => ({ default: module.PrintPdfPopover })));
+const ReadingPopover = lazy(() => import("../../built_in_extensions/reading/Reading").then((module) => ({ default: module.ReadingPopover })));
+const RewritePopover = lazy(() => import("../../built_in_extensions/rewrite/RewritePopover").then((module) => ({ default: module.RewritePopover })));
+const SelectionTranslatePopover = lazy(() => import("../../built_in_extensions/translate/SelectionTranslate").then((module) => ({ default: module.SelectionTranslatePopover })));
+const TranslatePopover = lazy(() => import("../../built_in_extensions/translate/Translate").then((module) => ({ default: module.TranslatePopover })));
+const WebpageMarkdownPopover = lazy(() => import("../../built_in_extensions/webpage-markdown/WebpageMarkdownPopover").then((module) => ({ default: module.WebpageMarkdownPopover })));
+const WhatRunsPopover = lazy(() => import("../../built_in_extensions/what-runs/WhatRunsPopover").then((module) => ({ default: module.WhatRunsPopover })));
+
+
 type PopupPageProps = {
   popup: string;
   params: URLSearchParams;
@@ -69,7 +74,12 @@ type PopupPageProps = {
 
 /** `host` is a popup window that stays loaded and shows whatever it is sent. Toasts load
  * their own route. */
-export function PopupPage({ popup, params }: PopupPageProps) {
+export function PopupPage({ guest, ...props }: PopupPageProps & { guest?: boolean }) {
+  if (guest) return props.popup === "host" ? <PopupHost appearanceReady /> : <RoutedPopup {...props} />;
+  return <ProfilePopup {...props} />;
+}
+
+function ProfilePopup({ popup, params }: PopupPageProps) {
   const { loaded } = useAppearanceState();
   useBookmarksState();
   useTabs();
@@ -124,7 +134,9 @@ function PopupHost({ appearanceReady }: { appearanceReady: boolean }) {
   }
   return (
     <PopupHostContext.Provider value={host}>
-      <PopupContent key={show.token} popup={show.kind} params={params} />
+      <Suspense key={show.token} fallback={null}>
+        <PopupContent popup={show.kind} params={params} />
+      </Suspense>
     </PopupHostContext.Provider>
   );
 }
@@ -185,6 +197,9 @@ function bookmarkMenuTarget(params: URLSearchParams): BookmarkMenuTarget | null 
 
 function PopupContent({ popup, params }: PopupPageProps) {
   switch (popup) {
+    case "guest-menu":
+    case "guest-tab":
+      return <GuestMenu tabId={Number(params.get("id"))} context={popup === "guest-tab"} />;
     case "downloads":
       return <DownloadsPopover />;
     case "history":

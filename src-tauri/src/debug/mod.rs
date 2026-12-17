@@ -7,6 +7,8 @@
 mod hud;
 mod outline;
 mod passage;
+#[cfg(debug_assertions)]
+pub(crate) mod performance;
 pub mod stderr;
 mod webviews;
 
@@ -358,6 +360,8 @@ pub(crate) fn next_id() -> u64 {
 }
 
 fn push_ipc(batch: Vec<DebugIpcRecord>) {
+    #[cfg(debug_assertions)]
+    crate::debug::performance::mark("ipc_batch");
     let mut feed = feed();
     for mut record in batch {
         record.id = feed.next_id;

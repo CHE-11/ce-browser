@@ -2,6 +2,7 @@ import { invoke as tauriInvoke, type InvokeArgs, type InvokeOptions } from "@tau
 import { listen as tauriListen, type EventCallback, type EventName, type Options, type UnlistenFn } from "@tauri-apps/api/event";
 import type { DebugIpcRecord } from "@type/browser";
 import { debugCaptureLabel, debugCaptureOn } from "./debug-capture";
+import { recordIpc } from "./performance";
 
 /**
  * `invoke` and `listen` for `browser-client.ts`. While the Debug HUD extension is on, every call
@@ -67,6 +68,7 @@ function errorText(reason: unknown) {
 }
 
 export function invoke<T>(cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promise<T> {
+  if (import.meta.env.DEV) recordIpc();
   if (!debugCaptureOn() || cmd.startsWith("debug_")) {
     return tauriInvoke<T>(cmd, args, options);
   }

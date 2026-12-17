@@ -94,7 +94,7 @@ export function BrowserBody({
             : activeTab?.failure
               ? <PageFailure tab={activeTab} failure={activeTab.failure} className="absolute inset-0" />
               : pagePending(activeTab, shown)
-                ? <PageLoading tab={activeTab} className="absolute inset-0" />
+                ? <PageLoading key={activeTab.id} tab={activeTab} className="absolute inset-0" />
                 : null}
           {splitShown && split ? <SplitDivider split={split} activeId={snapshot.activeId} /> : null}
         </div>

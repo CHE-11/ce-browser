@@ -775,6 +775,9 @@ fn open_at(
     request: PopupRequest,
     depth: usize,
 ) -> Result<bool, String> {
+    if crate::guest::minimal() && !crate::guest::allows_popup(&request.kind) {
+        return Ok(false);
+    }
     let key = format!("{}?{}", request.kind, request.params);
     // Hovering the folder list must not replace the rename or add-folder popup sitting on top of it.
     if let Some(label) = editor_kept_open(app, window, depth, &request.kind) {

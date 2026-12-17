@@ -348,6 +348,7 @@ export function BookmarksBar({ tree, activeId, activePinned = false, textSize, p
       <div
         id="bookmarks-bar-items"
         ref={slotRef}
+        style={{ minHeight: itemStyle.minHeight }}
         className={cn(
           "flex min-w-0 flex-1 items-center gap-0.5 self-stretch overflow-x-clip overflow-y-visible",
           bookmarksBarAlignClass(bookmarksBarAlign(align)),
@@ -355,7 +356,7 @@ export function BookmarksBar({ tree, activeId, activePinned = false, textSize, p
         onDragOver={drag.listProps.onDragOver}
         onDrop={dropAtVisibleEnd}
       >
-        {items.length === 0 ? (
+        {tree && settings && items.length === 0 ? (
           <span id="bookmarks-bar-empty" className="px-2 text-xs text-zinc-500">
             Press Ctrl+D to bookmark a page. Bookmarks in the bar folder show here.
           </span>

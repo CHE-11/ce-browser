@@ -161,6 +161,8 @@ fn save_session(app: &AppHandle, allow_empty: bool) -> Result<(), String> {
         closed: tabs::closed_for_session(app),
         side_panels: tabs::saved_dock(app),
     };
+    #[cfg(debug_assertions)]
+    crate::debug::performance::mark("session_write");
     files::write_json(&paths::data_file(app, FILE), &file)
 }
 
@@ -183,11 +185,33 @@ pub fn shutdown(app: &AppHandle) {
 }
 
 pub fn restore(app: &AppHandle) -> Result<(), String> {
-    let mut file: SessionFile = files::read_json(&paths::data_file(app, FILE));
+    #[cfg(debug_assertions)]
+    let _timer = crate::debug::performance::Span("restore", std::time::Instant::now());
+    let file: SessionFile = files::read_json(&paths::data_file(app, FILE));
+    #[cfg(debug_assertions)]
+    crate::debug::performance::mark("session_read");
+    restore_file(app, file, settings::get(app).startup == "restore")
+}
+
+#[cfg(debug_assertions)]
+pub fn benchmark_guest(app: &AppHandle, count: usize) -> Result<(), String> {
+    let _timer = crate::debug::performance::Span("restore", std::time::Instant::now());
+    let file = SessionFile {
+        tabs: (0..count).map(|i| SessionTabFile {
+            title: format!("Benchmark {}", i + 1),
+            url: "ce://history".into(),
+            ..Default::default()
+        }).collect(),
+        active_index: count.checked_sub(1),
+        ..Default::default()
+    };
+    restore_file(app, file, true)
+}
+
+fn restore_file(app: &AppHandle, mut file: SessionFile, restore_all: bool) -> Result<(), String> {
     crate::panel_startup::recover(app, &mut file);
     let side_panels = std::mem::take(&mut file.side_panels);
     tabs::restore_closed_list(app, std::mem::take(&mut file.closed));
-    let restore_all = settings::get(app).startup == "restore";
     let workspaces = tabs::normalize_workspaces(file.workspaces);
     let known = |id: &str| workspaces.iter().any(|workspace| workspace.id == id);
     let active_workspace = if known(&file.active_workspace) {

@@ -24,6 +24,7 @@ type BrowserHeaderProps = {
   showBookmarksBar: boolean;
   /** Built-in tools in a row above the bookmarks bar. */
   showToolsToolbar: boolean;
+  pendingToolbarHeight: number;
   toolbarRef?: RefObject<HTMLElement | null>;
   /** The tab whose find session is open. Other tabs leave the bar hidden. */
   findTab: number | null;
@@ -49,6 +50,7 @@ export function BrowserHeader({
   settings,
   showBookmarksBar,
   showToolsToolbar,
+  pendingToolbarHeight,
   toolbarRef,
   findTab,
   findToken,
@@ -76,6 +78,8 @@ export function BrowserHeader({
       />
       {showToolsToolbar ? (
         <ExtensionsToolbar ref={toolbarRef} side="top" activeTab={activeTab} extensions={extensions} settings={settings} />
+      ) : pendingToolbarHeight > 0 ? (
+        <div id="tools-toolbar-placeholder" aria-hidden className="shrink-0" style={{ height: pendingToolbarHeight }} />
       ) : null}
       {showBookmarksBar && hostBar ? (
         <HostBookmarksBar extensionId={hostBar.id} height={settings?.bookmarksBarHeight} />

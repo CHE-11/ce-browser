@@ -10,7 +10,7 @@ import { extensionOpenAs, extensionPanelResizable, extensionPanelSide, extension
 import { focusRing } from "@/lib/focus-ring";
 import { toolbarPlacement } from "@/lib/toolbar-pin";
 import type { BrowserSettings, ExtensionInfo, ExtensionOpenAs, HostPanelSide, ToolbarPlacement } from "@type/browser";
-import { ChevronDown, ChevronUp, Settings2, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronUp, RefreshCw, Settings2, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { RemoveExtensionDialog } from "./RemoveExtensionDialog";
 
@@ -325,8 +325,17 @@ export function StoreExtensionsTable({
                   <td id={`${domId}-actions`} className="w-[80px] px-1 py-2.5 align-middle">
                     {!paused && <div id={`${domId}-action-row`} className="flex flex-wrap items-center gap-1">
                       {extension.updateVersion ? (
-                        <Button id={`${domId}-update`} size="sm" variant="primary" disabled={busy} onClick={() => onUpdate(extension.id)}>
-                          Update to {extension.updateVersion}
+                        <Button
+                          id={`${domId}-update`}
+                          size="sm"
+                          variant="primary"
+                          className="size-7 px-0"
+                          title={`Update to ${extension.updateVersion}`}
+                          aria-label={`Update to ${extension.updateVersion}`}
+                          disabled={busy}
+                          onClick={() => onUpdate(extension.id)}
+                        >
+                          <RefreshCw id={`${domId}-update-icon`} className="size-3.5" aria-hidden />
                         </Button>
                       ) : null}
                       {extension.optionsPage ? (

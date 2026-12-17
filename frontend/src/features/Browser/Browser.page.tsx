@@ -4,8 +4,9 @@ import { backdropSupport, clearFind, onBrowserCommand, openPopup, setUiInsets } 
 import { leaveTab } from "@/lib/tab-hover";
 import { hostToolbarIds, splitToolbar } from "@/lib/toolbar-pin";
 import { toolbarSide } from "@/lib/toolbar-side";
-import { useTabs, useBookmarks, useDownloads, useHistory, useExtensions, useHostExtensions, useAppearanceFromSettings } from "@/lib/use-browser";
+import { useTabs, useBookmarks, useDownloads, useHistory, useExtensions, useHostExtensions, useAppearanceState } from "@/lib/use-browser";
 import { useRef, useState, useEffect, useLayoutEffect } from "react";
+import { insetKey, readToolbarHeight, rememberToolbarHeight } from "@/lib/browser-insets";
 import type { PopupKind } from "@type/browser";
 import { BrowserBody } from "./BrowserBody";
 import { BrowserHeader } from "./BrowserHeader";
@@ -19,9 +20,11 @@ export function BrowserPage() {
   const bookmarks = useBookmarks();
   const downloads = useDownloads();
   const history = useHistory();
-  const { extensions } = useExtensions();
-  const hostExtensions = useHostExtensions().extensions;
-  const settings = useAppearanceFromSettings();
+  const { extensions, loaded: extensionsLoaded } = useExtensions();
+  const { extensions: hostExtensions, loaded: hostsLoaded } = useHostExtensions();
+  const { settings, loaded: settingsLoaded } = useAppearanceState();
+  const [initialToolbarHeight] = useState(readToolbarHeight);
+  const toolbarReady = settingsLoaded && extensionsLoaded && hostsLoaded;
   const headerRef = useRef<HTMLDivElement>(null);
   const sidebarRef = useRef<HTMLElement>(null);
   const toolbarRef = useRef<HTMLElement>(null);
@@ -44,6 +47,7 @@ export function BrowserPage() {
   const toolSide = toolbarSide(settings);
   const showTools = !snapshot.fullscreen && settings?.showToolsToolbar !== false && toolSplit.tools.length > 0;
   const showToolStrip = showTools && (toolSide === "left" || toolSide === "right");
+  const showTopToolbar = showTools && toolSide === "top";
   const split = snapshot.split;
   const splitShown =
     !!split && !snapshot.fullscreen && (snapshot.activeId === split.left || snapshot.activeId === split.right);
@@ -172,6 +176,8 @@ export function BrowserPage() {
     };
   }, []);
 
+  const reportedInsets = useRef("");
+  const lastToolbarHeight = useRef(initialToolbarHeight);
   useLayoutEffect(() => {
     const header = headerRef.current;
     if (!header) {
@@ -182,9 +188,6 @@ export function BrowserPage() {
       const top = Math.ceil(height);
       // Pages are placed on the next whole pixel. This starts the strip beside them there too.
       const browser = header.closest("#browser");
-      if (browser instanceof HTMLElement) {
-        browser.style.setProperty("--chrome-top-slack", `${top - height}px`);
-      }
       const sidebar = sidebarRef.current ? Math.ceil(sidebarRef.current.getBoundingClientRect().width) : 0;
       const toolBox = toolbarRef.current?.getBoundingClientRect();
       const toolWidth = toolBox ? Math.ceil(toolBox.width) : 0;
@@ -194,10 +197,34 @@ export function BrowserPage() {
       const left = sidebar + (toolSide === "left" ? toolWidth : 0);
       const right = (toolSide === "right" ? toolWidth : 0) + resultsWidth;
       const bottom = toolSide === "bottom" ? toolHeight : 0;
-      void setUiInsets(top, left, right, bottom);
+      if (toolbarReady && settings && !snapshot.fullscreen) {
+        const height = showTopToolbar ? toolHeight : 0;
+        if (height !== lastToolbarHeight.current && (!showTopToolbar || height > 0)) {
+          lastToolbarHeight.current = height;
+          rememberToolbarHeight(height);
+        }
+      }
+      const key = insetKey(top, left, right, bottom);
+      if (!key) return;
+      const slack = `${top - height}px`;
+      if (browser instanceof HTMLElement && browser.style.getPropertyValue("--chrome-top-slack") !== slack) {
+        browser.style.setProperty("--chrome-top-slack", slack);
+      }
+      if (reportedInsets.current === key) return;
+      reportedInsets.current = key;
+      void setUiInsets(top, left, right, bottom).catch(() => {
+        if (reportedInsets.current === key) reportedInsets.current = "";
+      });
     };
     report();
-    const observer = new ResizeObserver(report);
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        report();
+      });
+    });
     observer.observe(header);
     if (sidebarRef.current) {
       observer.observe(sidebarRef.current);
@@ -209,8 +236,11 @@ export function BrowserPage() {
     if (results) {
       observer.observe(results);
     }
-    return () => observer.disconnect();
-  }, [vertical, snapshot.fullscreen, showToolStrip, toolSide, settings?.verticalToolbarLabels, findPanel, findShown]);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [vertical, snapshot.fullscreen, showToolStrip, showTopToolbar, toolbarReady, toolSide, settings, findPanel, findShown]);
 
   const showBookmarksBar = settings?.showBookmarksBar ?? true;
 
@@ -226,7 +256,8 @@ export function BrowserPage() {
         extensions={extensions}
         settings={settings}
         showBookmarksBar={showBookmarksBar}
-        showToolsToolbar={showTools && toolSide === "top"}
+        showToolsToolbar={showTopToolbar}
+        pendingToolbarHeight={toolbarReady || snapshot.fullscreen ? 0 : initialToolbarHeight}
         toolbarRef={toolSide === "top" ? toolbarRef : undefined}
         findTab={findTab}
         findToken={findToken}

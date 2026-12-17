@@ -1,6 +1,6 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use image::codecs::jpeg::JpegEncoder;
@@ -26,6 +26,7 @@ pub fn get(id: u32) -> Option<String> {
 }
 
 pub fn forget(id: u32) {
+    pending().lock().expect("thumbnail queue").ids.retain(|item| *item != id);
     cache().lock().expect("thumbnails").remove(&id);
 }
 
@@ -54,6 +55,10 @@ pub fn capture(app: &AppHandle, id: u32) -> Option<String> {
         .decode(data)
         .ok()?;
     let url = shrink(&bytes)?;
+    // Navigation, sleep and closing can all race the screenshot and JPEG resize.
+    if !tabs::capturable(app, id) {
+        return None;
+    }
     cache().lock().expect("thumbnails").insert(id, url.clone());
     Some(url)
 }
@@ -83,11 +88,64 @@ fn shrink(bytes: &[u8]) -> Option<String> {
     ))
 }
 
-/// Captures the tab on a worker thread, so the caller does not wait.
+const CAPTURE_DELAY: Duration = Duration::from_millis(250);
+
+#[derive(Default)]
+struct Pending {
+    ids: VecDeque<u32>,
+    running: bool,
+    last_request: Option<Instant>,
+}
+
+impl Pending {
+    fn enqueue(&mut self, id: u32) -> bool {
+        self.last_request = Some(Instant::now());
+        self.ids.retain(|item| *item != id);
+        self.ids.push_front(id);
+        // Older entries can still be captured on demand when the switcher opens.
+        self.ids.truncate(8);
+        !std::mem::replace(&mut self.running, true)
+    }
+
+    fn remaining_delay(&self, now: Instant) -> Duration {
+        self.last_request.map_or(Duration::ZERO, |last| {
+            CAPTURE_DELAY.saturating_sub(now.saturating_duration_since(last))
+        })
+    }
+
+    fn next(&mut self) -> Option<u32> {
+        let id = self.ids.pop_front();
+        self.running = id.is_some();
+        id
+    }
+}
+
+fn pending() -> &'static Mutex<Pending> {
+    static PENDING: OnceLock<Mutex<Pending>> = OnceLock::new();
+    PENDING.get_or_init(Mutex::default)
+}
+
+/// Limit speculative screenshots to one worker. Wait for the switch to settle
+/// before asking the compositor for pixels or starting an expensive resize.
 pub fn capture_later(app: &AppHandle, id: u32) {
+    if !pending().lock().expect("thumbnail queue").enqueue(id) {
+        return;
+    }
     let app = app.clone();
-    std::thread::spawn(move || {
+    std::thread::spawn(move || loop {
+        let mut queue = pending().lock().expect("thumbnail queue");
+        let delay = queue.remaining_delay(Instant::now());
+        if !delay.is_zero() {
+            drop(queue);
+            std::thread::sleep(delay);
+            continue;
+        }
+        let Some(id) = queue.next() else {
+            break;
+        };
+        drop(queue);
         capture(&app, id);
+        std::thread::sleep(CAPTURE_DELAY);
     });
 }
 
@@ -99,6 +157,23 @@ pub fn thumbnail(app: &AppHandle, id: u32) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::shrink;
+    #[test]
+    fn rapid_switches_share_a_bounded_worker_and_keep_recent_tabs() {
+        let mut pending = super::Pending::default();
+        assert!(pending.enqueue(1));
+        for id in 2..=20 {
+            assert!(!pending.enqueue(id));
+        }
+        assert!(!pending.enqueue(17));
+        let last = pending.last_request.unwrap();
+        assert_eq!(pending.remaining_delay(last), super::CAPTURE_DELAY);
+        assert!(pending.remaining_delay(last + super::CAPTURE_DELAY).is_zero());
+        assert_eq!(pending.ids.len(), 8);
+        assert_eq!(pending.next(), Some(17));
+        assert_eq!(pending.next(), Some(20));
+        while pending.next().is_some() {}
+        assert!(pending.enqueue(21));
+    }
     use base64::Engine;
     use image::{ImageFormat, RgbImage};
     use std::io::Cursor;

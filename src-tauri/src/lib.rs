@@ -121,6 +121,27 @@ async fn blocking<T: Send + 'static>(
 
 // Tabs and navigation. These are async: creating or moving a page view waits on the main thread.
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProfileMode {
+    ephemeral: bool,
+    minimal: bool,
+}
+
+#[tauri::command]
+fn profile_mode() -> Result<ProfileMode, String> {
+    Ok(ProfileMode { ephemeral: guest::active(), minimal: guest::minimal() })
+}
+
+#[tauri::command]
+async fn print_guest_tab(app: AppHandle, id: u32) -> Result<(), String> {
+    if !guest::minimal() {
+        return Err("Guest printing is unavailable".into());
+    }
+    let view = tabs::page_view(&app, id).ok_or("Tab closed")?;
+    webview2::show_print_dialog(&view)
+}
+
 #[tauri::command]
 async fn list_tabs(app: AppHandle) -> TabsSnapshot {
     tabs::snapshot(&app)
@@ -3701,6 +3722,8 @@ fn build_window(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(debug_assertions)]
+    crate::debug::performance::mark("launch");
     engine::bootstrap();
     debug::stderr::capture();
     system::read_args();
@@ -3719,6 +3742,8 @@ pub fn run() {
             std::thread::spawn(move || responder.respond(boards::serve(&app, &label, &request)));
         })
         .setup(|app| {
+            #[cfg(debug_assertions)]
+            crate::debug::performance::mark("setup");
             let handle = app.handle().clone();
             debug::init(&handle);
             hang_guard::init(&handle);
@@ -3766,28 +3791,60 @@ pub fn run() {
             update::init(&handle);
             boards::init(&handle);
             build_window(&handle)?;
-            extension_popouts::start(&handle);
-            host_extensions::start(&handle);
+            #[cfg(debug_assertions)]
+            crate::debug::performance::mark("window");
+            if !guest::minimal() {
+                extension_popouts::start(&handle);
+            }
+            #[cfg(debug_assertions)]
+            crate::debug::performance::mark("extension_popouts");
+            if !guest::minimal() {
+                host_extensions::start(&handle);
+            }
+            #[cfg(debug_assertions)]
+            crate::debug::performance::mark("host_extensions");
             system::start(&handle);
-            automation::desktop_hud::start(&handle);
+            #[cfg(debug_assertions)]
+            crate::debug::performance::mark("system");
+            if !guest::minimal() {
+                automation::desktop_hud::start(&handle);
+            }
             update::start(&handle);
+            #[cfg(debug_assertions)]
+            crate::debug::performance::mark("update");
             if !guest::active() {
                 prices::start(&handle);
+                #[cfg(debug_assertions)]
+                crate::debug::performance::mark("prices");
                 if !panel_startup::recovering() {
                     extension_store::start(&handle);
+                    #[cfg(debug_assertions)]
+                    crate::debug::performance::mark("extension_store");
                 }
                 automation::agent::init(&handle);
+                #[cfg(debug_assertions)]
+                crate::debug::performance::mark("automation::agent");
                 automation::mcp::init(&handle);
+                #[cfg(debug_assertions)]
+                crate::debug::performance::mark("automation::mcp");
                 automation::scheduler::init(&handle);
+                #[cfg(debug_assertions)]
+                crate::debug::performance::mark("automation::scheduler");
             }
 
             tauri::async_runtime::spawn(async move {
                 if guest::active() {
+                    #[cfg(debug_assertions)]
+                    if let Some(count) = debug::performance::guest_workload() {
+                        if let Err(error) = session::benchmark_guest(&handle, count) {
+                            eprintln!("benchmark restore: {error}");
+                        } else {
+                            debug::performance::mark("restored");
+                        }
+                        return;
+                    }
                     if let Err(error) = tabs::create_tab(&handle, None, false, None) {
                         eprintln!("guest: {error}");
-                    }
-                    if let Err(error) = tabs::ensure_bookmarks_host(&handle, tabs::WINDOW) {
-                        eprintln!("bookmarks: {error}");
                     }
                     system::apply_launch(&handle);
                     return;
@@ -3801,6 +3858,8 @@ pub fn run() {
                 }
                 system::apply_launch(&handle);
                 system::open_pending_files(&handle);
+                #[cfg(debug_assertions)]
+                crate::debug::performance::mark("restored");
                 update::note_version(&handle);
                 let extensions_app = handle.clone();
                 let deferred = extensions::startup_load_is_deferred();
@@ -3895,9 +3954,11 @@ pub fn run() {
                 WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                     placement::note(window);
                     debug::follow(window.app_handle(), &label);
-                    let app = window.app_handle().clone();
-                    let label = label.clone();
-                    tauri::async_runtime::spawn(async move { tabs::layout(&app, &label) });
+                    tabs::schedule_resize(
+                        window.app_handle(),
+                        &label,
+                        matches!(event, WindowEvent::ScaleFactorChanged { .. }),
+                    );
                 }
                 WindowEvent::ThemeChanged(theme) => {
                     let app = window.app_handle().clone();
@@ -3948,7 +4009,9 @@ pub fn run() {
                 _ => {}
             }
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(guest::guard(tauri::generate_handler![
+            profile_mode,
+            print_guest_tab,
             list_tabs,
             create_tab,
             close_tab,
@@ -4442,7 +4505,7 @@ pub fn run() {
             debug::debug_reload_webview,
             debug::debug_paths,
             debug::debug_reveal_path
-        ])
+        ]))
         .build(context)
         .expect("error while running tauri application")
         .run(|_app, event| match event {

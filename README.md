@@ -58,6 +58,8 @@ The shell commands are:
 
 After a Rust edit, `tauri dev` rebuilds and restarts the app. Call `health` again and wait until `startedAt` changes before testing. Frontend edits reload through Vite and leave Passage running.
 
+See [Native performance benchmarks](scripts/performance.md) for guest launches, tab switching, visible page timing and process-tree measurements.
+
 Webviews are addressed by label. `ui` is the React browser chrome. `tab-<id>` is a page. `popup-<window>-<n>` is a menu, panel or extension popup. `webviews` lists them.
 
 | Tool | What it does |

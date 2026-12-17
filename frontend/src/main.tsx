@@ -1,46 +1,50 @@
 import "./lib/console-capture";
-import { StrictMode } from "react";
+import { lazy, Profiler, StrictMode, Suspense } from "react";
+import { startPerformanceTracking, recordCommit } from "./lib/performance";
 import { createRoot } from "react-dom/client";
 import { applyAppearance, applyFont, noteWindowsScheme, readAppearance, readFont } from "./lib/appearance";
 import { getUserStyles, getWindowsColorScheme, onUserStylesChanged, onWindowsColorScheme } from "./lib/browser-client";
+import { useGuestMode } from "./lib/useGuestMode";
 import { useRoute } from "./lib/route";
 import { applyUserStyles } from "./lib/user-styles";
 import { applyZoom, readZoom } from "./lib/zoom";
 import { PanelSurface } from "./components/PanelDock";
-import { AgentPage } from "./built_in_extensions/agent/Agent.page";
-import { AgentPanelPage } from "./built_in_extensions/agent/AgentPanel.page";
-import { DesktopHudPage } from "./built_in_extensions/agent/DesktopHud.page";
-import { AutomationsPage } from "./built_in_extensions/automation/Automations.page";
-import { AutomationsPanelPage } from "./built_in_extensions/automation/AutomationsPanel.page";
-import { CaptureEditorPage } from "./built_in_extensions/capture-editor/CaptureEditor.page";
 import { BrowserPage } from "./features/Browser/Browser.page";
-import { DownloadsPage } from "./features/Downloads/Downloads.page";
-import { FilesPage } from "./built_in_extensions/files/Files.page";
-import { NetworkPage } from "./built_in_extensions/network/Network.page";
-import { ExtensionsPage } from "./features/Extensions/Extensions.page";
-import { PeekPage } from "./features/Peek/Peek.page";
-import { PermissionsPage } from "./features/Permissions/Permissions.page";
-import { PopupPage } from "./features/Popup/Popup.page";
-import { PrintEditorPage } from "./built_in_extensions/print-to-pdf/PrintEditor.page";
-import { ReaderPage } from "./built_in_extensions/reader/Reader.page";
-import { ScriptsPage } from "./built_in_extensions/scripting/Scripts.page";
-import { ConsolePanelPage } from "./built_in_extensions/console/ConsolePanel.page";
-import { ScriptingPanelPage } from "./built_in_extensions/scripting/ScriptingPanel.page";
-import { RewritesPage } from "./built_in_extensions/rewrites/Rewrites.page";
-import { ShortcutsPage } from "./features/Shortcuts/Shortcuts.page";
-import { StoragePage } from "./features/Storage/Storage.page";
-import { SettingsPage } from "./features/Settings/Settings.page";
-import { StylesPage } from "./features/Styles/Styles.page";
-import { ShoppingPage } from "./built_in_extensions/shopping/Shopping.page";
-import { ShoppingPanelPage } from "./built_in_extensions/shopping/ShoppingPanel.page";
-import { WhatsNewPage } from "./features/WhatsNew/WhatsNew.page";
 import "./index.css";
-import { BookmarksPage } from "./features/Bookmarks/Bookmarks.page";
-import { BoardsPage } from "./built_in_extensions/boards/page/Boards.page";
-import { DebugHudPage } from "./built_in_extensions/debug-hud/DebugHud.page";
-import { DebugOutlinePage } from "./built_in_extensions/debug-hud/DebugOutline.page";
-import { HistoryPage } from "./features/History/History.page";
 
+const AgentPage = lazy(() => import("./built_in_extensions/agent/Agent.page").then((module) => ({ default: module.AgentPage })));
+const AgentPanelPage = lazy(() => import("./built_in_extensions/agent/AgentPanel.page").then((module) => ({ default: module.AgentPanelPage })));
+const DesktopHudPage = lazy(() => import("./built_in_extensions/agent/DesktopHud.page").then((module) => ({ default: module.DesktopHudPage })));
+const AutomationsPage = lazy(() => import("./built_in_extensions/automation/Automations.page").then((module) => ({ default: module.AutomationsPage })));
+const AutomationsPanelPage = lazy(() => import("./built_in_extensions/automation/AutomationsPanel.page").then((module) => ({ default: module.AutomationsPanelPage })));
+const CaptureEditorPage = lazy(() => import("./built_in_extensions/capture-editor/CaptureEditor.page").then((module) => ({ default: module.CaptureEditorPage })));
+const DownloadsPage = lazy(() => import("./features/Downloads/Downloads.page").then((module) => ({ default: module.DownloadsPage })));
+const FilesPage = lazy(() => import("./built_in_extensions/files/Files.page").then((module) => ({ default: module.FilesPage })));
+const NetworkPage = lazy(() => import("./built_in_extensions/network/Network.page").then((module) => ({ default: module.NetworkPage })));
+const ExtensionsPage = lazy(() => import("./features/Extensions/Extensions.page").then((module) => ({ default: module.ExtensionsPage })));
+const PeekPage = lazy(() => import("./features/Peek/Peek.page").then((module) => ({ default: module.PeekPage })));
+const PermissionsPage = lazy(() => import("./features/Permissions/Permissions.page").then((module) => ({ default: module.PermissionsPage })));
+const PopupPage = lazy(() => import("./features/Popup/Popup.page").then((module) => ({ default: module.PopupPage })));
+const PrintEditorPage = lazy(() => import("./built_in_extensions/print-to-pdf/PrintEditor.page").then((module) => ({ default: module.PrintEditorPage })));
+const ReaderPage = lazy(() => import("./built_in_extensions/reader/Reader.page").then((module) => ({ default: module.ReaderPage })));
+const ScriptsPage = lazy(() => import("./built_in_extensions/scripting/Scripts.page").then((module) => ({ default: module.ScriptsPage })));
+const ConsolePanelPage = lazy(() => import("./built_in_extensions/console/ConsolePanel.page").then((module) => ({ default: module.ConsolePanelPage })));
+const ScriptingPanelPage = lazy(() => import("./built_in_extensions/scripting/ScriptingPanel.page").then((module) => ({ default: module.ScriptingPanelPage })));
+const RewritesPage = lazy(() => import("./built_in_extensions/rewrites/Rewrites.page").then((module) => ({ default: module.RewritesPage })));
+const ShortcutsPage = lazy(() => import("./features/Shortcuts/Shortcuts.page").then((module) => ({ default: module.ShortcutsPage })));
+const StoragePage = lazy(() => import("./features/Storage/Storage.page").then((module) => ({ default: module.StoragePage })));
+const SettingsPage = lazy(() => import("./features/Settings/Settings.page").then((module) => ({ default: module.SettingsPage })));
+const StylesPage = lazy(() => import("./features/Styles/Styles.page").then((module) => ({ default: module.StylesPage })));
+const ShoppingPage = lazy(() => import("./built_in_extensions/shopping/Shopping.page").then((module) => ({ default: module.ShoppingPage })));
+const ShoppingPanelPage = lazy(() => import("./built_in_extensions/shopping/ShoppingPanel.page").then((module) => ({ default: module.ShoppingPanelPage })));
+const WhatsNewPage = lazy(() => import("./features/WhatsNew/WhatsNew.page").then((module) => ({ default: module.WhatsNewPage })));
+const BookmarksPage = lazy(() => import("./features/Bookmarks/Bookmarks.page").then((module) => ({ default: module.BookmarksPage })));
+const BoardsPage = lazy(() => import("./built_in_extensions/boards/page/Boards.page").then((module) => ({ default: module.BoardsPage })));
+const DebugHudPage = lazy(() => import("./built_in_extensions/debug-hud/DebugHud.page").then((module) => ({ default: module.DebugHudPage })));
+const DebugOutlinePage = lazy(() => import("./built_in_extensions/debug-hud/DebugOutline.page").then((module) => ({ default: module.DebugOutlinePage })));
+const HistoryPage = lazy(() => import("./features/History/History.page").then((module) => ({ default: module.HistoryPage })));
+
+if (import.meta.env.DEV) startPerformanceTracking();
 const appearance = readAppearance();
 applyAppearance(appearance.theme, appearance.colorMode);
 applyFont(readFont());
@@ -56,8 +60,21 @@ void getUserStyles()
   .catch(() => undefined);
 void onUserStylesChanged((styles) => applyUserStyles(styles.css));
 
+const GuestBrowser = lazy(() => import("./features/Guest/Guest.page").then(m => ({ default: m.GuestPage })));
+const GuestStart = lazy(() => import("./features/Guest/GuestStart.page").then(m => ({ default: m.GuestStartPage })));
+
 function App() {
   const route = useRoute();
+  const guest = useGuestMode();
+  if (guest === null) return null;
+  if (guest) {
+    if (route.kind === "browser") return <GuestBrowser />;
+    if (route.kind === "popup" && (route.popup === "host" || route.popup === "toast")) {
+      return <PopupPage popup={route.popup} params={route.params} guest />;
+    }
+    if (route.kind === "page" && route.page === "downloads") return <DownloadsPage guest />;
+    return <GuestStart />;
+  }
   if (route.kind === "browser") {
     return <BrowserPage />;
   }
@@ -159,7 +176,9 @@ if (!root) {
 if (window.top === window.self) {
   createRoot(root).render(
     <StrictMode>
-      <App />
+      <Suspense fallback={<div id="route-loading" className="size-full" aria-busy="true" />}>
+        {import.meta.env.DEV ? <Profiler id="app" onRender={recordCommit}><App /></Profiler> : <App />}
+      </Suspense>
     </StrictMode>,
   );
 }

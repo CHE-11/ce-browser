@@ -180,7 +180,12 @@ fn handle(app: &AppHandle, mut request: Request) {
 }
 
 fn health() -> Value {
+    #[cfg(debug_assertions)]
+    let metrics = super::performance::snapshot();
+    #[cfg(not(debug_assertions))]
+    let metrics = Value::Null;
     json!({
+        "performance": metrics,
         "ok": true,
         "pid": std::process::id(),
         "startedAt": STARTED_AT.get().copied().unwrap_or(0.0),

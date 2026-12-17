@@ -99,8 +99,17 @@ pub fn icon_file() -> Option<PathBuf> {
     .clone()
 }
 
-/// Security that stays on for the whole visit. Appearance can still change.
+/// Applied both on startup and after any in-memory settings change.
 pub fn lock(settings: &mut BrowserSettings) {
+    settings.pinned_tabs.clear();
+    settings.show_bookmarks_bar = false;
+    if !benchmark() {
+        settings.peek_on_shift_click = false;
+        settings.workspaces_enabled = false;
+        settings.show_tools_toolbar = false;
+        settings.host_bookmarks_bar.clear();
+        settings.host_downloads.clear();
+    }
     settings.strip_tracking = true;
     settings.fingerprint_shield = true;
     settings.https_only = true;
@@ -120,8 +129,6 @@ pub fn initial(settings: &mut BrowserSettings) {
     lock(settings);
     settings.startup = "home".into();
     settings.home_page = crate::paths::NEW_TAB.into();
-    settings.pinned_tabs.clear();
-    settings.show_bookmarks_bar = false;
     settings.https_exceptions.clear();
     settings.adblock.allowed_sites.clear();
 }
@@ -140,6 +147,62 @@ fn under_guest_root(path: &Path) -> bool {
     path.starts_with(base_dir())
 }
 
+/// Synthetic debug sessions exercise regular browser features with disposable storage.
+fn benchmark() -> bool {
+    #[cfg(debug_assertions)]
+    { crate::debug::performance::guest_workload().is_some() }
+    #[cfg(not(debug_assertions))]
+    { false }
+}
+
+pub fn minimal() -> bool {
+    active() && !benchmark()
+}
+
+// WebView2 supplies these components. Never install or expose them as profile extensions.
+pub fn component(id: &str) -> bool {
+    matches!(id, "dgiklkfkllikcanfonkcabmbdfmgleag" | "mhjfbmdgcfjbbpaeojofohoefgiehjai")
+}
+
+pub fn guard(
+    dispatch: impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static,
+) -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static {
+    move |invoke| {
+        if minimal() && !allows_command(invoke.message.command()) {
+            invoke.resolver.reject("Unavailable in Guest");
+            return true;
+        }
+        dispatch(invoke)
+    }
+}
+
+/// Only commands needed by the Guest shell, downloads and site prompts.
+pub fn allows_command(command: &str) -> bool {
+    matches!(command,
+        "profile_mode" | "list_profiles" | "list_tabs" | "create_tab" | "close_tab" | "activate_tab"
+        | "navigate" | "go_back" | "go_forward" | "reload" | "stop" | "move_tab"
+        | "duplicate_tab" | "reopen_closed_tab" | "set_ui_insets" | "zoom_tab"
+        | "find_in_page" | "clear_find" | "print_guest_tab" | "allow_certificate"
+        | "open_popup" | "close_popup" | "popup_measured" | "resize_popup" | "popup_current"
+        | "answer_permission" | "list_microphones" | "get_settings" | "windows_color_scheme"
+        | "get_user_styles" | "list_downloads" | "computer_name" | "pause_download"
+        | "resume_download" | "cancel_download" | "open_download" | "print_download"
+        | "show_download_in_folder" | "rename_download" | "drag_download" | "remove_download"
+        | "clear_downloads" | "open_downloads_folder" | "default_download_dir"
+    ) || (cfg!(debug_assertions) && command.starts_with("debug_"))
+}
+
+pub fn page(requested: &str) -> &str {
+    match requested.trim_matches('/') {
+        "downloads" => "downloads",
+        _ => "newtab",
+    }
+}
+
+pub fn allows_popup(kind: &str) -> bool {
+    matches!(kind, "permission" | "guest-menu" | "guest-tab" | "toast")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,7 +217,15 @@ mod tests {
         settings.strip_tracking = false;
         settings.sync_folder = "C:\\sync".into();
         settings.shopping_saved_prompt = true;
+        settings.pinned_tabs.push("https://example.org".into());
+        settings.workspaces_enabled = true;
+        settings.show_bookmarks_bar = true;
+        settings.show_tools_toolbar = true;
+        settings.host_downloads = "addon".into();
         lock(&mut settings);
+        assert!(settings.pinned_tabs.is_empty());
+        assert!(!settings.show_bookmarks_bar && !settings.workspaces_enabled);
+        assert!(!settings.show_tools_toolbar && settings.host_downloads.is_empty());
         assert!(settings.fingerprint_shield);
         assert!(settings.https_only);
         assert!(settings.strip_tracking);
@@ -162,6 +233,27 @@ mod tests {
         assert!(!settings.index_page_text);
         assert!(!settings.shopping_saved_prompt);
         assert!(settings.sync_folder.is_empty());
+    }
+
+    #[test]
+    fn guest_surface_is_opt_in() {
+        for name in ["pin_tab", "add_bookmark", "create_group", "create_workspace",
+                     "list_extensions", "install_extension", "save_settings", "open_profile"] {
+            assert!(!allows_command(name), "{name}");
+        }
+        for name in ["create_tab", "list_downloads", "answer_permission", "print_guest_tab"] {
+            assert!(allows_command(name), "{name}");
+        }
+        for name in ["history", "settings", "extensions", "bookmarks", "agent", "popup/host"] {
+            assert_eq!(page(name), "newtab");
+            assert!(!allows_popup(name));
+        }
+        assert_eq!(page("downloads"), "downloads");
+        assert!(allows_popup("permission"));
+        assert!(component("dgiklkfkllikcanfonkcabmbdfmgleag"));
+        assert!(component("mhjfbmdgcfjbbpaeojofohoefgiehjai"));
+        assert!(!component("Microsoft Edge PDF Viewer"));
+        assert!(!component("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
     }
 
     #[test]

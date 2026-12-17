@@ -92,14 +92,25 @@ export function refreshTabUnderPointer() {
   emit({ tabId: tabAt(point.x, point.y), instant: true });
 }
 
-export function useTabUnderPointer() {
+function subscribe(listener: () => void) {
   ensure();
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size || !listening) return;
+    window.removeEventListener("pointermove", onPointerMove);
+    window.removeEventListener("pointerdown", remember);
+    window.removeEventListener("pointerout", onPointerOut);
+    listening = false;
+    current = EMPTY;
+    point = null;
+  };
+}
+
+export function useTabUnderPointer(id: number) {
   return useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    () => current,
+    subscribe,
+    () => current.tabId === id ? current : EMPTY,
     () => EMPTY,
   );
 }

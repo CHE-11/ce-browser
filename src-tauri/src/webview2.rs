@@ -2235,6 +2235,8 @@ fn page_hooks(app: &AppHandle, platform: &PlatformWebview, id: u32) -> windows::
                     }
                 }
                 match message.get("type").and_then(|kind| kind.as_str()) {
+                    Some("ce-peek" | "ce-inspect" | "ce-zap" | "ce-record" | "ce-speed"
+                        | "ce-rpc" | "ce-content" | "ce-chrome") if crate::guest::minimal() => {}
                     Some("ce-peek") => {
                         if let Some(url) = message.get("url").and_then(|url| url.as_str()) {
                             let app = message_app.clone();
@@ -2465,6 +2467,18 @@ fn page_hooks(app: &AppHandle, platform: &PlatformWebview, id: u32) -> windows::
             core11.add_ContextMenuRequested(
                 &ContextMenuRequestedEventHandler::create(Box::new(move |_, args| {
                     if let Some(args) = args {
+                        if crate::guest::minimal() {
+                            // Keep native editing, navigation and print. Skip app tools and Inspect.
+                            let items = args.MenuItems()?;
+                            let mut count = 0;
+                            items.Count(&mut count)?;
+                            for index in (0..count).rev() {
+                                if is_inspect_item(&items.GetValueAtIndex(index)?) {
+                                    items.RemoveValueAtIndex(index)?;
+                                }
+                            }
+                            return Ok(());
+                        }
                         let _ = add_page_items(&menu_app, &environment, &args, id);
                         let _ = add_plain_page_items(&menu_app, &environment, &args, id);
                         let _ = replace_copy_link(&menu_app, &environment, &args, id);
@@ -2993,7 +3007,9 @@ fn attach_adblock(
         sync_early_script(core, id);
         install_microphone_script(core, id);
         install_protocol_script(core, id);
-        crate::host_extensions::prepare_core(app, core, &format!("tab-{id}"));
+        if !crate::guest::minimal() {
+            crate::host_extensions::prepare_core(app, core, &format!("tab-{id}"));
+        }
 
         let environment = platform.environment();
         let request_app = app.clone();
@@ -3203,6 +3219,9 @@ fn attach_adblock(
                         &script,
                         None::<&ICoreWebView2ExecuteScriptCompletedHandler>,
                     );
+                }
+                if crate::guest::minimal() {
+                    return Ok(());
                 }
                 let injection = crate::page_rules::injection(&content_app, &source);
                 if !injection.is_empty() {
@@ -4645,7 +4664,9 @@ fn attach_accelerators(
                     }
                     args.SetHandled(true)?;
                     match &own {
-                        Some(label) if is_devtools_action(action) => open_own_devtools(&app, label),
+                        Some(label) if is_devtools_action(action) && !crate::guest::minimal() => {
+                            open_own_devtools(&app, label)
+                        }
                         _ => shortcuts::dispatch(&app, action),
                     }
                 }

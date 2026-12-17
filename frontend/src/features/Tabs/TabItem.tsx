@@ -86,7 +86,7 @@ export function TabItem({
   const accent = settings?.siteAccent && tab.accent && !tab.pinned ? tab.accent : null;
   const pinBorder = (settings?.pinTabBorder ?? true) && tab.pinned ? tab.accent : null;
   const domId = `tab-${tab.id}`;
-  const underPointer = useTabUnderPointer();
+  const underPointer = useTabUnderPointer(tab.id);
   const closeShown = underPointer.tabId === tab.id;
   const alert = tabProblemTitle(tab, heavy, settings?.tabConsoleErrors !== false);
   const notification = tabNotificationTitle(tab);
@@ -260,7 +260,7 @@ export function TabItem({
             id={`${domId}-icon`}
             url={tab.url}
             src={tab.favicon}
-            className={cn("transition-transform", tab.loading && "scale-75")}
+            className={cn("motion-safe:transition-transform", tab.loading && "scale-75")}
             style={remBox(iconSize)}
           />
         )}
@@ -268,7 +268,7 @@ export function TabItem({
           <span
             id={`${domId}-loading`}
             aria-hidden
-            className="pointer-events-none absolute -inset-0.5 animate-spin rounded-full border-2 border-sky-400/25 border-t-sky-400"
+            className="pointer-events-none absolute -inset-0.5 motion-safe:animate-spin rounded-full border-2 border-sky-400/25 border-t-sky-400"
           />
         ) : null}
         {compact ? audioButton : null}
@@ -292,7 +292,7 @@ export function TabItem({
             <span id={`${domId}-changed`} className="size-2 shrink-0 rounded-full bg-sky-400" title="This page changed" />
           ) : null}
           {tab.automated ? (
-            <Bot id={`${domId}-automated`} className="size-3 shrink-0 animate-pulse text-sky-400" aria-label="Automation is driving this tab" />
+            <Bot id={`${domId}-automated`} className="size-3 shrink-0 motion-safe:animate-pulse text-sky-400" aria-label="Automation is driving this tab" />
           ) : null}
           {tab.sleeping ? <Moon id={`${domId}-sleeping`} className="size-3 shrink-0 text-zinc-500" aria-label="Sleeping" /> : null}
           {audioButton}
@@ -303,10 +303,9 @@ export function TabItem({
             aria-label={grouped ? "Close selected tabs" : `Close ${tab.title}`}
             className={cn(
               "inline-flex h-[var(--tab-close)] shrink-0 items-center justify-center rounded p-0 text-zinc-400 hover:bg-zinc-700 hover:text-zinc-100",
-              closeShown
-                ? "pointer-events-auto ml-0 w-[var(--tab-close)] overflow-visible opacity-100"
-                : "pointer-events-none -ml-2 w-0 min-w-0 overflow-hidden opacity-0",
-              !(closeShown && underPointer.instant) && "transition-[width,opacity,margin] duration-[50ms] ease-out",
+              "w-[var(--tab-close)]",
+              closeShown ? "pointer-events-auto opacity-100" : "pointer-events-none opacity-0",
+              !(closeShown && underPointer.instant) && "motion-safe:transition-opacity duration-[50ms] ease-out",
               "focus-visible:pointer-events-auto focus-visible:ml-0 focus-visible:w-[var(--tab-close)] focus-visible:overflow-visible focus-visible:opacity-100",
               focusRing,
             )}

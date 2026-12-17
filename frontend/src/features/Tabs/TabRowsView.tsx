@@ -1,7 +1,9 @@
 
+import { memo, useLayoutEffect, useRef, type RefObject, type ComponentProps } from "react";
 import { openTabMenu, closeTabOrSelection } from "@/lib/tab-actions";
 import { groupNotificationTitle, groupProblemTitle, useHeavyTabs } from "@/lib/tab-alert";
 import { useTabDrag } from "@/lib/tab-drag";
+import { sameFields } from "@/lib/tab-render";
 import { TabRow } from "@/lib/tab-rows";
 import { WindowTabsState } from "@/lib/use-browser";
 import { TabGroupChip } from "./TabGroupChip";
@@ -18,7 +20,11 @@ type TabRowsViewProps = {
 
 /** Group chips and tabs in strip order, for the horizontal strip or the vertical sidebar. */
 export function TabRowsView({ snapshot, rows, orientation, compact, drag }: TabRowsViewProps) {
-  const multi = (id: number) => snapshot.selectedIds.length > 1 && snapshot.selectedIds.includes(id);
+  const dragRef = useRef(drag);
+  useLayoutEffect(() => {
+    dragRef.current = drag;
+  }, [drag]);
+  const selected = new Set(snapshot.selectedIds);
   const lastIndex = snapshot.tabs.length - 1;
   const heavy = useHeavyTabs();
 
@@ -46,27 +52,45 @@ export function TabRowsView({ snapshot, rows, orientation, compact, drag }: TabR
               ? "after"
               : null;
         return (
-          <TabItem
+          <TabRowItem
             key={tab.id}
             tab={tab}
             active={tab.id === snapshot.activeId}
-            selected={snapshot.selectedIds.includes(tab.id)}
-            grouped={multi(tab.id)}
+            selected={selected.has(tab.id)}
+            grouped={selected.size > 1 && selected.has(tab.id)}
             orientation={orientation}
             compact={compact || tab.pinned}
             groupColor={row.group?.color ?? null}
             heavy={heavy.get(tab.id) ?? null}
             split={row.split}
             drop={drop}
-            onContextMenu={(event) => openTabMenu(event, tab, multi(tab.id))}
-            onClose={() => closeTabOrSelection(tab.id, multi(tab.id))}
-            onDragStart={() => drag.start(tab.id)}
-            onDrag={drag.track}
-            onDragEnd={drag.end}
-            onDragOver={(event) => drag.over(event, index)}
+            dragRef={dragRef}
+            index={index}
           />
         );
       })}
     </>
   );
 }
+
+type RowProps = Omit<ComponentProps<typeof TabItem>, `on${string}`> & {
+  index: number;
+  dragRef: RefObject<TabRowsViewProps["drag"]>;
+};
+
+const TabRowItem = memo(function TabRowItem({ dragRef, index, ...props }: RowProps) {
+  const { tab, grouped } = props;
+  return (
+    <TabItem
+      {...props}
+      onContextMenu={(event) => openTabMenu(event, tab, grouped)}
+      onClose={() => closeTabOrSelection(tab.id, grouped)}
+      onDragStart={() => dragRef.current.start(tab.id)}
+      onDrag={(event) => dragRef.current.track(event)}
+      onDragEnd={(event) => dragRef.current.end(event)}
+      onDragOver={(event) => dragRef.current.over(event, index)}
+    />
+  );
+}, ({ tab, heavy, ...rest }, { tab: next, heavy: nextHeavy, ...other }) =>
+  sameFields(rest, other) && sameFields(tab, next) &&
+  (heavy === nextHeavy || !!(heavy && nextHeavy && sameFields(heavy, nextHeavy))));

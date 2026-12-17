@@ -272,6 +272,20 @@ pub fn mark_model(
 }
 
 pub fn list(app: &AppHandle) -> Vec<ProfileInfo> {
+    let guest = ProfileInfo {
+        id: crate::guest::ID.into(),
+        name: "Guest".into(),
+        current: crate::guest::active(),
+        start_menu: false,
+        taskbar: false,
+        icon_id: crate::guest::ID.into(),
+        icon: String::new(),
+        icon_color: String::new(),
+        ephemeral: true,
+    };
+    if guest.current {
+        return vec![guest];
+    }
     let current = active_id();
     let pinned = taskbar_ids();
     let mut profiles: Vec<ProfileInfo> = load(app)
@@ -292,17 +306,7 @@ pub fn list(app: &AppHandle) -> Vec<ProfileInfo> {
             }
         })
         .collect();
-    profiles.push(ProfileInfo {
-        id: crate::guest::ID.into(),
-        name: "Guest".into(),
-        current: crate::guest::active(),
-        start_menu: false,
-        taskbar: false,
-        icon_id: crate::guest::ID.into(),
-        icon: String::new(),
-        icon_color: String::new(),
-        ephemeral: true,
-    });
+    profiles.push(guest);
     profiles
 }
 
