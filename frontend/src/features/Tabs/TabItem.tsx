@@ -160,7 +160,7 @@ export function TabItem({
         focusRing,
         vertical ? "min-h-8 w-full rounded-lg" : "min-h-7.5 rounded-t-lg",
         chromeTab && "tab-curve z-10",
-        !vertical && (compact ? "w-9 justify-center px-0" : "min-w-22 shrink"),
+        !vertical && (compact ? "w-9 justify-center px-0" : "min-w-22 max-w-(--closing-tab-width) shrink"),
         vertical && compact && "w-9 justify-center px-0",
         active
           ? quietActive

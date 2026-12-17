@@ -392,6 +392,7 @@ struct Tab {
     accent_locked: bool,
     /// Resident bookmarks page parked off the strip. The webview stays loaded.
     shelf: bool,
+    preloaded_new_tab: bool,
     /// Side panels open on this tab. Switching tabs shows that tab's dock and leaves this one in place.
     panels: Vec<DockEntry>,
 }
@@ -896,6 +897,22 @@ impl TabsState {
             .iter()
             .find(|tab| tab.info.pinned && tab.webview.is_none() && !skip.contains(&tab.info.id))
             .map(|tab| tab.info.id)
+    }
+
+    fn take_new_tab(&mut self, window: &str, group: Option<u32>) -> Option<Tab> {
+        // Container groups need a controller built with their own profile.
+        if self.groups.iter().any(|item| Some(item.id) == group && !item.container.is_empty()) {
+            return None;
+        }
+        let index = self.tabs.iter().position(|tab| {
+            tab.preloaded_new_tab && tab.info.window == window && tab.shelf
+                && tab.info.url == paths::NEW_TAB && tab.painted && !tab.info.loading
+                && tab.webview.is_some()
+        })?;
+        let mut tab = self.tabs.remove(index);
+        tab.preloaded_new_tab = false;
+        tab.shelf = false;
+        Some(tab)
     }
 
     /// The window's resident bookmarks tab, when that tab is still open.
@@ -1596,6 +1613,31 @@ fn create_tab_opening(
 }
 
 pub fn open(app: &AppHandle, tab: OpenTab) -> Result<u32, String> {
+    open_inner(app, tab, false)
+}
+
+fn preload_new_tab(app: &AppHandle, window: &str) {
+    if crate::guest::active() || crate::extensions::new_tab_url().is_some() {
+        return;
+    }
+    let app = app.clone();
+    let window = window.to_string();
+    std::thread::spawn(move || {
+        // Let the current tab paint before creating another WebView2 controller.
+        std::thread::sleep(Duration::from_millis(250));
+        let tab = OpenTab {
+            window,
+            background: true,
+            shelf: true,
+            ..OpenTab::new(paths::internal_url(&app, "newtab"))
+        };
+        if let Err(error) = open_inner(&app, tab, true) {
+            eprintln!("preloading new tab: {error}");
+        }
+    });
+}
+
+fn open_inner(app: &AppHandle, tab: OpenTab, preload: bool) -> Result<u32, String> {
     let display = paths::display_url(app, tab.url.as_str());
     if !tab.keep_bookmarks
         && let Some(target) = bookmarks_target(&display)
@@ -1613,9 +1655,14 @@ pub fn open(app: &AppHandle, tab: OpenTab) -> Result<u32, String> {
     } else {
         tab.window.clone()
     };
-    let id = with_state(app, |state| {
-        let id = state.next_id;
-        state.next_id += 1;
+    let fresh = display == paths::NEW_TAB && !tab.shelf && !tab.lazy
+        && !tab.background && !tab.pinned && !tab.ephemeral && !tab.muted && !tab.history_quiet;
+    let opened = with_state(app, |state| {
+        if preload && (state.chrome(&window).is_none_or(|chrome| chrome.discarding)
+            || state.tabs.iter().any(|item| item.preloaded_new_tab && item.info.window == window))
+        {
+            return None;
+        }
         let workspace = if tab.workspace.is_empty()
             || !state.workspaces.iter().any(|item| item.id == tab.workspace)
         {
@@ -1631,7 +1678,7 @@ pub fn open(app: &AppHandle, tab: OpenTab) -> Result<u32, String> {
             tab.index.unwrap_or(owned).clamp(pinned_count, owned)
         };
         let index = state.global_index_of(&window, &workspace, local);
-        let group = if tab.pinned || tab.group.is_some() {
+        let group = if preload || tab.pinned || tab.group.is_some() {
             tab.group
         } else {
             // A tab opened between two tabs of a group joins it.
@@ -1648,6 +1695,14 @@ pub fn open(app: &AppHandle, tab: OpenTab) -> Result<u32, String> {
                 _ => None,
             }
         };
+        let ready = if fresh { state.take_new_tab(&window, group) } else { None };
+        let warm = ready.is_some();
+        let index = if warm { state.global_index_of(&window, &workspace, local) } else { index };
+        let id = ready.as_ref().map(|item| item.info.id).unwrap_or_else(|| {
+            let id = state.next_id;
+            state.next_id += 1;
+            id
+        });
         let pinned_panels = if tab.shelf {
             Vec::new()
         } else {
@@ -1658,8 +1713,13 @@ pub fn open(app: &AppHandle, tab: OpenTab) -> Result<u32, String> {
             .clone()
             .filter(|title| !title.is_empty())
             .unwrap_or_else(|| display.clone());
-        state.tabs.insert(
-            index,
+        let entry = if let Some(mut item) = ready {
+            item.info.workspace = workspace.clone();
+            item.info.group_id = group;
+            item.panels = pinned_panels;
+            item.last_shown = Instant::now();
+            item
+        } else {
             Tab {
                 info: TabInfo {
                     id,
@@ -1713,9 +1773,11 @@ pub fn open(app: &AppHandle, tab: OpenTab) -> Result<u32, String> {
                 content_mark: None,
                 accent_locked: false,
                 shelf: tab.shelf,
+                preloaded_new_tab: preload,
                 panels: pinned_panels,
-            },
-        );
+            }
+        };
+        state.tabs.insert(index, entry);
         state.normalize_groups();
         let current = workspace == state.workspace_of(&window);
         let none_active = state.active_of(&window).is_none();
@@ -1725,8 +1787,21 @@ pub fn open(app: &AppHandle, tab: OpenTab) -> Result<u32, String> {
                 state.select_only(id);
             }
         }
-        id
+        Some((id, warm))
     });
+    let Some((id, warm)) = opened else {
+        return Ok(0); // A redundant preload, never returned to a tab opener.
+    };
+    if preload {
+        if let Err(error) = open_page_view(app, id, false) {
+            with_state(app, |state| state.tabs.retain(|item| item.info.id != id));
+            return Err(error);
+        }
+        return Ok(id);
+    }
+    if fresh {
+        preload_new_tab(app, &window);
+    }
     if tab.allow_http && tab.url.scheme() == "http" {
         crate::privacy::allow_http_navigation(&tab.url);
     }
@@ -1739,6 +1814,10 @@ pub fn open(app: &AppHandle, tab: OpenTab) -> Result<u32, String> {
         // The page view is built on a later turn because creating it blocks the main thread.
         emit_tabs(app);
         send_command(app, &window, "new-tab");
+        if warm {
+            finish_new_tab(app, id, &window)?;
+            return Ok(id);
+        }
         let later = app.clone();
         std::thread::spawn(move || {
             std::thread::sleep(NEW_TAB_VIEW_DELAY);
@@ -1823,7 +1902,7 @@ fn open_page_view(app: &AppHandle, id: u32, dismiss: bool) -> Result<(), String>
     }
     if let Some(window) = with_state(app, |state| state.tab_window(id)) {
         apply_audio(app, &window);
-        if !dismiss {
+        if !dismiss && !with_state(app, |state| state.tab_mut(id).is_some_and(|tab| tab.preloaded_new_tab)) {
             crate::popup::refocus(app, &window);
         }
     }
@@ -1929,7 +2008,9 @@ pub(crate) fn build_page_view(
                 focus_active(&load_app, &owner);
             } else if first && active {
                 focus_active(&load_app, &owner);
-            } else if !active && (loading || first) {
+            } else if !active && (loading || first)
+                && !with_state(&load_app, |state| state.tab_mut(id).is_some_and(|tab| tab.preloaded_new_tab))
+            {
                 if crate::popup::kind(&load_app, &owner).is_some() {
                     crate::popup::refocus(&load_app, &owner);
                 } else {
@@ -6839,6 +6920,9 @@ fn bookmarks_target(url: &str) -> Option<BookmarksTarget> {
 /// A bookmarks tab already in the window is adopted, including one restored from the session.
 pub fn ensure_bookmarks_host(app: &AppHandle, window: &str) -> Result<(), String> {
     let existing = with_state(app, |state| state.resident_bookmarks(window));
+    if existing.is_none() {
+        preload_new_tab(app, window);
+    }
     if let Some(id) = existing {
         let needs_view = with_state(app, |state| {
             state
@@ -10417,6 +10501,7 @@ pub fn sleep_candidates(app: &AppHandle) -> Vec<u32> {
                     && !tab.info.audible
                     && !tab.meeting_live
                     && !residents.contains(&tab.info.id)
+                    && !tab.preloaded_new_tab
                     && !tab.info.loading
                     && !tab.info.pinned
                     && !tab.info.automated
@@ -10442,7 +10527,7 @@ pub fn sleep_tab(app: &AppHandle, id: u32) -> Result<(), String> {
             .find(|tab| tab.info.id == id)
             .ok_or("That tab is no longer open.")?;
         let ready = !tab.info.pinned && !tab.info.sleeping && !tab.hidden && tab.webview.is_some();
-        Ok(ready && !state.is_resident_bookmarks(id))
+        Ok(ready && !tab.preloaded_new_tab && !state.is_resident_bookmarks(id))
     })?;
     if !eligible {
         return Ok(());
@@ -11772,6 +11857,7 @@ mod tests {
             content_mark: None,
             accent_locked: false,
             shelf: false,
+            preloaded_new_tab: false,
             panels: Vec::new(),
         }
     }
@@ -11809,6 +11895,28 @@ mod tests {
 
     fn ids(state: &TabsState) -> Vec<u32> {
         state.tabs.iter().map(|tab| tab.info.id).collect()
+    }
+
+    #[test]
+    fn preloaded_new_tab_is_hidden_and_consumed_once_in_its_window() {
+        let mut spare = tab(7, None, DEFAULT_WORKSPACE);
+        spare.info.url = paths::NEW_TAB.into();
+        spare.shelf = true;
+        spare.preloaded_new_tab = true;
+        spare.webview = Some("tab-7".into());
+        spare.painted = false;
+        let mut state = state(vec![spare], &[1]);
+        assert!(state.snapshot().tabs.is_empty());
+        assert!(state.take_new_tab(WINDOW, None).is_none());
+        state.tabs[0].painted = true;
+        state.tabs[0].info.loading = false;
+        state.groups[0].container = "work".into();
+        assert!(state.take_new_tab(WINDOW, Some(1)).is_none());
+        assert!(state.take_new_tab("other", None).is_none());
+        let page = state.take_new_tab(WINDOW, None).unwrap();
+        assert_eq!(page.webview.as_deref(), Some("tab-7"));
+        assert!(!page.shelf && !page.preloaded_new_tab);
+        assert!(state.take_new_tab(WINDOW, None).is_none());
     }
 
     #[test]

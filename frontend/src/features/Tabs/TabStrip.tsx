@@ -6,6 +6,7 @@ import { cn } from "@/lib/cn";
 import { focusRing } from "@/lib/focus-ring";
 import { useTabDrag } from "@/lib/tab-drag";
 import { useTabMotion } from "@/lib/tab-motion";
+import { refreshTabUnderPointer } from "@/lib/tab-pointer";
 import { buildTabRows } from "@/lib/tab-rows";
 import { useSettings, type WindowTabsState } from "@/lib/use-browser";
 import { IconButton } from "@/components/IconButton";
@@ -43,7 +44,9 @@ export function TabStrip({ snapshot }: TabStripProps) {
   const settings = useSettings();
   const workspacesEnabled = settings?.workspacesEnabled !== false;
   const drag = useTabDrag(snapshot.tabs, "x", "tab-strip");
-  const shown = useTabMotion(snapshot, drag.dragging !== null);
+  const resizeTimer = useRef<number | undefined>(undefined);
+  // A view-transition snapshot would intercept the next rapid click.
+  const shown = useTabMotion(snapshot, drag.dragging !== null || resizeTimer.current !== undefined);
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
   const overflowing = useOverflow(scroller);
   const lastActive = useRef<number | null>(null);
@@ -51,6 +54,22 @@ export function TabStrip({ snapshot }: TabStripProps) {
     () => buildTabRows(shown.tabs, shown.groups, shown.activeId, shown.split),
     [shown.tabs, shown.groups, shown.activeId, shown.split],
   );
+
+  // Keep the next close button under the pointer until the user pauses.
+  function holdTabWidth(target: EventTarget) {
+    if (!scroller || !(target instanceof Element)) return;
+    const tab = target.closest<HTMLElement>("[data-tab-id]");
+    if (!tab || !tab.querySelector('button[id$="-close"]')) return;
+    scroller.style.setProperty("--closing-tab-width", getComputedStyle(tab).width);
+    window.clearTimeout(resizeTimer.current);
+    resizeTimer.current = window.setTimeout(() => {
+      resizeTimer.current = undefined;
+      scroller.style.removeProperty("--closing-tab-width");
+      refreshTabUnderPointer();
+    }, 500);
+  }
+
+  useEffect(() => () => window.clearTimeout(resizeTimer.current), []);
 
   useEffect(() => {
     if (!scroller) {
@@ -113,6 +132,14 @@ export function TabStrip({ snapshot }: TabStripProps) {
         aria-label="Tabs"
         className="no-scrollbar flex min-w-0 flex-1 items-end gap-px overflow-x-auto scroll-smooth pl-2 pt-1.5"
         {...drag.containerProps}
+        onClickCapture={(event) => {
+          if (event.target instanceof Element && event.target.closest('button[id$="-close"]')) {
+            holdTabWidth(event.target);
+          }
+        }}
+        onAuxClickCapture={(event) => {
+          if (event.button === 1) holdTabWidth(event.target);
+        }}
         onDoubleClick={(event) => {
           if (event.target === event.currentTarget) {
             beginNewTabTyping();
