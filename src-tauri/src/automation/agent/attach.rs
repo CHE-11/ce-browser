@@ -60,6 +60,8 @@ fn text_mime(media_type: &str, name: &str) -> bool {
         || lower.ends_with(".htm")
         || lower.ends_with(".css")
         || lower.ends_with(".js")
+        || lower.ends_with(".mjs")
+        || lower.ends_with(".cjs")
         || lower.ends_with(".ts")
         || lower.ends_with(".tsx")
         || lower.ends_with(".jsx")

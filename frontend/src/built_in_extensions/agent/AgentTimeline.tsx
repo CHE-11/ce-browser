@@ -33,6 +33,7 @@ import type { AgentRun, AgentStep, AgentStepKind, ForkOptions } from "@type/brow
 import { Button } from "@/components/Button";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "@/components/ContextMenu";
 import { Markdown } from "@/components/Markdown";
+import { AgentScriptActions } from "./AgentScriptActions";
 import { chooseSavePath, copyText, pinPage, writeTextFile } from "@/lib/browser-client";
 import { cn } from "@/lib/cn";
 import { useModelCatalog } from "@/lib/use-model-prices";
@@ -647,7 +648,7 @@ export function AgentTimeline({
               onContextMenu={(event) => openMenu(event, index, step.text)}
             >
               {open ? (
-                <Markdown id={`${id}-${index}-text`} text={step.text} className="text-xs text-zinc-200" />
+                <Markdown id={`${id}-${index}-text`} text={step.text} javascriptActions={AgentScriptActions} className="text-xs text-zinc-200" />
               ) : (
                 <p id={`${id}-${index}-text`} className="line-clamp-1 whitespace-pre-wrap break-words text-xs text-zinc-400">
                   {step.text}

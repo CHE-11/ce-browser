@@ -1,4 +1,4 @@
-import { memo, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { isValidElement, memo, useEffect, useId, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { Check, Copy } from "lucide-react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -10,6 +10,7 @@ type MarkdownProps = {
   id: string;
   text: string;
   className?: string;
+  javascriptActions?: ComponentType<{ id: string; source: string }>;
 };
 
 function CodeBlock({ id, children }: { id: string; children: ReactNode }) {
@@ -59,7 +60,7 @@ function CodeBlock({ id, children }: { id: string; children: ReactNode }) {
   );
 }
 
-function components(prefix: string): Components {
+function components(prefix: string, Actions: MarkdownProps["javascriptActions"]): Components {
   let count = 0;
   const next = (kind: string) => `${prefix}-${kind}-${count++}`;
   return {
@@ -124,7 +125,19 @@ function components(prefix: string): Components {
         {children}
       </code>
     ),
-    pre: ({ children }) => <CodeBlock id={next("pre")}>{children}</CodeBlock>,
+    pre: ({ children }) => {
+      const id = next("pre");
+      const code = isValidElement<{ className?: string; children?: ReactNode }>(children) ? children.props : null;
+      const source = typeof code?.children === "string" ? code.children.replace(/\n$/, "") : "";
+      return (
+        <>
+          <CodeBlock id={id}>{children}</CodeBlock>
+          {Actions && source.trim() && /(?:^|\s)language-(?:js|javascript)(?:\s|$)/i.test(code?.className ?? "") && (
+            <Actions key={source} id={id} source={source} />
+          )}
+        </>
+      );
+    },
     table: ({ children }) => (
       <div id={next("table-wrap")} className="my-1.5 overflow-x-auto">
         <table id={next("table")} className="w-full border-collapse text-xs">
@@ -159,9 +172,9 @@ function components(prefix: string): Components {
 }
 
 /** Markdown from the model, without raw HTML. Links open in a new tab. */
-export const Markdown = memo(function Markdown({ id, text, className }: MarkdownProps) {
+export const Markdown = memo(function Markdown({ id, text, className, javascriptActions }: MarkdownProps) {
   const prefix = `${id}-${useId().replace(/:/g, "")}`;
-  const markdownComponents = useMemo(() => components(prefix), [prefix]);
+  const markdownComponents = useMemo(() => components(prefix, javascriptActions), [prefix, javascriptActions]);
   return (
     <div id={id} className={cn("break-words text-sm leading-relaxed [overflow-wrap:anywhere]", className)}>
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>

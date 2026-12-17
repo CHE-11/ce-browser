@@ -29,10 +29,11 @@ import {
   exportDataset,
   getDataset,
   openAutomations,
-  toggleScriptingPanel,
+  readAttachmentFile,
   writeTextFile,
 } from "@/lib/browser-client";
 import { cn } from "@/lib/cn";
+import { openScriptDraft } from "@/lib/scripting-draft";
 import { inputClassName } from "./agent-styles";
 
 type ViewMode = "table" | "chart" | "json" | "preview";
@@ -483,6 +484,23 @@ export function AgentArtifactCard({ id, artifact, compact = false, onNotice }: P
       }
       return null;
     });
+  };
+
+  const onOpenScripting = async () => {
+    try {
+      const script = isFile && (/\.[cm]?js$/i.test(artifact.name || artifact.path || artifact.title)
+        || artifact.mime?.includes("javascript"));
+      if (!script) {
+        await openScriptDraft(`const data = ${jsonContent};\nconsole.log(data);`);
+        return;
+      }
+      // Saved file previews are clipped at 2,000 characters.
+      const source = artifact.path ? (await readAttachmentFile(artifact.path)).data : artifact.preview;
+      if (!source) throw new Error("No JavaScript source available.");
+      await openScriptDraft(source);
+    } catch (reason) {
+      onNotice?.(errorOf(reason));
+    }
   };
 
   const onCopyCsv = async () => {
@@ -997,7 +1015,7 @@ export function AgentArtifactCard({ id, artifact, compact = false, onNotice }: P
           id={`${cardId}-open-scripting`}
           size="xs"
           variant="ghost"
-          onClick={() => void toggleScriptingPanel(true)}
+          onClick={() => void onOpenScripting()}
         >
           <FileCode2 className="size-3" aria-hidden />
           Open in Scripting

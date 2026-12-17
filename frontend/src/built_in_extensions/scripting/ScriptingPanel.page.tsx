@@ -19,6 +19,7 @@ import { cn } from "@/lib/cn";
 import { focusRing } from "@/lib/focus-ring";
 import { useAppearanceState, useScripting, useTabs } from "@/lib/use-browser";
 import { pageAddress, siteKey } from "../page-controls/site";
+import { receiveScriptDraft } from "@/lib/scripting-draft";
 import { compileSource } from "./compile";
 import { ScriptingConsole, type ConsoleLine } from "./ScriptingConsole";
 import { ScriptingEditor, type ScriptingEditorHandle } from "./ScriptingEditor";
@@ -124,6 +125,7 @@ export function ScriptingPanelPage() {
   const runTab = useRef(0);
   const stopRequested = useRef(false);
   const [draft, setDraft] = useState<PageScript | null>(null);
+  const [previousDraft, setPreviousDraft] = useState<PageScript | null>(null);
   const [lines, setLines] = useState<ConsoleLine[]>([]);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
@@ -152,17 +154,26 @@ export function ScriptingPanelPage() {
   }, []);
 
   useEffect(() => {
-    if (!domain) {
-      setDraft(null);
-      return;
-    }
     setDraft((current) => {
+      if (current && !current.domain) {
+        return domain ? { ...current, domain, url: address } : current;
+      }
+      if (!domain) return null;
       if (current && matches(domain, current)) {
         return current;
       }
       return scripts[0] ?? null;
     });
-  }, [domain, scripts]);
+  }, [domain, address, scripts]);
+
+  useEffect(() => {
+    if (!tabs.loaded || getCurrentWindow().label === "popup-scripting") return;
+    return receiveScriptDraft((source) => {
+      if (draft && (draft.source || draft.name)) setPreviousDraft(draft);
+      setDraft({ ...blank(domain, address), name: "Agent script", source });
+      setStatus(domain ? "Unsaved agent script" : "Open a website to run or save this script.");
+    });
+  }, [tabs.loaded, domain, address, draft]);
 
   useEffect(() => {
     if (!draft?.id || !file) {
@@ -459,7 +470,7 @@ export function ScriptingPanelPage() {
           />
         )}
         <div id="scripting-main" className="flex min-w-0 flex-1 flex-col">
-          {draft && domain ? (
+          {draft ? (
             <>
               <div id="scripting-toolbar" className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-zinc-800 px-2 py-1.5">
                 <input
@@ -665,6 +676,14 @@ export function ScriptingPanelPage() {
         </div>
       </div>
       <footer id="scripting-statusbar" className="flex h-7 shrink-0 items-center gap-4 border-t border-zinc-800 bg-zinc-950 px-3 text-[11px] text-zinc-400">
+        {previousDraft && previousDraft.domain === domain && (
+          <Button id="scripting-restore" size="xs" variant="ghost" onClick={() => {
+            select(previousDraft);
+            setPreviousDraft(null);
+          }}>
+            Restore previous draft
+          </Button>
+        )}
         <span
           id="scripting-statusbar-message"
           className={cn(

@@ -1319,28 +1319,13 @@ pub fn complete_tools_stream(
     if request.provider != "claude" {
         request.body["stream_options"] = json!({ "include_usage": true });
     }
-    let payload = serde_json::to_string(&request.body)
-        .map_err(|_| "Couldn't reach the assistant.".to_string())?;
-    let mut http = ureq::post(&request.url)
-        .timeout(timeout)
-        .set("Content-Type", "application/json")
-        .set("Accept", "text/event-stream");
-    http = authorize(http, request.provider, &request.key);
-    let response = match http.send_string(&payload) {
-        Ok(response) => response,
-        Err(ureq::Error::Status(status, response)) => {
-            let body = error_body(response);
-            if status == 400 || status == 404 || status == 415 || status == 422 {
-                if let Ok(mut skip) = no_stream().lock() {
-                    skip.insert(request.endpoint.clone());
-                }
-                return complete_tools(app, current, model, system, messages, tools, timeout);
-            }
-            return Err(http_error(status, &request.endpoint, &body));
+    let Some(response) = post_chat(
+        request.provider, &request.url, &request.endpoint, &request.key, &request.body, timeout, true,
+    )? else {
+        if let Ok(mut skip) = no_stream().lock() {
+            skip.insert(request.endpoint.clone());
         }
-        Err(ureq::Error::Transport(error)) => {
-            return Err(transport_error(&request.endpoint, &error.to_string()));
-        }
+        return complete_tools(app, current, model, system, messages, tools, timeout);
     };
     let streamed = response
         .header("Content-Type")
@@ -1784,19 +1769,72 @@ fn send(
     body: &Value,
     timeout: Duration,
 ) -> Result<String, String> {
-    let payload =
-        serde_json::to_string(body).map_err(|_| "Couldn't reach the assistant.".to_string())?;
-    let mut request = ureq::post(url)
-        .timeout(timeout)
-        .set("Content-Type", "application/json");
-    request = authorize(request, provider, key);
-    match request.send_string(&payload) {
-        Ok(response) => read_body(response),
-        Err(ureq::Error::Status(status, response)) => {
-            Err(http_error(status, endpoint, &error_body(response)))
+    let response = post_chat(provider, url, endpoint, key, body, timeout, false)?
+        .ok_or_else(|| "Couldn't reach the assistant.".to_string())?;
+    read_body(response)
+}
+
+// None signals that the caller should try a non-streaming request.
+fn post_chat(
+    provider: &str,
+    url: &str,
+    endpoint: &str,
+    key: &str,
+    body: &Value,
+    timeout: Duration,
+    stream: bool,
+) -> Result<Option<ureq::Response>, String> {
+    let mut retry = None;
+    loop {
+        let payload = serde_json::to_string(retry.as_ref().unwrap_or(body))
+            .map_err(|_| "Couldn't reach the assistant.".to_string())?;
+        let mut http = ureq::post(url)
+            .timeout(timeout)
+            .set("Content-Type", "application/json");
+        if stream {
+            http = http.set("Accept", "text/event-stream");
         }
-        Err(ureq::Error::Transport(error)) => Err(transport_error(endpoint, &error.to_string())),
+        match authorize(http, provider, key).send_string(&payload) {
+            Ok(response) => return Ok(Some(response)),
+            Err(ureq::Error::Status(status, response)) => {
+                let error = error_body(response);
+                if matches!(status, 400 | 422) && error.contains("reasoning_effort") {
+                    if retry.is_none() && provider != "claude" {
+                        retry = retry_effort(body, &error);
+                        if retry.is_some() {
+                            continue;
+                        }
+                    }
+                } else if stream && matches!(status, 400 | 404 | 415 | 422) {
+                    return Ok(None);
+                }
+                return Err(http_error(status, endpoint, &error));
+            }
+            Err(ureq::Error::Transport(error)) => {
+                return Err(transport_error(endpoint, &error.to_string()));
+            }
+        }
     }
+}
+
+fn retry_effort(body: &Value, error: &str) -> Option<Value> {
+    let message = provider_error_detail(error)?.to_ascii_lowercase();
+    let current = body.get("reasoning_effort")?.as_str()?;
+    if !message.contains("reasoning_effort")
+        || !(message.contains("unsupported") || message.contains("not support"))
+    {
+        return None;
+    }
+    let mut next = body.clone();
+    if let Some((_, choices)) = message.split_once("supported values") {
+        let effort = ["low", "medium", "high", "xhigh", "minimal", "none"]
+            .into_iter()
+            .find(|&value| value != current && choices.split(|c: char| !c.is_alphabetic()).any(|word| word == value))?;
+        next["reasoning_effort"] = json!(effort);
+    } else {
+        next.as_object_mut()?.remove("reasoning_effort");
+    }
+    Some(next)
 }
 
 fn get_text(
@@ -2155,6 +2193,19 @@ mod tests {
                 "gpt-5-mini".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn reasoning_effort_retry_preserves_stream_and_tools() {
+        let body = serde_json::json!({"reasoning_effort":"none","stream":true,"tools":[{}]});
+        let error = "Unsupported value: 'reasoning_effort' does not support 'none' with this model. Supported values are: 'low', 'medium', 'high', and 'xhigh'.";
+        let next = super::retry_effort(&body, error).unwrap();
+        assert_eq!(next["reasoning_effort"], "low");
+        assert_eq!(next["stream"], true);
+        assert_eq!(next["tools"], body["tools"]);
+        let default = super::retry_effort(&body, "Unsupported parameter: reasoning_effort").unwrap();
+        assert!(default.get("reasoning_effort").is_none());
+        assert!(super::retry_effort(&body, "Invalid API key").is_none());
     }
 
     #[test]
