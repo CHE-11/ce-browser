@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { Bot, Play, Trash2, X } from "lucide-react";
+import { Bot, Pencil, Play, Trash2, X } from "lucide-react";
 import type { AgentAccess, AgentAutonomy } from "@type/browser";
 import { Button } from "@/components/Button";
 import { EmptyState } from "@/components/EmptyState";
@@ -41,9 +41,10 @@ type TemplateCardProps = {
   onPrefill: (prompt: string, options?: TemplateOptions) => void;
   onLaunch: (prompt: string, options?: TemplateOptions) => void;
   onDelete?: (id: string) => void;
+  onEdit: (item: PromptTemplate) => void;
 };
 
-function TemplateCard({ cardId, item, onPrefill, onLaunch, onDelete }: TemplateCardProps) {
+function TemplateCard({ cardId, item, onPrefill, onLaunch, onDelete, onEdit }: TemplateCardProps) {
   const options = templateOptions(item);
   return (
     <article
@@ -77,6 +78,14 @@ function TemplateCard({ cardId, item, onPrefill, onLaunch, onDelete }: TemplateC
             <Play id={`${cardId}-run-icon`} className="size-3" aria-hidden />
             Run
           </Button>
+          <IconButton
+            id={`${cardId}-edit`}
+            label={`Edit ${item.title}`}
+            className="size-6"
+            onClick={() => onEdit(item)}
+          >
+            <Pencil id={`${cardId}-edit-icon`} aria-hidden />
+          </IconButton>
           {onDelete ? (
             <IconButton
               id={`${cardId}-delete`}
@@ -112,6 +121,7 @@ export function AgentLaunchpad({
 }: Props) {
   const [savedPrompts, setSavedPrompts] = useState<PromptTemplate[]>(() => loadSavedPrompts());
   const [showForm, setShowForm] = useState(false);
+  const [editing, setEditing] = useState<PromptTemplate>();
   const [draftTitle, setDraftTitle] = useState("");
   const [draftPrompt, setDraftPrompt] = useState("");
   const [draftAutonomy, setDraftAutonomy] = useState<"" | AgentAutonomy>("");
@@ -129,6 +139,17 @@ export function AgentLaunchpad({
     );
   }
 
+  const openForm = (item?: PromptTemplate) => {
+    setEditing(item);
+    setDraftTitle(item?.title ?? "");
+    setDraftPrompt(item?.prompt ?? "");
+    setDraftAutonomy(item?.autonomy ?? "");
+    setShowForm(true);
+  };
+
+  const permissions = editing ? editing.access : access;
+  const permissionLabel = permissions ? accessSummary(permissions) : "Use chat permissions";
+
   const handleSaveTemplate = (event: FormEvent) => {
     event.preventDefault();
     const title = draftTitle.trim();
@@ -136,23 +157,22 @@ export function AgentLaunchpad({
     if (!title || !prompt) {
       return;
     }
-    const savedAccess = snapshotAccess(access);
+    const savedAccess = snapshotAccess(permissions);
     const next = savePromptTemplate({
+      id: editing?.id,
       title,
-      category: "Custom",
+      category: editing?.category ?? "Custom",
       prompt,
-      description: "",
+      description: editing?.description ?? "",
       ...(draftAutonomy ? { autonomy: draftAutonomy } : {}),
       ...(savedAccess ? { access: savedAccess } : {}),
     });
     setSavedPrompts(next);
-    setDraftTitle("");
-    setDraftPrompt("");
-    setDraftAutonomy("");
     setShowForm(false);
   };
 
   const handleDeleteTemplate = (templateId: string) => {
+    if (editing?.id === templateId) setShowForm(false);
     setSavedPrompts(deletePromptTemplate(templateId));
   };
 
@@ -177,7 +197,7 @@ export function AgentLaunchpad({
             id={`${id}-custom-toggle`}
             size="xs"
             variant={showForm ? "ghost" : "secondary"}
-            onClick={() => setShowForm((open) => !open)}
+            onClick={() => showForm ? setShowForm(false) : openForm()}
           >
             {showForm ? (
               <>
@@ -193,11 +213,13 @@ export function AgentLaunchpad({
         {showForm ? (
           <form
             id={`${id}-custom-form`}
+            key={editing?.id ?? "new"}
             onSubmit={handleSaveTemplate}
             className="flex flex-col gap-2 rounded-lg bg-zinc-900/70 p-3 ring-1 ring-zinc-800"
           >
             <input
               id={`${id}-custom-form-title`}
+              autoFocus
               type="text"
               className={cn(inputClassName, "h-8 text-xs")}
               placeholder="Template title (e.g. Daily PR Triage)"
@@ -233,20 +255,15 @@ export function AgentLaunchpad({
                   Full auto
                 </option>
               </select>
-              <p id={`${id}-custom-form-access`} className="min-w-0 flex-1 truncate text-[10px] text-zinc-500" title={accessSummary(access)}>
-                Saves permissions: {accessSummary(access)}
+              <p id={`${id}-custom-form-access`} className="min-w-0 flex-1 truncate text-[10px] text-zinc-500" title={permissionLabel}>
+                Permissions: {permissionLabel}
               </p>
               <div id={`${id}-custom-form-actions`} className="flex items-center gap-1.5">
                 <Button
                   id={`${id}-custom-form-cancel`}
                   size="xs"
                   variant="ghost"
-                  onClick={() => {
-                    setShowForm(false);
-                    setDraftTitle("");
-                    setDraftPrompt("");
-                    setDraftAutonomy("");
-                  }}
+                  onClick={() => setShowForm(false)}
                 >
                   Cancel
                 </Button>
@@ -257,7 +274,7 @@ export function AgentLaunchpad({
                   variant="primary"
                   disabled={!draftTitle.trim() || !draftPrompt.trim()}
                 >
-                  Save
+                  {editing ? "Save changes" : "Save"}
                 </Button>
               </div>
             </div>
@@ -277,6 +294,7 @@ export function AgentLaunchpad({
                 onPrefill={onPrefill}
                 onLaunch={onLaunch}
                 onDelete={handleDeleteTemplate}
+                onEdit={openForm}
               />
             ))}
           </div>

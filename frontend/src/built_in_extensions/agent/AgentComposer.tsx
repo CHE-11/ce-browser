@@ -524,6 +524,12 @@ export function AgentComposer({
   onNewTask,
 }: Props) {
   const input = useRef<HTMLTextAreaElement | null>(null);
+  const resizeOrigin = useRef<{ y: number; height: number } | null>(null);
+  const [inputHeight, setInputHeight] = useState<number>();
+
+  function resizeInput(height: number) {
+    setInputHeight(Math.max(80, Math.min(height, window.innerHeight * 0.5)));
+  }
   const fileInput = useRef<HTMLInputElement | null>(null);
   const promptMenuRoot = useRef<HTMLDivElement | null>(null);
   const targetMenuRoot = useRef<HTMLDivElement | null>(null);
@@ -1553,10 +1559,39 @@ export function AgentComposer({
             </div>
           </div>
         ) : null}
+        <button
+          id="agent-composer-resize"
+          type="button"
+          aria-label="Resize chat input"
+          aria-controls="agent-composer-input"
+          title="Drag or use arrow keys to resize. Double-click to reset."
+          className="absolute -top-1.5 left-1/2 flex h-3 w-20 -translate-x-1/2 cursor-ns-resize touch-none items-center justify-center text-zinc-600 hover:text-zinc-300 focus-visible:text-zinc-300"
+          onPointerDown={(event) => {
+            if (!input.current || event.button !== 0 || !event.isPrimary) return;
+            event.currentTarget.setPointerCapture(event.pointerId);
+            resizeOrigin.current = { y: event.clientY, height: input.current.offsetHeight };
+          }}
+          onPointerMove={(event) => {
+            const origin = resizeOrigin.current;
+            if (origin && event.currentTarget.hasPointerCapture(event.pointerId)) {
+              resizeInput(origin.height + origin.y - event.clientY);
+            }
+          }}
+          onLostPointerCapture={() => { resizeOrigin.current = null; }}
+          onDoubleClick={() => setInputHeight(undefined)}
+          onKeyDown={(event) => {
+            if (!input.current || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
+            event.preventDefault();
+            resizeInput(input.current.offsetHeight + (event.key === "ArrowUp" ? 24 : -24));
+          }}
+        >
+          <span id="agent-composer-grip" className="h-1 w-10 rounded-full bg-current" />
+        </button>
         <textarea
           id="agent-composer-input"
           ref={input}
-          className={cn(inputClassName, "min-h-20 resize-none pb-9")}
+          className={cn(inputClassName, "min-h-20 max-h-[50vh] resize-none pb-9")}
+          style={{ height: inputHeight }}
           rows={3}
           value={text}
           disabled={disabled}
