@@ -1162,6 +1162,7 @@ export type ExtensionInfo = {
   folder: string | null;
   /** `chrome` or `edge` when the package can be updated from that store. */
   store: "chrome" | "edge" | null;
+  updateGroup: string;
   /** Newer store version waiting for the user to install it. */
   updateVersion: string | null;
 };

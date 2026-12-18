@@ -46,12 +46,17 @@ static ANNOUNCED: Mutex<String> = Mutex::new(String::new());
 pub fn start(app: &AppHandle) {
     let app = app.clone();
     thread::spawn(move || {
-        thread::sleep(FIRST_CHECK);
+        let mut next_check = std::time::Instant::now() + FIRST_CHECK;
         loop {
+            thread::sleep(Duration::from_secs(5));
+            crate::extensions::apply_profile_updates(&app);
+            if std::time::Instant::now() < next_check {
+                continue;
+            }
             if let Err(error) = crate::extensions::check_store_updates(&app, true) {
                 eprintln!("extension updates: {error}");
             }
-            thread::sleep(CHECK_EVERY);
+            next_check = std::time::Instant::now() + CHECK_EVERY;
         }
     });
 }
@@ -1131,7 +1136,7 @@ fn sample_zip() -> Vec<u8> {
 }
 
 #[cfg(test)]
-fn sample_crx(zip: &[u8]) -> (Vec<u8>, String) {
+pub(crate) fn sample_crx(zip: &[u8]) -> (Vec<u8>, String) {
     let key = test_key();
     let digest = Sha256::digest(&key.spki);
     let signed_header = proto_bytes(1, &digest[..16]);

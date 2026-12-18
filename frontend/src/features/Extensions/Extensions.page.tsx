@@ -1,3 +1,4 @@
+import { pendingUpdateCount } from "@lib/extension-store";
 import { Button } from "@/components/Button";
 import { isComponentExtension } from "@/components/ExtensionIcon";
 import { PageShell } from "@/components/PageShell";
@@ -59,7 +60,7 @@ export function ExtensionsPage() {
     setStatus(null);
     try {
       const list = await checkExtensionUpdates();
-      const waiting = list.filter((extension) => extension.updateVersion).length;
+      const waiting = pendingUpdateCount(list);
       const watched = list.filter((extension) => extension.store).length;
       const text = waiting
         ? `${waiting} update${waiting === 1 ? "" : "s"} available.`

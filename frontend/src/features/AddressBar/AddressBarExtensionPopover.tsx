@@ -1,3 +1,4 @@
+import { extensionStoreName, pendingUpdateCount, withGroupedUpdates } from "@lib/extension-store";
 import { ExtensionIcon, isComponentExtension } from "@/components/ExtensionIcon";
 import { IconButton } from "@/components/IconButton";
 import { PinPlacement } from "@/components/PinPlacement";
@@ -63,7 +64,7 @@ export function AddressBarExtensionPopover() {
     setStatus(null);
     try {
       const list = await checkExtensionUpdates();
-      const waiting = list.filter((extension) => extension.updateVersion).length;
+      const waiting = pendingUpdateCount(list);
       const watched = list.filter((extension) => extension.store).length;
       const text = waiting
         ? `${waiting} update${waiting === 1 ? "" : "s"} available.`
@@ -220,7 +221,7 @@ export function AddressBarExtensionPopover() {
           {installed.length === 0 && loaded && !loadError ? (
             <Empty id="address-extension-popover-installed-empty" text={needle ? "No matching extensions." : notice ? "No saved extension records found." : "No third-party extensions installed."} />
           ) : (
-            installed.map((extension) => renderInstalled(extension))
+            withGroupedUpdates(installed).map((extension) => renderInstalled(extension))
           )}
         </Section>
 
@@ -370,6 +371,7 @@ function Empty({ id, text }: { id: string; text: string }) {
 }
 
 function Row({
+  storeName,
   paused = false,
   id,
   name,
@@ -387,6 +389,7 @@ function Row({
   id: string;
   name: string;
   actionId?: string;
+  storeName?: string;
   detail: string;
   enabled: boolean;
   icon: ReactNode;
@@ -411,6 +414,7 @@ function Row({
         onClick={() => actionId && void sendUiCommand(`activate-extension:${actionId}`)}
       >
         {name}
+        {storeName && <span id={`${id}-store`} className="block text-[10px] text-zinc-400">{storeName}</span>}
       </button>
       {placement ? (
         <PinPlacement id={`${id}-pin`} placement={placement} disabled={placementDisabled} onChange={onPlacement} />
@@ -457,6 +461,7 @@ function InstalledRow({
       id={id}
       actionId={extension.popup || extension.sidePanel ? extension.id : undefined}
       name={extension.name}
+      storeName={isComponentExtension(extension.id, extension.name) ? undefined : extensionStoreName(extension.store)}
       detail={extension.description || extension.id}
       enabled={extension.enabled}
       icon={

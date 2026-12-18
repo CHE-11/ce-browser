@@ -26,6 +26,7 @@ use crate::webview2::{read_bool, read_pwstr};
 use crate::{files, paths, tabs};
 
 const FILE: &str = "extensions.json";
+mod profile_updates;
 const PROFILE_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Clone, Serialize)]
@@ -52,6 +53,7 @@ pub struct ExtensionInfo {
     pub folder: Option<String>,
     /// `chrome` or `edge` when the package has a store key and update URL.
     pub store: Option<String>,
+    pub update_group: String,
     /// Newer store version waiting for the user to install it.
     pub update_version: Option<String>,
 }
@@ -148,7 +150,9 @@ pub fn init(app: &AppHandle) {
     }
     crate::sync_conflicts::note(app, &paths::data_file(app, FILE));
     let file: ExtensionsFile = crate::sync_conflicts::read_json(app, &paths::data_file(app, FILE));
-    app.manage(Extensions(Mutex::new(file.extensions)));
+    app.manage(Extensions(Mutex::new(profile_updates::unique(
+        &paths::extensions_dir(app), file.extensions,
+    ))));
 }
 
 fn records(app: &AppHandle) -> Vec<ExtensionRecord> {
@@ -167,6 +171,7 @@ fn save_records(
         let state = app.state::<Extensions>();
         let mut records = state.0.lock().expect("extensions lock");
         change(&mut records);
+        *records = profile_updates::unique(&paths::extensions_dir(app), std::mem::take(&mut records));
         records.clone()
     };
     crate::sync_conflicts::store(
@@ -431,6 +436,7 @@ fn describe_extensions(
                     .clone()
                     .filter(|name| !name.is_empty())
                     .unwrap_or(extension.name),
+                update_group: update_group(&extension.id).to_owned(),
                 id: extension.id,
                 version,
                 description: manifest.description.clone().unwrap_or_default(),
@@ -458,7 +464,8 @@ fn emit(app: &AppHandle) {
 /// Loads `extensions.json` into memory without installing or rewriting it.
 pub fn adopt_saved(app: &AppHandle) {
     let file: ExtensionsFile = crate::sync_conflicts::read_json(app, &paths::data_file(app, FILE));
-    *app.state::<Extensions>().0.lock().expect("extensions lock") = file.extensions;
+    *app.state::<Extensions>().0.lock().expect("extensions lock") =
+        profile_updates::unique(&paths::extensions_dir(app), file.extensions);
     emit(app);
 }
 
@@ -466,7 +473,8 @@ pub fn adopt_saved(app: &AppHandle) {
 /// or a profile that was reset, get (re)added here.
 pub fn reload(app: &AppHandle) -> Result<(), String> {
     let file: ExtensionsFile = crate::sync_conflicts::read_json(app, &paths::data_file(app, FILE));
-    *app.state::<Extensions>().0.lock().expect("extensions lock") = file.extensions;
+    *app.state::<Extensions>().0.lock().expect("extensions lock") =
+        profile_updates::unique(&paths::extensions_dir(app), file.extensions);
     let _ = fs::remove_file(extensions_root_marker(app));
     sync_on_startup(app)
 }
@@ -520,7 +528,7 @@ pub fn sync_on_startup(app: &AppHandle) -> Result<(), String> {
         let known = records.iter().any(|record| {
             record.folder == name && installed.iter().any(|extension| extension.id == record.id)
         });
-        if known {
+        if known || profile_updates::duplicate_folder(&root, &records, &name) {
             continue;
         }
         match add_to_profile(app, &folder) {
@@ -905,9 +913,10 @@ pub fn install_from_store(app: &AppHandle, url: &str) -> Result<ExtensionInfo, S
     require_active_profile()?;
     let _busy = store_busy();
     let listing = extension_store::parse_listing(url)?;
-    let verified = verified_download(listing.store, &listing.id)?;
+    let bytes = extension_store::download_crx(listing.store, &listing.id)?;
+    let verified = verify_package(&bytes, &listing.id)?;
     if records(app).iter().any(|record| record.id == listing.id) {
-        return match update_verified(app, &listing.id, &verified) {
+        return match update_profiles(app, &listing.id, &verified, &bytes) {
             Err(error) if error == "That extension is already up to date." => {
                 Err("That extension is already installed.".into())
             }
@@ -935,8 +944,9 @@ pub fn update_extension(app: &AppHandle, id: &str) -> Result<ExtensionInfo, Stri
     let store = manifest.store.ok_or_else(|| {
         "That extension did not come from the Chrome Web Store or Edge Add-ons.".to_string()
     })?;
-    let verified = verified_download(store, id)?;
-    update_verified(app, id, &verified)
+    let bytes = extension_store::download_crx(store, id)?;
+    let verified = verify_package(&bytes, id)?;
+    update_profiles(app, id, &verified, &bytes)
 }
 
 /// Checks store extensions for a newer version. Nothing is installed.
@@ -1023,13 +1033,32 @@ fn install_from(
         .ok_or_else(|| "The extension was added but WebView2 does not list it.".to_string())
 }
 
-fn verified_download(store: extension_store::Store, id: &str) -> Result<VerifiedCrx, String> {
-    let bytes = extension_store::download_crx(store, id)?;
-    let verified = extension_store::open_crx(&bytes)?;
+fn verify_package(bytes: &[u8], id: &str) -> Result<VerifiedCrx, String> {
+    let verified = extension_store::open_crx(bytes)?;
     if extension_store::extension_id(&verified.public_key) != id {
         return Err("The downloaded package is not the extension that was requested.".into());
     }
     Ok(verified)
+}
+
+fn update_profiles(
+    app: &AppHandle,
+    id: &str,
+    verified: &VerifiedCrx,
+    bytes: &[u8],
+) -> Result<ExtensionInfo, String> {
+    let result = update_verified(app, id, verified);
+    if let Err(error) = &result && error != "That extension is already up to date." {
+        return result;
+    }
+    profile_updates::distribute(app, id, verified, bytes)?;
+    result
+}
+
+pub(crate) fn apply_profile_updates(app: &AppHandle) {
+    if require_active_profile().is_ok() && !startup_load_is_deferred() {
+        profile_updates::apply(app);
+    }
 }
 
 fn update_verified(
@@ -1390,16 +1419,26 @@ struct PendingUpdate {
     version: String,
 }
 
-fn announce_updates(app: &AppHandle) {
-    let root = paths::extensions_dir(app);
+fn update_group(id: &str) -> &str {
+    if BITWARDEN_IDS.contains(&id) {
+        BITWARDEN_IDS[0]
+    } else {
+        id
+    }
+}
+
+fn pending_updates(root: &Path, rows: Vec<ExtensionRecord>) -> Vec<PendingUpdate> {
     let mut pending = Vec::new();
-    for record in records(app) {
+    let mut seen = HashSet::new();
+    for record in rows {
         if record.available_version.is_empty() {
             continue;
         }
         let manifest = Manifest::read(&root.join(&record.folder));
         let current = manifest.version.clone().unwrap_or_default();
-        if !extension_store::version_is_newer(&record.available_version, &current) {
+        if !extension_store::version_is_newer(&record.available_version, &current)
+            || !seen.insert(update_group(&record.id).to_owned())
+        {
             continue;
         }
         let name = manifest
@@ -1412,6 +1451,12 @@ fn announce_updates(app: &AppHandle) {
             version: record.available_version,
         });
     }
+    pending
+}
+
+fn announce_updates(app: &AppHandle) {
+    let mut pending = pending_updates(&paths::extensions_dir(app), records(app));
+    profile_updates::claim_notifications(app, &mut pending);
     if pending.is_empty() {
         return;
     }
@@ -1426,7 +1471,7 @@ fn announce_updates(app: &AppHandle) {
     let (message, action, label, extension_id) = if pending.len() == 1 {
         let item = &pending[0];
         (
-            format!("{} {} is available", item.name, item.version),
+            format!("An update is available for {}", item.name),
             "extension-update",
             "Update",
             item.id.clone(),

@@ -2,6 +2,26 @@ const EXTENSION_ID = /^[a-p]{32}$/;
 
 export type ExtensionStore = "chrome" | "edge";
 
+export function extensionStoreName(store: ExtensionStore | null) {
+  return store === "chrome" ? "Chrome Web Store" : store === "edge" ? "Edge Add-ons" : "Sideloaded";
+}
+
+type UpdateItem = { updateGroup: string; updateVersion: string | null };
+
+export function withGroupedUpdates<T extends UpdateItem>(list: T[]) {
+  const seen = new Set<string>();
+  return list.map((item) => {
+    if (!item.updateVersion) return item;
+    if (seen.has(item.updateGroup)) return { ...item, updateVersion: null };
+    seen.add(item.updateGroup);
+    return item;
+  });
+}
+
+export function pendingUpdateCount(list: UpdateItem[]) {
+  return new Set(list.filter((item) => item.updateVersion).map((item) => item.updateGroup)).size;
+}
+
 export type StoreListing = {
   store: ExtensionStore;
   id: string;

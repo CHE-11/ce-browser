@@ -1,3 +1,4 @@
+import { extensionStoreName, withGroupedUpdates } from "@lib/extension-store";
 import { Button } from "@/components/Button";
 import { ExtensionIcon } from "@/components/ExtensionIcon";
 import { OpenAs } from "@/components/OpenAs";
@@ -29,12 +30,12 @@ function nextSort(current: Sort | null, column: SortColumn): Sort | null {
 
 function sourceOf(extension: ExtensionInfo) {
   if (extension.store === "edge") {
-    return { key: "edge", label: "Edge", className: "bg-teal-950 text-teal-200 ring-teal-800" };
+    return "bg-teal-950 text-teal-200 ring-teal-800";
   }
   if (extension.store === "chrome") {
-    return { key: "chrome", label: "Chrome", className: "bg-sky-950 text-sky-200 ring-sky-700" };
+    return "bg-sky-950 text-sky-200 ring-sky-700";
   }
-  return { key: "sideloaded", label: "Sideloaded", className: "bg-zinc-800 text-zinc-200 ring-zinc-600" };
+  return "bg-zinc-800 text-zinc-200 ring-zinc-600";
 }
 
 function sorted(extensions: ExtensionInfo[], sort: Sort | null) {
@@ -161,7 +162,7 @@ export function StoreExtensionsTable({
 }) {
   const [sort, setSort] = useState<Sort | null>(null);
   const [pending, setPending] = useState<{ id: string; name: string } | null>(null);
-  const list = sorted(loaded ? extensions : [], sort);
+  const list = withGroupedUpdates(sorted(loaded ? extensions : [], sort));
 
   return (
     <section id="store-extensions" className="overflow-hidden rounded-lg border border-zinc-800 bg-zinc-900">
@@ -178,7 +179,7 @@ export function StoreExtensionsTable({
           <thead id="store-extensions-table-head">
             <tr id="store-extensions-table-head-row" className="border-b border-zinc-800 text-xs text-zinc-500">
               <SortHeader id="store-extensions-table-name" label="Extension" column="name" sort={sort} onSort={(column) => setSort((current) => nextSort(current, column))} />
-              <th id="store-extensions-table-source" scope="col" className="w-28 px-3 py-2 font-medium">
+              <th id="store-extensions-table-source" scope="col" className="w-36 px-3 py-2 font-medium">
                 Source
               </th>
               <th id="store-extensions-table-open-as" scope="col" className="w-72 px-3 py-2 font-medium">
@@ -254,9 +255,9 @@ export function StoreExtensionsTable({
                   <td id={`${domId}-source`} className="px-3 py-2.5">
                     <span
                       id={`${domId}-source-flag`}
-                      className={cn("inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium ring-1", source.className)}
+                      className={cn("inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium ring-1", source)}
                     >
-                      {source.label}
+                      {extensionStoreName(extension.store)}
                     </span>
                   </td>
                   <td id={`${domId}-open-as`} className="px-3 py-2.5">
