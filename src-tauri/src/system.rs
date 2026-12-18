@@ -119,7 +119,7 @@ pub fn file_argument(arg: &str) -> Option<String> {
     if arg.is_empty() || arg.starts_with('-') {
         return None;
     }
-    let path = if arg.len() >= 7 && arg[..7].eq_ignore_ascii_case("file://") {
+    let path = if arg.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("file://")) {
         url::Url::parse(arg).ok()?.to_file_path().ok()?
     } else {
         PathBuf::from(arg)
@@ -537,7 +537,19 @@ fn handler_for_path(app: &AppHandle, path: &str) -> Option<settings::FileHandler
     if let Some(handler) = chosen_handler(app, extension) {
         return Some(handler);
     }
-    settings::get(app).handler_for(extension).cloned()
+    settings::get(app)
+        .handler_for(extension)
+        .cloned()
+        .or_else(|| native_html_handler(extension))
+}
+
+// Explorer can send HTML even when the profile has no configured file handlers.
+fn native_html_handler(extension: &str) -> Option<settings::FileHandler> {
+    extension.eq_ignore_ascii_case("html").then(|| settings::FileHandler {
+        extension: "html".into(),
+        native: true,
+        ..Default::default()
+    })
 }
 
 /// This profile's handler for the file. Another profile's rule is ignored.
@@ -599,7 +611,7 @@ fn open_one_file(
     window: Option<&str>,
 ) -> Result<(), String> {
     if handler.native {
-        return open_native_pdf(app, path, window);
+        return open_native_file(app, path, window);
     }
     let attach = stage_file(path, handler)?;
     let title = attach.file_name.clone();
@@ -619,8 +631,8 @@ fn open_one_file(
     Ok(())
 }
 
-/// Loads the PDF at `path` in Edge's built-in PDF viewer.
-fn open_native_pdf(app: &AppHandle, path: &str, window: Option<&str>) -> Result<(), String> {
+/// Load the original file so relative links and assets resolve beside it.
+fn open_native_file(app: &AppHandle, path: &str, window: Option<&str>) -> Result<(), String> {
     let file = PathBuf::from(path);
     if !file.is_file() {
         return Err(format!("Couldn't find {path}."));
@@ -629,7 +641,7 @@ fn open_native_pdf(app: &AppHandle, path: &str, window: Option<&str>) -> Result<
     let title = file
         .file_name()
         .and_then(|name| name.to_str())
-        .unwrap_or("PDF")
+        .unwrap_or(path)
         .to_string();
     let mut tab = tabs::OpenTab::new(url);
     tab.title = Some(title);
@@ -1666,6 +1678,17 @@ mod tests {
         );
         assert_eq!(launch_from_args(&["ce://settings".into()]), Launch::None);
         assert!(!is_website("ce://settings"));
+    }
+
+    #[test]
+    fn explorer_html_launches_use_the_native_viewer() {
+        let path = r"C:\abc資料\my page #1.HTML";
+        assert_eq!(
+            launch_from_args(&[format!(r#""{path}""#), "file:///C:/a%20b.html".into()]),
+            Launch::Files(vec![path.into(), r"C:\a b.html".into()])
+        );
+        assert!(super::native_html_handler("HTML").unwrap().native);
+        assert!(super::native_html_handler("txt").is_none());
     }
 
     #[test]

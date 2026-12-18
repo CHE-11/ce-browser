@@ -1,4 +1,6 @@
 import type { HistoryItem, OmniboxSuggestion, TabInfo, Workspace } from "../../../types/browser";
+import { createPaletteSearch, parsePaletteQuery } from "./paletteSearch";
+import type { Hit, PaletteFilter } from "@/types/Palette";
 
 const MAX_SUGGESTIONS = 8;
 const HISTORY_LIMIT = 600;
@@ -153,23 +155,54 @@ function rank(row: OmniboxEntry, query: string) {
   return relevance * 0.55 + row.frecency * 0.45 + prefix + kindBoost;
 }
 
+export function createCommandSuggestions(commands: Hit[]) {
+  const searches = new Map<PaletteFilter, ReturnType<typeof createPaletteSearch>>();
+  return (filter: PaletteFilter, text: string): OmniboxSuggestion[] => {
+    let search = searches.get(filter);
+    if (!search) {
+      search = createPaletteSearch(commands, filter);
+      searches.set(filter, search);
+    }
+    return search(text, MAX_SUGGESTIONS).map(({ hit }) => ({
+      kind: "command",
+      commandId: hit.id,
+      group: hit.group,
+      title: hit.title,
+      url: hit.iconUrl ?? "",
+      hint: hit.hint,
+    }));
+  };
+}
+
 export function buildSuggestions(
-  text: string,
+  { filter, text: query }: ReturnType<typeof parsePaletteQuery>,
   rows: readonly OmniboxEntry[],
+  commandSuggestions: ReturnType<typeof createCommandSuggestions>,
   completion: string | null = null,
 ): OmniboxSuggestion[] {
-  const query = text.trim();
-  if (!query) {
+  if (filter && filter.group !== "Bookmark" && filter.group !== "History") {
+    return commandSuggestions(filter, query);
+  }
+  if (!filter && !query) {
     return [];
   }
-  const target = completion ?? query;
-  const first: OmniboxSuggestion = looksLikeUrl(target)
-    ? { kind: "url", title: target, url: target }
-    : { kind: "search", title: query, url: query };
+  const kind = filter?.group === "Bookmark" ? "bookmark" : filter ? "history" : null;
+  const matches: OmniboxSuggestion[] = [];
+  const seen = new Set<string>();
+  if (!filter) {
+    const target = completion ?? query;
+    matches.push(looksLikeUrl(target)
+      ? { kind: "url", title: target, url: target }
+      : { kind: "search", title: query, url: query });
+    seen.add(visitKey(matches[0].url));
+  }
 
   const lower = query.toLowerCase();
   const ranked: { row: OmniboxEntry; score: number }[] = [];
   for (const row of rows) {
+    if (kind && row.kind !== kind) {
+      continue;
+    }
     const score = rank(row, lower);
     if (score !== null) {
       ranked.push({ row, score });
@@ -177,9 +210,6 @@ export function buildSuggestions(
   }
   ranked.sort((left, right) => right.score - left.score);
 
-  const firstKey = visitKey(first.url);
-  const seen = new Set<string>([firstKey]);
-  const matches: OmniboxSuggestion[] = [];
   for (const { row } of ranked) {
     const key = row.bareLower;
     const tabKey = row.kind === "tab" ? `tab:${row.tabId}` : key;
@@ -196,11 +226,11 @@ export function buildSuggestions(
       workspace: row.workspace,
       historyId: row.historyId,
     });
-    if (matches.length >= MAX_SUGGESTIONS - 1) {
+    if (matches.length >= MAX_SUGGESTIONS) {
       break;
     }
   }
-  return [first, ...matches];
+  return matches;
 }
 
 /**

@@ -77,7 +77,9 @@ import { cn } from "../../lib/cn";
 import { useHostExtensions } from "@/lib/use-browser";
 import { hostToolbarIds, movedToolbarOrder, splitToolbar } from "../../lib/toolbar-pin";
 import { httpNeedsConfirm } from "../../lib/http-confirm";
-import { buildSuggestions, inlineCompletion, looksLikeUrl, prepareOmnibox } from "../../lib/omnibox";
+import { buildSuggestions, createCommandSuggestions, inlineCompletion, looksLikeUrl, prepareOmnibox } from "../../lib/omnibox";
+import { parsePaletteQuery } from "@/lib/paletteSearch";
+import { usePaletteCommands } from "@/lib/usePaletteCommands";
 import { flattenBookmarks, useUpdateStatus, type WindowTabsState } from "../../lib/use-browser";
 import { focusRing } from "../../lib/focus-ring";
 import { formatKeys } from "../../lib/shortcut-keys";
@@ -241,6 +243,8 @@ export function AddressBar({ snapshot, bookmarks, downloads, history, extensions
   const [extensionAction, setExtensionAction] = useState<{ id: string } | null>(null);
   activeRef.current = activeTab;
   const fieldRef = useRef<HTMLDivElement>(null);
+  const commands = usePaletteCommands(snapshot, settings, extensions, fieldRef);
+  const commandSuggestions = useMemo(() => createCommandSuggestions(commands), [commands]);
   const starRef = useRef<HTMLButtonElement>(null);
   const downloadsRef = useRef<HTMLButtonElement>(null);
   const historyRef = useRef<HTMLButtonElement>(null);
@@ -647,12 +651,12 @@ export function AddressBar({ snapshot, bookmarks, downloads, history, extensions
     const wasOpen = popupOpenRef.current;
     popupOpenRef.current = false;
     if (wasOpen) {
-      void closePopup();
+      return closePopup();
     }
   }, []);
 
   const dismissSuggestions = useCallback(() => {
-    hideOmnibox();
+    return hideOmnibox();
   }, [hideOmnibox]);
   dismissRef.current = dismissSuggestions;
 
@@ -684,8 +688,9 @@ export function AddressBar({ snapshot, bookmarks, downloads, history, extensions
     typedRef.current = "";
     clearAddressSelection(inputRef.current);
     setEditing(false);
-    dismissSuggestions();
+    const closing = dismissSuggestions();
     inputRef.current?.blur();
+    return closing;
   }, [dismissSuggestions]);
 
   const openHttpConfirm = useCallback((url: string, destination: { id: number } | { fresh: true }, typed: boolean) => {
@@ -754,6 +759,25 @@ export function AddressBar({ snapshot, bookmarks, downloads, history, extensions
 
   const pick = useCallback(
     (suggestion: OmniboxSuggestion | null, inNewTab = false) => {
+      if (!suggestion && parsePaletteQuery(text).filter) {
+        return;
+      }
+      if (suggestion?.kind === "command") {
+        const command = commands.find((item) => item.id === suggestion.commandId);
+        if (!command || !omniboxRef.current.suggestions.some((item) => item.commandId === command.id)) {
+          return;
+        }
+        armRef.current = false;
+        redirectKeys.current = false;
+        pendingNav.current = null;
+        pendingHttp.current = null;
+        if (activeRef.current) {
+          draftsRef.current.delete(activeRef.current.id);
+        }
+        setText(addressText(activeRef.current));
+        void Promise.resolve(finishEditing()).then(() => command.run()).catch(console.error);
+        return;
+      }
       const target = suggestion ?? { kind: "url" as const, title: text, url: text.trim() };
       if (!target.url) {
         return;
@@ -827,7 +851,7 @@ export function AddressBar({ snapshot, bookmarks, downloads, history, extensions
         void navigate(activeId, target.url);
       }
     },
-    [activeId, activePinned, dismissSuggestions, finishEditing, openHttpConfirm, text],
+    [activeId, activePinned, commands, dismissSuggestions, finishEditing, openHttpConfirm, text],
   );
 
   const pickRef = useRef(pick);
@@ -946,7 +970,8 @@ export function AddressBar({ snapshot, bookmarks, downloads, history, extensions
     typedRef.current = value;
     const input = inputRef.current;
     const atEnd = !input || input.selectionStart === value.length;
-    const completion = inserted && atEnd ? inlineCompletion(value, omniboxIndex) : null;
+    const parsed = parsePaletteQuery(value);
+    const completion = !parsed.filter && inserted && atEnd ? inlineCompletion(value, omniboxIndex) : null;
     const shown = completion ?? value;
     const tab = activeRef.current;
     if (tab && !((armRef.current || redirectKeys.current) && tab.url !== "ce://newtab")) {
@@ -958,7 +983,7 @@ export function AddressBar({ snapshot, bookmarks, downloads, history, extensions
     }
     setText(shown);
     setEditing(true);
-    const suggestions = buildSuggestions(value, omniboxIndex, completion);
+    const suggestions = buildSuggestions(parsed, omniboxIndex, commandSuggestions, completion);
     if (suggestions.length === 0) {
       hideOmnibox();
     } else {
@@ -969,8 +994,8 @@ export function AddressBar({ snapshot, bookmarks, downloads, history, extensions
       suggestTimer.current = null;
     }
     const asked = value;
-    const query = asked.trim();
-    if (!query) {
+    const query = parsed.text;
+    if (!query || (parsed.filter && parsed.filter.group !== "History")) {
       return;
     }
     const epoch = suggestEpoch.current;
@@ -979,7 +1004,7 @@ export function AddressBar({ snapshot, bookmarks, downloads, history, extensions
       if (epoch !== suggestEpoch.current || typedRef.current !== asked) {
         return;
       }
-      if (!looksLikeUrl(query)) {
+      if (parsed.filter || !looksLikeUrl(query)) {
         void searchHistory(query).then((hits) => {
           if (epoch !== suggestEpoch.current || typedRef.current !== asked || hits.length === 0) {
             return;
@@ -995,6 +1020,9 @@ export function AddressBar({ snapshot, bookmarks, downloads, history, extensions
           }
           showOmnibox({ suggestions: [...current, ...extra].slice(0, 8), selected: omniboxRef.current.selected });
         });
+      }
+      if (parsed.filter) {
+        return;
       }
       void omniboxExtra(query).then((extra) => {
         if (!extra || epoch !== suggestEpoch.current || typedRef.current !== asked) {
@@ -1076,7 +1104,7 @@ export function AddressBar({ snapshot, bookmarks, downloads, history, extensions
     setOmnibox(state);
     void sendOmniboxState(state);
     const suggestion = suggestions[next];
-    if (suggestion.kind !== "search") {
+    if (suggestion.kind !== "search" && !parsePaletteQuery(typedRef.current).filter) {
       const tab = activeRef.current;
       if (tab && !((armRef.current || redirectKeys.current) && tab.url !== "ce://newtab")) {
         putDraft(tab.id, tab.url, suggestion.url);

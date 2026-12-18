@@ -2420,7 +2420,10 @@ export type ProfileIconChoice = {
 };
 
 export type OmniboxSuggestion = {
-  kind: "search" | "url" | "bookmark" | "tab" | "history" | "answer";
+  kind: "search" | "url" | "bookmark" | "tab" | "history" | "answer" | "command";
+  commandId?: string;
+  group?: string;
+  hint?: string;
   title: string;
   url: string;
   /** Set for `tab` suggestions: switching selects the open tab. */

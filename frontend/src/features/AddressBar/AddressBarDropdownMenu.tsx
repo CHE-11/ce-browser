@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AppWindow, Calculator, Code, Globe, History, Search, Star, X } from "lucide-react";
+import { AppWindow, Calculator, Code, Command, Globe, History, Search, Star, X } from "lucide-react";
 import { FavIcon } from "@/components/FavIcon";
 import { PopupFrame, PopupMenuSeparator } from "@/components/PopupFrame";
 import {
@@ -24,6 +24,7 @@ const KIND_LABEL: Record<OmniboxSuggestion["kind"], string> = {
   tab: "Switch to tab",
   history: "History",
   answer: "Answer",
+  command: "Command",
 };
 
 /** Shown under the address bar, as wide as the address field. The input keeps focus in the UI
@@ -56,8 +57,8 @@ export function AddressBarDropdownMenu() {
           const Icon = suggestion.kind === "answer" ? Calculator : suggestion.kind === "search" ? Search : suggestion.kind === "tab" ? AppWindow : suggestion.kind === "bookmark" ? Star : Globe;
           return (
             <div
-              key={`${suggestion.kind}-${suggestion.url}-${index}`}
               id={domId}
+              key={suggestion.commandId ?? `${suggestion.kind}-${suggestion.url}-${index}`}
               role="option"
               aria-selected={index === state.selected}
               style={omniboxRowStyle}
@@ -71,7 +72,9 @@ export function AddressBarDropdownMenu() {
                 void sendOmniboxPick(suggestion);
               }}
             >
-              {suggestion.kind === "search" || suggestion.kind === "url" || suggestion.kind === "answer" ? (
+              {suggestion.kind === "command" && !suggestion.url ? (
+                <Command id={`${domId}-icon`} className={cn(omniboxIconClass, "text-zinc-400")} aria-hidden />
+              ) : suggestion.kind === "search" || suggestion.kind === "url" || suggestion.kind === "answer" ? (
                 <Icon id={`${domId}-icon`} className={cn(omniboxIconClass, "text-zinc-400")} aria-hidden />
               ) : (
                 <FavIcon id={`${domId}-icon`} url={suggestion.url} className={omniboxIconClass} />
@@ -79,7 +82,11 @@ export function AddressBarDropdownMenu() {
               <span id={`${domId}-title`} className="min-w-0 truncate">
                 {suggestion.title}
               </span>
-              {suggestion.kind === "bookmark" || suggestion.kind === "tab" || suggestion.kind === "history" ? (
+              {suggestion.kind === "command" ? (
+                <span id={`${domId}-hint`} className={cn(omniboxUrlClass, "text-zinc-400")}>
+                  {suggestion.hint !== suggestion.group ? suggestion.hint : ""}
+                </span>
+              ) : suggestion.kind === "bookmark" || suggestion.kind === "tab" || suggestion.kind === "history" ? (
                 <span id={`${domId}-url`} className={cn(omniboxUrlClass, "text-sky-400")}>
                   {suggestion.url}
                 </span>
@@ -96,7 +103,7 @@ export function AddressBarDropdownMenu() {
               >
                 {suggestion.kind === "tab" ? <AppWindow id={`${domId}-kind-icon`} className="size-3" aria-hidden /> : null}
                 {suggestion.kind === "history" ? <History id={`${domId}-kind-icon`} className="size-3" aria-hidden /> : null}
-                {KIND_LABEL[suggestion.kind]}
+                {suggestion.group ?? KIND_LABEL[suggestion.kind]}
                 {suggestion.kind === "tab" && suggestion.workspace ? ` in ${suggestion.workspace}` : ""}
               </span>
               {suggestion.kind === "history" && suggestion.historyId !== undefined ? (
