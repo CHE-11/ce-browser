@@ -22,7 +22,7 @@ function useSettingsModel() {
 }
 
 /** Model button that opens a searchable list below it, inside the popover. */
-export function RewriteModelPicker({ id, value, onChange }: Props) {
+export function ModelPicker({ id, value, onChange }: Props) {
   const fallback = useSettingsModel();
   const { models, prices, loading } = useModelCatalog();
   const fallbackPrice = useModelPrice(fallback);
@@ -85,14 +85,14 @@ export function RewriteModelPicker({ id, value, onChange }: Props) {
 
   const shown = value || fallback;
   return (
-    <div id={id} className="flex min-w-0 flex-col gap-1">
+    <div id={id} className="flex min-h-0 min-w-0 flex-col gap-1">
       <button
         id={`${id}-button`}
         type="button"
         aria-haspopup="listbox"
         aria-expanded={open}
         className={cn(
-          "flex h-8 w-full items-center gap-2 rounded-lg bg-zinc-800 px-2.5 text-left text-xs hover:bg-zinc-700",
+          "flex h-8 w-full shrink-0 items-center gap-2 rounded-lg bg-zinc-800 px-2.5 text-left text-xs hover:bg-zinc-700",
           open && "ring-1 ring-sky-500",
         )}
         onClick={() => {
@@ -120,7 +120,7 @@ export function RewriteModelPicker({ id, value, onChange }: Props) {
         <ChevronDown id={`${id}-button-chevron`} aria-hidden className={cn("size-3.5 shrink-0 text-zinc-500", open && "rotate-180")} />
       </button>
       {open ? (
-        <div id={`${id}-panel`} className="overflow-hidden rounded-lg border border-zinc-700 bg-zinc-950">
+        <div id={`${id}-panel`} className="flex flex-col overflow-hidden rounded-lg border border-zinc-700 bg-zinc-950">
           <div id={`${id}-heading`} className="flex justify-between border-b border-zinc-800 px-2.5 py-1 text-[10px] text-zinc-500">
             <span id={`${id}-heading-model`}>Model</span>
             <span id={`${id}-heading-price`}>$ per 1M tokens · in / out</span>
@@ -135,7 +135,7 @@ export function RewriteModelPicker({ id, value, onChange }: Props) {
             aria-label="Search models"
             spellCheck={false}
             placeholder="Search models or type an id"
-            className="h-8 w-full border-b border-zinc-800 bg-transparent px-2.5 text-xs text-zinc-100 outline-none placeholder:text-zinc-500"
+            className="h-8 w-full shrink-0 border-b border-zinc-800 bg-transparent px-2.5 text-xs text-zinc-100 outline-none placeholder:text-zinc-500"
             value={query}
             onChange={(event) => {
               setQuery(event.target.value);

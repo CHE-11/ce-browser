@@ -1078,7 +1078,7 @@ export function BookmarksPage() {
           }}
         />
       ) : null}
-      <CollectionChat kind="Bookmarks" context={bookmarkContext} />
+      <CollectionChat kind="Bookmarks" context={bookmarkContext} showModelPicker />
     </div>
   );
 }

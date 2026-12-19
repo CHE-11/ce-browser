@@ -1715,8 +1715,8 @@ async fn rewrite_text(
 }
 
 #[tauri::command]
-async fn ask_ai(app: AppHandle, prompt: String) -> Result<String, String> {
-    blocking(move || text_rewrite::ask(&app, &prompt)).await
+async fn ask_ai(app: AppHandle, prompt: String, model: Option<String>) -> Result<String, String> {
+    blocking(move || text_rewrite::ask(&app, &prompt, model.as_deref().unwrap_or_default())).await
 }
 
 #[tauri::command]

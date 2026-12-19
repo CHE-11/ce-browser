@@ -1,12 +1,18 @@
 import { useState } from "react";
 import { Bot, LoaderCircle, Send, X } from "lucide-react";
 import { Button } from "@/components/Button";
+import { ModelPicker } from "@/components/ModelPicker";
 import { askAi } from "@/lib/browser-client";
 
 type Message = { role: "user" | "assistant"; text: string };
 
-export function CollectionChat({ kind, context }: { kind: "Bookmarks" | "Boards"; context: string }) {
+export function CollectionChat({ kind, context, showModelPicker = false }: {
+  kind: "Bookmarks" | "Boards";
+  context: string;
+  showModelPicker?: boolean;
+}) {
   const [open, setOpen] = useState(false);
+  const [model, setModel] = useState("");
   const [draft, setDraft] = useState("");
   const [messages, setMessages] = useState<Message[]>([]);
   const [busy, setBusy] = useState(false);
@@ -23,7 +29,7 @@ export function CollectionChat({ kind, context }: { kind: "Bookmarks" | "Boards"
     const transcript = next.map((message) => `${message.role === "user" ? "User" : "Assistant"}: ${message.text}`).join("\n\n").slice(-3500);
     const prompt = `You are a helpful assistant that answers questions about the user's ${kind}. Use only the supplied collection data. If the answer is not present, say so.\n\n${kind} data:\n${context.slice(0, 7000)}\n\nConversation:\n${transcript}\n\nAssistant:`;
     try {
-      const reply = await askAi(prompt);
+      const reply = await askAi(prompt, model);
       setMessages([...next, { role: "assistant", text: reply }]);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
@@ -43,6 +49,14 @@ export function CollectionChat({ kind, context }: { kind: "Bookmarks" | "Boards"
             <h2 className="text-sm font-medium">Ask about {kind}</h2>
             <button aria-label="Close chat" className="rounded p-1 text-zinc-400 hover:bg-zinc-800" onClick={() => setOpen(false)}><X className="size-4" /></button>
           </header>
+          {showModelPicker && (
+            <div id={`${kind.toLowerCase()}-chat-model-row`} className="flex max-h-[55%] shrink-0 flex-col border-b border-zinc-800 px-3 py-2">
+              <label id={`${kind.toLowerCase()}-chat-model-label`} htmlFor={`${kind.toLowerCase()}-chat-model-button`} className="mb-1 block text-xs text-zinc-400">
+                Model
+              </label>
+              <ModelPicker id={`${kind.toLowerCase()}-chat-model`} value={model} onChange={setModel} />
+            </div>
+          )}
           <div className="flex-1 space-y-3 overflow-y-auto p-3" aria-live="polite">
             {messages.length === 0 ? <p className="text-xs text-zinc-500">Ask a question about your saved {kind.toLowerCase()}.</p> : null}
             {messages.map((message, index) => <p key={index} className={`whitespace-pre-wrap rounded-lg p-2 text-sm ${message.role === "user" ? "ml-6 bg-sky-950 text-sky-100" : "mr-6 bg-zinc-900 text-zinc-200"}`}>{message.text}</p>)}

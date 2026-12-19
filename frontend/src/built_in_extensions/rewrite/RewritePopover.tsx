@@ -8,7 +8,7 @@ import { useTabs } from "@/lib/use-browser";
 import { openAiSettings } from "../agent/AgentHeader";
 import { PopoverHeader, Segmented } from "../PopoverParts";
 import { FORMALITY_OPTIONS, FORMAT_OPTIONS } from "./presets";
-import { RewriteModelPicker } from "./RewriteModelPicker";
+import { ModelPicker } from "@/components/ModelPicker";
 import { capturable, readPopoverTab } from "../shared";
 import { RewriteContextList } from "./RewriteContextList";
 import { RewriteContextMenu } from "./RewriteContextMenu";
@@ -75,7 +75,7 @@ export function RewritePopover({ params }: { params: URLSearchParams }) {
             <Segmented id="rewrite-format" label="Format" value={presets.format} options={FORMAT_OPTIONS} onChange={(format) => choose({ format })} />
           </PresetRow>
           <PresetRow id="rewrite-model-row" label="Model">
-            <RewriteModelPicker id="rewrite-model" value={presets.model} onChange={(model) => choose({ model })} />
+            <ModelPicker id="rewrite-model" value={presets.model} onChange={(model) => choose({ model })} />
           </PresetRow>
         </div>
 

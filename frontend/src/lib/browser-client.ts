@@ -547,8 +547,8 @@ export function rewriteText(text: string, formality: RewriteFormality, format: R
   return invoke<string>("rewrite_text", { text, formality, format, model, context });
 }
 
-export function askAi(prompt: string) {
-  return invoke<string>("ask_ai", { prompt });
+export function askAi(prompt: string, model = "") {
+  return invoke<string>("ask_ai", { prompt, model });
 }
 
 /** The text of tab `id`, or the text selected in it, as context for Rewrite. */
