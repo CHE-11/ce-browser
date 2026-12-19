@@ -2830,7 +2830,7 @@ fn script_window(
         .with_environment(environment)
         .on_new_window(move |url, features| new_window(&host, None, url, features));
     // The opener's environment is the profile that actually loads. Without an explicit
-    // directory, Tauri falls back to the release local-data folder and locks it.
+    // directory, Tauri falls back to the app's local-data folder and locks it.
     #[cfg(all(windows, debug_assertions))]
     {
         builder = builder.data_directory(paths::profile_dir(app));

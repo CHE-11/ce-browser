@@ -4518,28 +4518,26 @@ pub fn run() {
         });
 }
 
-/// Debug builds get their own single-instance id and WebView2 folder. Settings stay in the
-/// release app's directories, so a dev window still opens the installed profile's files.
+/// Keep dev profiles and their machine settings together under LocalAppData.
 #[cfg(all(windows, debug_assertions))]
 fn separate_dev_instance(context: &mut tauri::Context<tauri::Wry>) {
     use tauri::utils::config::{AppDirectoriesOverride, AppDirectoryOverrides};
-    const RELEASE_ID: &str = "com.ce.browser";
+    const DEV_ID: &str = "com.ce.browser.dev";
     let config = context.config_mut();
-    config.identifier = format!("{RELEASE_ID}.dev");
+    config.identifier = DEV_ID.into();
     for window in &mut config.app.windows {
         window.data_directory = Some(std::path::PathBuf::from("webview-dev"));
         window.title = format!("{} (dev)", window.title);
     }
-    let roaming = std::env::var_os("APPDATA").map(std::path::PathBuf::from);
-    let local = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from);
-    let (Some(roaming), Some(local)) = (roaming, local) else {
-        return;
-    };
+    let root = std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join(DEV_ID);
     config.app.app_directories_override =
         Some(AppDirectoriesOverride::Directories(AppDirectoryOverrides {
-            config: Some(roaming.join(RELEASE_ID)),
-            data: Some(roaming.join(RELEASE_ID)),
-            local_data: Some(local.join(RELEASE_ID)),
+            config: Some(root.clone()),
+            data: Some(root.clone()),
+            local_data: Some(root),
             cache: None,
             log: None,
         }));

@@ -218,9 +218,40 @@ fn new_id() -> String {
     )
 }
 
+#[cfg(all(windows, debug_assertions))]
+fn dev_bookmarks() -> BookmarkTree {
+    let mut tree = BookmarkTree::default();
+    tree.bar.children = Some(
+        [
+            ("GitHub", "https://github.com/"),
+            ("MDN", "https://developer.mozilla.org/"),
+            ("Tauri", "https://v2.tauri.app/"),
+        ]
+        .into_iter()
+        .map(|(title, url)| BookmarkNode {
+            id: new_id(),
+            title: title.into(),
+            url: Some(url.into()),
+            added_at: now_ms(),
+            ..BookmarkNode::default()
+        })
+        .collect(),
+    );
+    tree
+}
+
 pub fn init(app: &AppHandle) {
-    crate::sync_conflicts::note(app, &paths::data_file(app, FILE));
-    let tree: BookmarkTree = crate::sync_conflicts::read_json(app, &paths::data_file(app, FILE));
+    let path = paths::data_file(app, FILE);
+    #[cfg(all(windows, debug_assertions))]
+    if !crate::guest::active()
+        && crate::profiles::active_id() == crate::profiles::DEFAULT_ID
+        && matches!(path.try_exists(), Ok(false))
+        && let Err(error) = crate::files::write_json(&path, &dev_bookmarks())
+    {
+        eprintln!("dev bookmarks: {error}");
+    }
+    crate::sync_conflicts::note(app, &path);
+    let tree: BookmarkTree = crate::sync_conflicts::read_json(app, &path);
     app.manage(Bookmarks(Mutex::new(tree.normalize())));
     app.manage(BookmarkClip(Mutex::new(None)));
 }
@@ -934,6 +965,20 @@ fn attribute(tag: &str, name: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{BookmarkNode, BookmarkSort, BookmarkTree, paste_slot, reidentify, sort_children};
+
+    #[cfg(all(windows, debug_assertions))]
+    #[test]
+    fn dev_bookmarks_are_editable_and_separate_from_normal_defaults() {
+        let mut tree = super::dev_bookmarks();
+        let links = tree.bar.children.as_mut().unwrap();
+        assert_eq!(links.len(), 3);
+        assert!(links.iter().all(|node| node.url.is_some() && !node.id.is_empty()));
+        links.clear();
+        let saved = serde_json::to_string(&tree).unwrap();
+        let restored: BookmarkTree = serde_json::from_str(&saved).unwrap();
+        assert!(restored.normalize().bar.children.unwrap().is_empty());
+        assert!(BookmarkTree::default().bar.children.unwrap().is_empty());
+    }
 
     fn link(id: &str, title: &str) -> BookmarkNode {
         BookmarkNode {

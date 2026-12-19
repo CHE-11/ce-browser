@@ -2937,6 +2937,10 @@ fn keep_this_computer(loaded: &mut BrowserSettings, previous: &BrowserSettings) 
 /// computer replaces whatever this file stored. Another profile with no shared folder
 /// drops a path of its own so it cannot point somewhere else.
 fn apply_shared_sync_folder(loaded: &mut BrowserSettings) {
+    if paths::LOCAL_DEV_PROFILE {
+        loaded.sync_folder.clear();
+        return;
+    }
     if let Some(root) = paths::storage_root() {
         loaded.sync_folder = root.to_string_lossy().into_owned();
         return;

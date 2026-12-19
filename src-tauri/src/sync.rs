@@ -249,12 +249,15 @@ pub fn status(app: &AppHandle) -> SyncStatus {
         folder: active_folder(app),
         error: problem.as_ref().map(|problem| problem.message.clone()),
         save_error: problem.as_ref().is_some_and(|problem| problem.save),
-        editable: sync_folder_editable(&crate::profiles::active_id()),
+        editable: require_default_profile().is_ok(),
     }
 }
 
 /// Create, select, and clear move every profile. Only Default may do that.
 fn require_default_profile() -> Result<(), String> {
+    if paths::LOCAL_DEV_PROFILE {
+        return Err("Development profiles use local storage only.".into());
+    }
     refuse_sync_change(&crate::profiles::active_id())
 }
 
@@ -958,6 +961,9 @@ fn active_folder(app: &AppHandle) -> String {
 }
 
 fn saved_folder(app: &AppHandle) -> Option<String> {
+    if paths::LOCAL_DEV_PROFILE {
+        return None;
+    }
     let machine: MachineFolder = files::read_json(&paths::machine_sync_file(app));
     let folder = machine.folder.trim();
     if !folder.is_empty() {

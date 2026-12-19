@@ -8,6 +8,9 @@ use url::Url;
 /// in app data so the browser can find the folder.
 static STORAGE_ROOT: Mutex<Option<PathBuf>> = Mutex::new(None);
 
+/// Matches the startup build guard for separate_dev_instance.
+pub const LOCAL_DEV_PROFILE: bool = cfg!(all(windows, debug_assertions));
+
 pub const INTERNAL_SCHEME: &str = "ce://";
 pub const NEW_TAB: &str = "ce://newtab";
 pub const BOOKMARKS: &str = "ce://bookmarks";
@@ -92,8 +95,7 @@ pub fn profile_webview_dir(app: &AppHandle, id: &str) -> PathBuf {
 }
 
 /// `%LOCALAPPDATA%\{label}\webview-dev` for a window created in code. A relative
-/// `dataDirectory` resolves the same way, and it does not follow the bundle id, so a debug
-/// build that keeps the release local-data folder still has to pass this absolute path.
+/// `dataDirectory` resolves the same way and does not follow the bundle id.
 #[cfg(all(windows, debug_assertions))]
 pub fn dev_window_data_directory(label: &str) -> Option<PathBuf> {
     let local = std::env::var_os("LOCALAPPDATA")?;
