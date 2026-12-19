@@ -1334,6 +1334,29 @@ export type PopupOptions = {
   minWidth?: number;
 };
 
+function visiblePopupTarget(element: HTMLElement | null) {
+  if (!element?.isConnected || getComputedStyle(element).visibility !== "visible") return false;
+  const box = element.getBoundingClientRect();
+  return box.width > 0 && box.height > 0 && box.right > 0 && box.bottom > 0 &&
+    box.left < window.innerWidth && box.top < window.innerHeight;
+}
+
+function popupTarget(element: HTMLElement) {
+  // An asynchronous action can outlive the button that started it.
+  const current = !element.isConnected && element.id ? document.getElementById(element.id) ?? element : element;
+  const overflow = current.closest<HTMLElement>("[data-overflow-anchor]")?.dataset.overflowAnchor;
+  const target = overflow ? document.getElementById(overflow) : current;
+  if (visiblePopupTarget(target)) return target;
+
+  // Editing in a narrow window can hide both the actions and their overflow button.
+  if (current.closest("#address-bar, #tools-toolbar") || current.id.startsWith("address-")) {
+    return ["address-overflow", "address-menu", "address-field"]
+      .map((id) => document.getElementById(id))
+      .find(visiblePopupTarget);
+  }
+  return null;
+}
+
 function anchorRect(anchor: PopupAnchor): PopupRect {
   if (anchor instanceof HTMLElement) {
     const box = anchor.getBoundingClientRect();
@@ -1354,11 +1377,12 @@ function defaultPlacement(anchor: PopupAnchor, rect: PopupRect): PopupPlacement 
 }
 
 /** Opens a popup beside `anchor`. It sizes itself to its content once that has rendered.
- * Resolves false when the request closed the same popup instead. */
+ * Resolves false when the target disappeared or the request closed the same popup. */
 export function openPopup(kind: PopupKind, anchor: PopupAnchor, options: PopupOptions = {}) {
   if (anchor instanceof HTMLElement) {
-    const overflow = anchor.closest<HTMLElement>("[data-overflow-anchor]")?.dataset.overflowAnchor;
-    if (overflow) anchor = document.getElementById(overflow) ?? anchor;
+    const target = popupTarget(anchor);
+    if (!target) return Promise.resolve(false);
+    anchor = target;
   }
   const rect = anchorRect(anchor);
   const request: PopupRequest = {

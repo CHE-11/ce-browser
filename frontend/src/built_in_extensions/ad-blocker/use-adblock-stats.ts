@@ -54,6 +54,11 @@ export function siteKey(host: string) {
   return key.startsWith("www.") && key.length > 4 ? key.slice(4) : key;
 }
 
+export function sponsoredSite(host: string) {
+  const key = siteKey(host);
+  return ["amazon.com", "bestbuy.com"].find((site) => key === site || key.endsWith(`.${site}`));
+}
+
 /** The site is paused when it or a parent domain is on the list. */
 export function sitePaused(allowedSites: string[], host: string) {
   let candidate = siteKey(host);

@@ -1206,6 +1206,7 @@ pub struct AdblockSettings {
     pub enabled: bool,
     /// Hosts where blocking is paused, lowercase and without a leading `www.`.
     pub allowed_sites: Vec<String>,
+    pub sponsored_disabled_sites: Vec<String>,
 }
 
 impl Default for AdblockSettings {
@@ -1213,6 +1214,7 @@ impl Default for AdblockSettings {
         Self {
             enabled: true,
             allowed_sites: Vec::new(),
+            sponsored_disabled_sites: Vec::new(),
         }
     }
 }
@@ -1235,6 +1237,16 @@ impl AdblockSettings {
             }
         }
         self.allowed_sites = sites;
+        let mut disabled = Vec::new();
+        for raw in &self.sponsored_disabled_sites {
+            if let Some(site) = crate::adblock::sponsored_site(&crate::adblock::site_key(raw)) {
+                let site = site.to_owned();
+                if !disabled.contains(&site) {
+                    disabled.push(site);
+                }
+            }
+        }
+        self.sponsored_disabled_sites = disabled;
         self
     }
 }
@@ -4279,10 +4291,25 @@ mod tests {
         .expect("settings parse");
         let loaded = loaded.normalize();
         assert!(!loaded.adblock.enabled);
+        assert!(loaded.adblock.sponsored_disabled_sites.is_empty());
         assert_eq!(
             loaded.adblock.allowed_sites,
             vec!["example.com".to_string()]
         );
+    }
+
+    #[test]
+    fn sponsored_preferences_round_trip_independently_of_pauses() {
+        let settings: super::BrowserSettings = serde_json::from_str(
+            r#"{"adblock":{"allowedSites":["bestbuy.com"],"sponsoredDisabledSites":[" WWW.Amazon.com. ","shop.amazon.com","notamazon.com","other.com"]}}"#,
+        ).unwrap();
+        let normalized = settings.normalize().adblock;
+        assert_eq!(normalized.sponsored_disabled_sites, ["amazon.com"]);
+        assert_eq!(normalized.allowed_sites, ["bestbuy.com"]);
+        let saved = serde_json::to_value(&normalized).unwrap();
+        assert_eq!(saved["sponsoredDisabledSites"][0], "amazon.com");
+        let loaded: super::AdblockSettings = serde_json::from_value(saved).unwrap();
+        assert_eq!(loaded.normalize(), normalized);
     }
 
     #[test]

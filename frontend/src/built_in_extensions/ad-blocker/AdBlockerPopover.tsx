@@ -4,7 +4,7 @@ import { ShieldCheck } from "lucide-react";
 import { OptionRow, PopoverHeader } from "../PopoverParts";
 import { readPopoverTab } from "../shared";
 import { AdBlockerHosts } from "./AdBlockerHosts";
-import { siteKey, sitePaused, useAdblockStatsState } from "./use-adblock-stats";
+import { siteKey, sitePaused, sponsoredSite, useAdblockStatsState } from "./use-adblock-stats";
 import { PopupFrame } from "@/components/PopupFrame";
 import { saveSettings, reload } from "@/lib/browser-client";
 import { cn } from "@/lib/cn";
@@ -31,7 +31,9 @@ export function AdBlockerPopover({ params }: AdBlockerPopoverProps) {
   const { blocked, hosts, loaded: statsLoaded } = useAdblockStatsState(tab.id);
   const [saving, setSaving] = useState(false);
 
-  const adblock = settings?.adblock ?? { enabled: true, allowedSites: [] };
+  const adblock = settings?.adblock ?? { enabled: true, allowedSites: [], sponsoredDisabledSites: [] };
+  const store = sponsoredSite(host);
+  const disabledSites = adblock.sponsoredDisabledSites ?? [];
   const paused = sitePaused(adblock.allowedSites, host);
   const active = adblock.enabled && !paused;
 
@@ -93,6 +95,21 @@ export function AdBlockerPopover({ params }: AdBlockerPopoverProps) {
             void apply({ ...adblock, allowedSites: withSitePaused(adblock.allowedSites, host, !block) })
           }
         />
+        {store && (
+          <OptionRow
+            id="ad-blocker-sponsored"
+            label="Hide sponsored listings"
+            hint={store === "amazon.com" ? "On Amazon" : "On Best Buy"}
+            checked={!disabledSites.includes(store)}
+            disabled={!settings || saving || !active}
+            onChange={(hide) =>
+              void apply({
+                ...adblock,
+                sponsoredDisabledSites: hide ? disabledSites.filter((site) => site !== store) : [...disabledSites, store],
+              })
+            }
+          />
+        )}
         <p id="ad-blocker-note" className="px-2.5 text-[11px] text-zinc-500">
           Changes reload the page.
         </p>

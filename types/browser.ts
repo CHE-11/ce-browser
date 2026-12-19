@@ -1775,6 +1775,7 @@ export type AdblockSettings = {
   enabled: boolean;
   /** Hosts where blocking is paused, lowercase and without a leading `www.`. */
   allowedSites: string[];
+  sponsoredDisabledSites: string[];
 };
 
 /** One kind of request blocked from a host, such as scripts or images. */

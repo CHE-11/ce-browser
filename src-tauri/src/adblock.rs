@@ -12,6 +12,7 @@ use crate::settings::AdblockSettings;
 const DOMAINS: &str = include_str!("../resources/adblock/domains.txt");
 const PATHS: &str = include_str!("../resources/adblock/paths.txt");
 const EARLY_JS: &str = include_str!("../resources/adblock/early.js");
+const SPONSORED_JS: &str = include_str!("../resources/adblock/sponsored.js");
 const COSMETIC_CSS: &str = include_str!("../resources/adblock/cosmetic.css");
 /// Hosts whose own scripts are the Google bar, not a third-party tag. `names` in the
 /// document-start script already includes parent domains, so `mail.google.com` matches `google.com`.
@@ -60,6 +61,7 @@ pub struct AdblockStats {
 struct Config {
     enabled: bool,
     allowed: HashSet<String>,
+    sponsored_disabled: Vec<String>,
 }
 
 struct HostHit {
@@ -139,7 +141,7 @@ fn config() -> &'static RwLock<Config> {
     CONFIG.get_or_init(|| {
         RwLock::new(Config {
             enabled: true,
-            allowed: HashSet::new(),
+            ..Config::default()
         })
     })
 }
@@ -161,11 +163,34 @@ pub fn site_key(host: &str) -> String {
 pub fn configure(settings: &AdblockSettings) {
     let mut config = config().write().expect("adblock config lock");
     config.enabled = settings.enabled;
+    config.sponsored_disabled.clone_from(&settings.sponsored_disabled_sites);
     config.allowed = settings
         .allowed_sites
         .iter()
         .map(|site| site_key(site))
         .collect();
+}
+
+pub fn sponsored_site(host: &str) -> Option<&'static str> {
+    ["amazon.com", "bestbuy.com"]
+        .into_iter()
+        .find(|site| host_and_parents(host).any(|part| part == *site))
+}
+
+fn sponsored_for(config: &Config, host: &str) -> Option<(&'static str, bool)> {
+    let site = sponsored_site(host)?;
+    if !config.enabled || paused(config, host) {
+        return None;
+    }
+    let hide_listings = !config.sponsored_disabled.iter().any(|s| s == site);
+    // Best Buy display placements follow the main blocker, independent of product listings.
+    (hide_listings || site == "bestbuy.com").then_some((site, hide_listings))
+}
+
+pub fn sponsored_script(page_url: &str) -> Option<String> {
+    let host = http_host(page_url)?;
+    let (site, hide_listings) = sponsored_for(&config().read().expect("adblock config lock"), &host)?;
+    Some(format!(r#"{SPONSORED_JS}("{site}", {hide_listings});"#))
 }
 
 fn http_host(url: &str) -> Option<String> {
@@ -510,6 +535,7 @@ mod tests {
         let config = Config {
             enabled: true,
             allowed: ["example.com".to_string()].into_iter().collect(),
+            ..Config::default()
         };
         assert!(paused(&config, "www.example.com"));
         assert!(paused(&config, "news.example.com"));
@@ -566,6 +592,24 @@ mod tests {
         let script = cosmetic_script();
         assert!(script.contains("google.com"));
         assert!(script.contains("ce-adblock"));
+    }
+
+    #[test]
+    fn sponsored_hiding_respects_store_boundaries_and_blocker_state() {
+        let mut cfg = Config { enabled: true, ..Config::default() };
+        assert_eq!(sponsored_for(&cfg, "www.amazon.com"), Some(("amazon.com", true)));
+        assert_eq!(sponsored_for(&cfg, "notamazon.com"), None);
+        assert_eq!(sponsored_for(&cfg, "bestbuy.com.example.org"), None);
+        cfg.sponsored_disabled.push("amazon.com".into());
+        assert_eq!(sponsored_for(&cfg, "shop.amazon.com"), None);
+        assert_eq!(sponsored_for(&cfg, "bestbuy.com"), Some(("bestbuy.com", true)));
+        cfg.sponsored_disabled.push("bestbuy.com".into());
+        assert_eq!(sponsored_for(&cfg, "www.bestbuy.com"), Some(("bestbuy.com", false)));
+        cfg.allowed.insert("bestbuy.com".into());
+        assert_eq!(sponsored_for(&cfg, "www.bestbuy.com"), None);
+        cfg.allowed.clear();
+        cfg.enabled = false;
+        assert_eq!(sponsored_for(&cfg, "bestbuy.com"), None);
     }
 
     #[test]

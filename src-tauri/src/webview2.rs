@@ -3219,6 +3219,12 @@ fn attach_adblock(
                         &script,
                         None::<&ICoreWebView2ExecuteScriptCompletedHandler>,
                     );
+                    if let Some(script) = crate::adblock::sponsored_script(&source) {
+                        let _ = core.ExecuteScript(
+                            &HSTRING::from(script),
+                            None::<&ICoreWebView2ExecuteScriptCompletedHandler>,
+                        );
+                    }
                 }
                 if crate::guest::minimal() {
                     return Ok(());
