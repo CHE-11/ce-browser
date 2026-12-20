@@ -6,6 +6,8 @@ import { askAi } from "@/lib/browser-client";
 
 type Message = { role: "user" | "assistant"; text: string };
 
+export const COLLECTION_CONTEXT_LIMIT = 7000;
+
 export function CollectionChat({ kind, context, showModelPicker = false }: {
   kind: "Bookmarks" | "Boards";
   context: string;
@@ -27,7 +29,7 @@ export function CollectionChat({ kind, context, showModelPicker = false }: {
     setBusy(true);
     setError("");
     const transcript = next.map((message) => `${message.role === "user" ? "User" : "Assistant"}: ${message.text}`).join("\n\n").slice(-3500);
-    const prompt = `You are a helpful assistant that answers questions about the user's ${kind}. Use only the supplied collection data. If the answer is not present, say so.\n\n${kind} data:\n${context.slice(0, 7000)}\n\nConversation:\n${transcript}\n\nAssistant:`;
+    const prompt = `You are a helpful assistant that answers questions about the user's ${kind}. Use only the supplied collection data. If the answer is not present, say so.\n\n${kind} data:\n${context.slice(0, COLLECTION_CONTEXT_LIMIT)}\n\nConversation:\n${transcript}\n\nAssistant:`;
     try {
       const reply = await askAi(prompt, model);
       setMessages([...next, { role: "assistant", text: reply }]);

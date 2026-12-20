@@ -2107,6 +2107,10 @@ export function backdropSupport() {
   return invoke<BackdropSupport>("backdrop_support");
 }
 
+export function applicationPath(reveal: boolean) {
+  return invoke<string>("application_path", { reveal });
+}
+
 export function updateStatus() {
   return invoke<UpdateStatus>("update_status");
 }

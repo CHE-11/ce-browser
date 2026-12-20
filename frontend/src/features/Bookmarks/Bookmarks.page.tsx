@@ -1,5 +1,5 @@
 import { BookmarkDivider } from "@/components/BookmarkDivider";
-import { CollectionChat } from "@/components/CollectionChat";
+import { COLLECTION_CONTEXT_LIMIT, CollectionChat } from "@/components/CollectionChat";
 import { Button } from "@/components/Button";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "@/components/ContextMenu";
 import { Dialog } from "@/components/Dialog";
@@ -750,6 +750,7 @@ export function BookmarksPage() {
         {view === "columns" && !hits && tree ? (
           <BookmarkColumns
             roots={[tree.bar, tree.other]}
+            contextLength={bookmarkContext.length}
             path={path}
             picked={picked}
             drop={drop}
@@ -1095,6 +1096,7 @@ type BookmarkColumn = {
 
 type BookmarkColumnsProps = {
   roots: [BookmarkNode, BookmarkNode];
+  contextLength: number;
   path: BookmarkNode[];
   picked: string[];
   drop: DropState | null;
@@ -1112,6 +1114,7 @@ type BookmarkColumnsProps = {
 
 function BookmarkColumns({
   roots,
+  contextLength,
   path,
   picked,
   drop,
@@ -1230,6 +1233,15 @@ function BookmarkColumns({
                 ))
               )}
             </div>
+            {column.key === "root" && (
+              <p
+                id="bookmarks-column-root-ai-count"
+                className="shrink-0 border-t border-zinc-800 px-3 py-2 text-xs tabular-nums text-zinc-400"
+              >
+                AI context · {Math.min(contextLength, COLLECTION_CONTEXT_LIMIT).toLocaleString()} of{" "}
+                {contextLength.toLocaleString()} characters
+              </p>
+            )}
           </div>
         );
       })}

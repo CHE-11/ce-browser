@@ -2444,6 +2444,18 @@ fn backdrop_support(app: AppHandle) -> backdrop::BackdropSupport {
 }
 
 #[tauri::command]
+async fn application_path(reveal: bool) -> Result<String, String> {
+    blocking(move || {
+        let path = std::env::current_exe().map_err(|error| error.to_string())?;
+        if reveal {
+            files::reveal_path(&path)?;
+        }
+        Ok(path.to_string_lossy().into_owned())
+    })
+    .await
+}
+
+#[tauri::command]
 fn update_status(app: AppHandle) -> update::UpdateStatus {
     update::status(&app)
 }
@@ -4341,6 +4353,7 @@ pub fn run() {
             default_settings,
             backdrop_support,
             update_status,
+            application_path,
             check_for_update,
             install_update,
             release_notes,

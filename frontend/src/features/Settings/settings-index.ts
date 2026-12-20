@@ -77,6 +77,6 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
   { id: "settings-default-browser", label: "Default browser", section: "settings-system" },
   { id: "settings-battery", label: "Battery saver", section: "settings-system", keywords: "power" },
   { id: "settings-auto-update", label: "Update automatically", section: "settings-update", keywords: "updates version" },
-  { id: "settings-version", label: "Version", section: "settings-update", keywords: "check for updates what's new" },
+  { id: "settings-version", label: "App version", section: "settings-update", keywords: "check for updates what's new release notes install location executable path" },
   { id: "settings-sync-folder", label: "Sync folder", section: "settings-sync" },
 ];

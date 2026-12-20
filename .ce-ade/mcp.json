@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "ce-git": {
+    "ce-browser": {
       "command": "node",
       "args": [
         "mcp/dev-server.mjs"
