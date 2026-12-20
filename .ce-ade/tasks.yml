@@ -26,17 +26,9 @@
   command: "pnpm ts:check"
   color: "#16c498"
 
-"Bump":
-  command: "pnpm version:bump"
-  color: "#c49816"
-
 "Build":
   command: "pnpm build:exe"
   color: "#35f835"
-
-"Publish":
-  command: "pnpm publish:exe"
-  color: "#c084fc"
 
 "Cargo Audit":
   command: |
@@ -53,3 +45,7 @@
 "Check":
   command: "pnpm ts:check"
   color: "#16c498"
+
+"Bump":
+  command: "pnpm version:bump"
+  color: "#c49816"
