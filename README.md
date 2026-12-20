@@ -26,6 +26,19 @@ pnpm tauri dev
 
 `pnpm build:exe` produces the installer `src-tauri/target/release/bundle/nsis/ce-browser_<version>_x64-setup.exe`. WebView2 ships with Windows 10 and 11 but should also work on Mac and Linux with minor tweaks. Extension support needs a recent WebView2 runtime (1.0.2739 or later).
 
+## Rust build storage
+
+Run the read-only report from the repository root. It measures the main build folders under `src-tauri/target`. Logical sizes can count hard links more than once. The default cutoff is seven days. To preview a shorter retention period, run the second command.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\rust-storage.ps1
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\rust-storage.ps1 -Days 3 -Prune -WhatIf
+```
+
+To permanently remove the eligible caches, review the preview, close ce-browser and wait for all Cargo and rustc processes to exit. Repeat the second command without `-WhatIf`. The script rescans at execution time and requires exclusive access to Cargo's debug lock files. If the checkout is synced, check how deletions propagate to other machines first.
+
+Only recognized crate directories in `debug/incremental` qualify. The script keeps the two most recently modified directories per crate and any with changes inside the cutoff. Cargo regenerates missing caches on demand, so the next build of an affected variant may take longer. Dependencies, installers, release builds and browser profiles stay in place.
+
 ## MCP and Developer Tools
 
 A dev build (`pnpm tauri dev`) starts Passage, a local MCP server that lets a coding agent inspect and drive the running app. Release builds never start it. It listens on `http://127.0.0.1:1427` (`CE_PASSAGE_PORT` overrides the port) and is ready when the app prints `passage: listening`. `GET /health` returns the process id, version, port and `startedAt`.
