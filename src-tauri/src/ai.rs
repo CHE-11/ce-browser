@@ -1716,6 +1716,8 @@ fn attach_tool_thinking(provider: &str, model: &str, thinking: &str, body: &mut 
 }
 
 fn chat_tools_require_reasoning_none(model: &str) -> bool {
+    // Compatible endpoints may qualify the model with a provider (openai/gpt-…).
+    let model = model.rsplit('/').next().unwrap_or(model);
     let id = model_family(model).to_ascii_lowercase();
     if chat_tools_reject_reasoning_none(&id) {
         return false;
@@ -1819,6 +1821,18 @@ fn post_chat(
 
 fn retry_effort(body: &Value, error: &str) -> Option<Value> {
     let message = provider_error_detail(error)?.to_ascii_lowercase();
+    // Omitting the field can restore a nonzero provider default for tool calls.
+    if message.contains("function tools")
+        && message.contains("set reasoning_effort to 'none'")
+        && !body.get("tools")?.as_array()?.is_empty()
+    {
+        if body["reasoning_effort"] == "none" {
+            return None;
+        }
+        let mut next = body.clone();
+        next["reasoning_effort"] = json!("none");
+        return Some(next);
+    }
     let current = body.get("reasoning_effort")?.as_str()?;
     if !message.contains("reasoning_effort")
         || !(message.contains("unsupported") || message.contains("not support"))
@@ -2193,6 +2207,27 @@ mod tests {
                 "gpt-5-mini".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn astra_tool_requests_override_explicit_and_provider_default_reasoning() {
+        let (messages, tools) = tool_history();
+        for model in ["gpt-6.3-astra", "openai/gpt-6.3-astra"] {
+            let mut body = openai_tools_body(model, "sys", &messages, &tools);
+            attach_tool_thinking("openai", model, "high", &mut body);
+            assert_eq!(body["model"], model);
+            assert_eq!(body["reasoning_effort"], "none");
+        }
+
+        let error = "Function tools with reasoning_effort are not supported for gpt-6.3-astra in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'.";
+        let mut body = openai_tools_body("alias", "sys", &messages, &tools);
+        body["stream"] = serde_json::json!(true);
+        let mut expected = body.clone();
+        expected["reasoning_effort"] = serde_json::json!("none");
+        assert_eq!(super::retry_effort(&body, error).unwrap(), expected);
+        body["reasoning_effort"] = serde_json::json!("high");
+        assert_eq!(super::retry_effort(&body, error).unwrap(), expected);
+        assert!(super::retry_effort(&expected, error).is_none());
     }
 
     #[test]
