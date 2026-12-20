@@ -61,6 +61,63 @@ for (const [site, html, group] of [["amazon.com", amazon, "brand"], ["bestbuy.co
   });
 }
 
+test("Outlook hides a late inbox ad and leaves real messages visible", async () => {
+  const html = `<div id="MailList"><div role="listbox">
+    <div id="slot"></div>
+    <div data-testid="virtuoso-item-list"><div role="option" data-convid="mail">
+      <div>Ad</div><button aria-haspopup="true"></button>
+    </div></div>
+  </div></div>`;
+  const result = await fixture("outlook.live.com", html, async ({ document, hidden, toast, settle }) => {
+    const slot = document.getElementById("slot");
+    slot.innerHTML = '<div id="OwaContainer"><div><div> Ad </div><button aria-haspopup="true"></button></div></div>';
+    await settle();
+    const values = [hidden(), toast(), slot.offsetHeight, document.querySelector("[data-convid]").offsetHeight > 0];
+    slot.querySelector("button").previousElementSibling.firstChild.data = "Address";
+    await settle();
+    return [...values, hidden()];
+  }, "outlook.live.com");
+  assert.deepEqual(result, [["OwaContainer"], "Hiding 1 inbox ad", 0, true, []]);
+});
+
+test("Outlook removes the whole sidebar and recovers its width with inbox filtering off", async () => {
+  const html = `<main style="display:flex;width:700px">
+    <section id="MailList" style="flex:1"><div id="OwaContainer"><div>Ad</div><button aria-haspopup="true"></button></div></section>
+    <div class="random" style="width:305px"><div class="other">
+      <div><div aria-label="advertisement" id="owaadbar0"><div id="div_utif_owaadbar0"><iframe></iframe></div></div></div>
+      <div><div>Ad</div><div><img aria-label="Set your advertising preferences"></div><span>Ad Choices</span></div>
+      <div><img srcset="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw== 1x" src="https://c.live.com/c.gif"></div>
+    </div></div>
+  </main>`;
+  const result = await fixture("outlook.live.com", html, ({ document, hidden, toast }) => {
+    const main = document.querySelector("main");
+    return [main.childElementCount, document.getElementById("MailList").offsetWidth,
+      main.querySelector("#OwaContainer").offsetHeight > 0, hidden(), toast()];
+  }, "outlook.live.com", false);
+  assert.deepEqual(result, [1, 700, true, [], null]);
+});
+
+test("Outlook removes recreated ad columns and preserves shared content and lookalike IDs", async () => {
+  const result = await fixture("outlook.com", '<div id="reader">Mail</div><div id="owaadbarPreview">Preview</div>',
+    async ({ document, settle, toast }) => {
+      const column = document.createElement("div");
+      column.innerHTML = '<div><div><div id="owaadbar2"></div></div></div>';
+      document.body.append(column);
+      await settle();
+      const removed = !column.isConnected;
+      column.className = "changed";
+      document.body.append(column);
+      await settle();
+      const reader = document.getElementById("reader");
+      reader.insertAdjacentHTML("beforeend", '<span>Message</span><div><div id="pending"></div></div>');
+      document.getElementById("pending").id = "owaadbar3";
+      await settle();
+      return [removed, column.isConnected, reader.isConnected, reader.childElementCount,
+        reader.textContent, document.getElementById("owaadbarPreview").textContent, toast()];
+    });
+  assert.deepEqual(result, [true, false, true, 1, "MailMessage", "Preview", null]);
+});
+
 test("late insertions, recycling and dismissal do not repeat the toast", async () => {
   const result = await fixture("amazon.com", "<main>Sponsored</main>", async ({ document, hidden, toast, timers, settle }) => {
     const values = [hidden(), toast()];

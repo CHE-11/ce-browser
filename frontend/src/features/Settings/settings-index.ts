@@ -37,6 +37,7 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
   { id: "settings-https-only", label: "HTTPS-only", section: "settings-privacy", keywords: "secure http" },
   { id: "settings-index-page-text", label: "Index page text", section: "settings-privacy", keywords: "history search" },
   { id: "settings-adblock-enabled", label: "Block ads and trackers", section: "settings-adblock", keywords: "ad blocker" },
+  { id: "settings-adblock-elements", label: "Hidden page elements", section: "settings-adblock", keywords: "ad blocker custom rules CSS selector" },
   { id: "settings-styles-link", label: "Fine-tune styles", section: "settings-appearance", keywords: "styles editor tab height icon padding toolbar menu" },
   { id: "settings-site-accent", label: "Site accent", section: "settings-appearance", keywords: "color tint" },
   { id: "settings-pin-tab-border", label: "Pin tab border", section: "settings-appearance", keywords: "pinned site color favicon" },

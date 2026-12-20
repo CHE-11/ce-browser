@@ -1,11 +1,14 @@
-// Called by WebView2 at ContentLoading for an enabled store only.
+// Called by WebView2 at ContentLoading for an enabled site only.
 ((site, hideListings = true) => {
   const host = location.hostname.toLowerCase().replace(/\.+$/, "");
   if (host !== site && !host.endsWith("." + site)) return;
   const flag = "data-ce-sponsored";
   const marked = "[" + flag + "]";
   const amazon = site === "amazon.com";
-  const card = amazon
+  const outlook = site === "outlook.com" || site === "outlook.live.com";
+  const card = outlook
+    ? "#MailList #OwaContainer"
+    : amazon
     ? ".s-result-item"
     : '[data-testid="sponsored-listing"], [data-testid="sponsored-three-sku"], li.slContainer, .product-list-item';
   const explicit = amazon
@@ -19,6 +22,15 @@
 
   function sponsored(item) {
     if (!item.matches(card)) return false;
+    if (outlook) {
+      // Outlook places the ad badge beside its menu, outside the virtual message list.
+      if (item.closest('[data-testid="virtuoso-item-list"], [role="option"], [data-convid]')) return false;
+      for (const menu of item.querySelectorAll('button[aria-haspopup="true"]')) {
+        const badge = menu.previousElementSibling;
+        if (badge?.matches("div") && badge.textContent.trim() === "Ad") return true;
+      }
+      return false;
+    }
     if (item.matches(explicit)) return true;
     // A label inside a nested result belongs to that result, not its parent widget.
     for (const label of item.querySelectorAll(labels)) {
@@ -47,7 +59,45 @@
         message = null;
       }, 3000);
     }
-    if (message) message.textContent = "Hiding " + count + " sponsored listing" + (count === 1 ? "" : "s");
+    const noun = outlook ? "inbox ad" : "sponsored listing";
+    if (message) message.textContent = "Hiding " + count + " " + noun + (count === 1 ? "" : "s");
+  }
+
+  function watchPlacements(placement, attributeFilter, removeSlot) {
+    function removePlacements(root) {
+      if (root.nodeType !== 1 || !root.isConnected) return;
+      if (root.matches(placement)) return removeSlot(root);
+      for (const slot of root.querySelectorAll(placement)) removeSlot(slot);
+    }
+    const displays = new MutationObserver((changes) => {
+      for (const change of changes) {
+        if (change.type === "attributes" && change.target.matches(placement)) removeSlot(change.target);
+        for (const node of change.addedNodes) removePlacements(node);
+      }
+    });
+    displays.observe(document.body, { childList: true, subtree: true, attributeFilter });
+    removePlacements(document.body);
+  }
+
+  function removeOutlookSidebar(slot) {
+    if (!slot.isConnected || !/^owaadbar\d+$/.test(slot.id)) return;
+    // The ad, Ad Choices and tracking pixel share a panel inside a dedicated column.
+    // Stop at any shared wrapper so a changed layout can't remove the reading pane.
+    const holder = slot.parentElement;
+    const panel = holder?.parentElement;
+    if (!slot.matches("div:only-child") || !holder?.matches("div") || !panel?.matches("div")) {
+      slot.remove();
+      return;
+    }
+    const extras = [...panel.children].filter(child => child !== holder);
+    const adExtras = 'img[src*="/ads/adbarmetrochoice.svg"], img[aria-label="Set your advertising preferences" i], img[src="https://c.live.com/c.gif"]';
+    if (extras.some(child => !child.querySelector(adExtras))) {
+      holder.remove();
+      return;
+    }
+    const column = panel.parentElement;
+    const block = panel.matches(":only-child") && column?.matches("div") ? column : panel;
+    block.remove();
   }
 
   function start() {
@@ -57,7 +107,9 @@
     if (hideListings) style.textContent = marked + "{display:none!important}";
     document.head.append(style);
 
-    if (!amazon) {
+    if (outlook) {
+      watchPlacements('div[id^="owaadbar"]', ["id"], removeOutlookSidebar);
+    } else if (site === "bestbuy.com") {
       const placement = '[data-component-name="DisplayAdUniversalPlacement"]';
       // Only collapse dedicated ad slots while empty. Best Buy recycles virtual rows.
       style.textContent += `
@@ -73,25 +125,11 @@
         }
         slot.remove();
       }
-      function removePlacements(root) {
-        if (root.nodeType !== 1 || !root.isConnected) return;
-        if (root.matches(placement)) return removeSlot(root);
-        for (const slot of root.querySelectorAll(placement)) removeSlot(slot);
-      }
-      const displays = new MutationObserver((changes) => {
-        for (const change of changes) {
-          if (change.type === "attributes" && change.target.matches(placement)) removeSlot(change.target);
-          for (const node of change.addedNodes) removePlacements(node);
-        }
-      });
-      displays.observe(document.body, {
-        childList: true, subtree: true, attributeFilter: ["data-component-name"],
-      });
-      removePlacements(document.body);
+      watchPlacements(placement, ["data-component-name"], removeSlot);
     }
     if (!hideListings) return;
     // Each virtual row is a separate grid. Let only its remaining cards create columns.
-    if (!amazon) {
+    if (site === "bestbuy.com") {
       style.textContent += `
         .show-more-virtual-grid-item > .product-grid-view-container:has(> [data-ce-sponsored]) {
           grid-template-columns: none !important;
@@ -130,7 +168,8 @@
 
     const observer = new MutationObserver((changes) => {
       for (const change of changes) {
-        const owner = change.target.closest(candidates);
+        const target = change.type === "characterData" ? change.target.parentElement : change.target;
+        const owner = target?.closest(candidates);
         if (owner) pending.add(owner);
         if (change.type === "attributes" && owner === change.target) {
           const parent = owner.parentElement?.closest(candidates);
@@ -145,7 +184,8 @@
     });
     observer.observe(document.body, {
       childList: true, subtree: true, attributes: true,
-      attributeFilter: ["class", "data-testid", "aria-label"],
+      characterData: outlook,
+      attributeFilter: outlook ? ["id", "aria-haspopup"] : ["class", "data-testid", "aria-label"],
     });
     collect(document.body);
     flush();

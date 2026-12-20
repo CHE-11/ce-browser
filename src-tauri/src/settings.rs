@@ -1207,6 +1207,27 @@ pub struct AdblockSettings {
     /// Hosts where blocking is paused, lowercase and without a leading `www.`.
     pub allowed_sites: Vec<String>,
     pub sponsored_disabled_sites: Vec<String>,
+    /// Cosmetic selectors keyed by exact hostname, including any www prefix.
+    #[serde(default, deserialize_with = "read_element_rules")]
+    pub element_rules: BTreeMap<String, Vec<String>>,
+}
+
+fn read_element_rules<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, Vec<String>>, D::Error> {
+    let mut rules = BTreeMap::new();
+    if let serde_json::Value::Object(entries) = serde_json::Value::deserialize(deserializer)? {
+        for (host, value) in entries {
+            if let serde_json::Value::Array(items) = value {
+                let selectors = items.into_iter().filter_map(|item| match item {
+                    serde_json::Value::String(selector) => Some(selector),
+                    _ => None,
+                });
+                rules.insert(host, selectors.collect());
+            }
+        }
+    }
+    Ok(rules)
 }
 
 impl Default for AdblockSettings {
@@ -1215,6 +1236,7 @@ impl Default for AdblockSettings {
             enabled: true,
             allowed_sites: Vec::new(),
             sponsored_disabled_sites: Vec::new(),
+            element_rules: BTreeMap::new(),
         }
     }
 }
@@ -1247,6 +1269,22 @@ impl AdblockSettings {
             }
         }
         self.sponsored_disabled_sites = disabled;
+        let mut rules = BTreeMap::<String, Vec<String>>::new();
+        for (host, selectors) in self.element_rules {
+            let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+            if host.is_empty() || host.len() > 253 || host.chars().any(char::is_whitespace) {
+                continue;
+            }
+            let saved = rules.entry(host).or_default();
+            for selector in selectors {
+                let selector = selector.trim().to_owned();
+                if !selector.is_empty() && selector.encode_utf16().count() <= 1024 && !saved.contains(&selector) {
+                    saved.push(selector);
+                }
+            }
+        }
+        rules.retain(|_, selectors| !selectors.is_empty());
+        self.element_rules = rules;
         self
     }
 }
@@ -4296,10 +4334,26 @@ mod tests {
         let loaded = loaded.normalize();
         assert!(!loaded.adblock.enabled);
         assert!(loaded.adblock.sponsored_disabled_sites.is_empty());
+        assert!(loaded.adblock.element_rules.is_empty());
         assert_eq!(
             loaded.adblock.allowed_sites,
             vec!["example.com".to_string()]
         );
+    }
+
+    #[test]
+    fn element_rules_preserve_exact_hosts_and_selector_case() {
+        let settings: super::AdblockSettings = serde_json::from_str(
+            r##"{"enabled":false,"elementRules":{" WWW.Example.com. ":[" #Ad ", "#Ad", "", 3],"example.com":[".banner"],"invalid":null}}"##,
+        ).unwrap();
+        let normalized = settings.normalize();
+        assert!(!normalized.enabled);
+        assert_eq!(normalized.element_rules.len(), 2);
+        assert_eq!(normalized.element_rules["www.example.com"], ["#Ad"]);
+        assert_eq!(normalized.element_rules["example.com"], [".banner"]);
+        let saved = serde_json::to_string(&normalized).unwrap();
+        let loaded: super::AdblockSettings = serde_json::from_str(&saved).unwrap();
+        assert_eq!(loaded.normalize(), normalized);
     }
 
     #[test]

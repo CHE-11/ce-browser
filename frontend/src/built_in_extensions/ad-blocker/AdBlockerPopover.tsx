@@ -1,9 +1,10 @@
 import { useState } from "react";
-import { ShieldCheck } from "lucide-react";
+import { ChevronRight, MousePointer2, ShieldCheck } from "lucide-react";
 
 import { OptionRow, PopoverHeader } from "../PopoverParts";
 import { readPopoverTab } from "../shared";
 import { AdBlockerHosts } from "./AdBlockerHosts";
+import { ElementRules } from "./ElementRules";
 import { siteKey, sitePaused, sponsoredSite, useAdblockStatsState } from "./use-adblock-stats";
 import { PopupFrame } from "@/components/PopupFrame";
 import { saveSettings, reload } from "@/lib/browser-client";
@@ -26,12 +27,14 @@ function withSitePaused(allowedSites: string[], host: string, pause: boolean) {
 
 export function AdBlockerPopover({ params }: AdBlockerPopoverProps) {
   const tab = readPopoverTab(params);
-  const host = params.get("host") ?? "";
+  const host = (params.get("host") ?? "").toLowerCase().replace(/\.+$/, "");
   const { settings, loaded: settingsLoaded } = useSettingsState();
   const { blocked, hosts, loaded: statsLoaded } = useAdblockStatsState(tab.id);
   const [saving, setSaving] = useState(false);
+  const [rulesOpen, setRulesOpen] = useState(false);
 
-  const adblock = settings?.adblock ?? { enabled: true, allowedSites: [], sponsoredDisabledSites: [] };
+  const adblock = settings?.adblock ?? { enabled: true, allowedSites: [], sponsoredDisabledSites: [], elementRules: {} };
+  const rules = Object.hasOwn(adblock.elementRules, host) ? adblock.elementRules[host] : [];
   const store = sponsoredSite(host);
   const disabledSites = adblock.sponsoredDisabledSites ?? [];
   const paused = sitePaused(adblock.allowedSites, host);
@@ -51,6 +54,10 @@ export function AdBlockerPopover({ params }: AdBlockerPopoverProps) {
       setSaving(false);
     }
   };
+
+  if (rulesOpen) {
+    return <ElementRules id={tab.id} host={host} rules={rules} active={active} onBack={() => setRulesOpen(false)} />;
+  }
 
   return (
     <PopupFrame id="ad-blocker-popover" width={360} maxHeight={560} ready={settingsLoaded && statsLoaded}>
@@ -76,6 +83,17 @@ export function AdBlockerPopover({ params }: AdBlockerPopoverProps) {
                 : `${blocked === 1 ? "Ad or tracker" : "Ads and trackers"} blocked on this page`}
           </p>
         </div>
+        <button
+          id="ad-blocker-elements"
+          disabled={!settings || saving || !host}
+          className="flex items-center gap-2.5 rounded-lg bg-zinc-800 px-3 py-2 text-left text-sm hover:bg-zinc-700 disabled:opacity-50"
+          onClick={() => setRulesOpen(true)}
+        >
+          <MousePointer2 className="size-4 text-sky-300" aria-hidden />
+          <span className="flex-1">Hide page elements</span>
+          {rules.length > 0 && <span className="text-xs text-zinc-400">{rules.length} saved</span>}
+          <ChevronRight className="size-4 text-zinc-400" aria-hidden />
+        </button>
         {active ? <AdBlockerHosts hosts={hosts} /> : null}
         <OptionRow
           id="ad-blocker-enabled"
@@ -99,7 +117,7 @@ export function AdBlockerPopover({ params }: AdBlockerPopoverProps) {
           <OptionRow
             id="ad-blocker-sponsored"
             label="Hide sponsored listings"
-            hint={store === "amazon.com" ? "On Amazon" : "On Best Buy"}
+            hint={store === "amazon.com" ? "On Amazon" : store === "bestbuy.com" ? "On Best Buy" : "In Outlook"}
             checked={!disabledSites.includes(store)}
             disabled={!settings || saving || !active}
             onChange={(hide) =>

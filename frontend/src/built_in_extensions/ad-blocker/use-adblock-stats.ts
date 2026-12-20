@@ -56,7 +56,9 @@ export function siteKey(host: string) {
 
 export function sponsoredSite(host: string) {
   const key = siteKey(host);
-  return ["amazon.com", "bestbuy.com"].find((site) => key === site || key.endsWith(`.${site}`));
+  return ["amazon.com", "bestbuy.com", "outlook.com", "outlook.live.com"].find(
+    (site) => key === site || key.endsWith(`.${site}`),
+  );
 }
 
 /** The site is paused when it or a parent domain is on the list. */

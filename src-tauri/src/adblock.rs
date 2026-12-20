@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Mutex, OnceLock, RwLock};
 use std::thread;
 use std::time::Duration;
@@ -13,6 +13,8 @@ const DOMAINS: &str = include_str!("../resources/adblock/domains.txt");
 const PATHS: &str = include_str!("../resources/adblock/paths.txt");
 const EARLY_JS: &str = include_str!("../resources/adblock/early.js");
 const SPONSORED_JS: &str = include_str!("../resources/adblock/sponsored.js");
+const ELEMENTS_JS: &str = include_str!("../resources/adblock/elements.js");
+const PICK_ELEMENT_JS: &str = include_str!("../resources/adblock/pick-element.js");
 const COSMETIC_CSS: &str = include_str!("../resources/adblock/cosmetic.css");
 /// Hosts whose own scripts are the Google bar, not a third-party tag. `names` in the
 /// document-start script already includes parent domains, so `mail.google.com` matches `google.com`.
@@ -62,6 +64,7 @@ struct Config {
     enabled: bool,
     allowed: HashSet<String>,
     sponsored_disabled: Vec<String>,
+    element_rules: BTreeMap<String, Vec<String>>,
 }
 
 struct HostHit {
@@ -164,6 +167,7 @@ pub fn configure(settings: &AdblockSettings) {
     let mut config = config().write().expect("adblock config lock");
     config.enabled = settings.enabled;
     config.sponsored_disabled.clone_from(&settings.sponsored_disabled_sites);
+    config.element_rules.clone_from(&settings.element_rules);
     config.allowed = settings
         .allowed_sites
         .iter()
@@ -171,8 +175,50 @@ pub fn configure(settings: &AdblockSettings) {
         .collect();
 }
 
+fn element_sheet(host: &str, selectors: &[String], preview: bool) -> String {
+    let host = serde_json::json!(host);
+    let selectors = serde_json::json!(selectors);
+    format!("{ELEMENTS_JS}({host}, {selectors}, {preview})")
+}
+
+/// Send only the current hostname's selectors to the top-level document.
+pub fn element_script(url: &str) -> Option<String> {
+    let host = http_host(url)?;
+    let config = config().read().expect("adblock config lock");
+    let selectors = config.element_rules.get(&host)?;
+    Some(element_sheet(&host, selectors, false))
+}
+
+pub fn element_action(
+    app: &AppHandle,
+    id: u32,
+    host: &str,
+    action: &str,
+    selector: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let url = crate::tabs::tab_page_url(app, id).ok_or("The tab closed.")?;
+    if !url.starts_with("http") || http_host(&url).as_deref() != Some(host) {
+        return Err("This tab changed sites. Reopen the ad blocker.".into());
+    }
+    let active = active_for(&url);
+    let expression = match action {
+        "clear" => format!(
+            "(globalThis.__ceCancelAdPick?.(), {})",
+            element_sheet(host, &[], true)
+        ),
+        "apply" if !active => element_sheet(host, &[], false),
+        "apply" => element_script(&url).unwrap_or_else(|| element_sheet(host, &[], false)),
+        _ if !active => return Err("Blocking is paused on this site.".into()),
+        "pick" => format!("{PICK_ELEMENT_JS}({})", serde_json::json!(host)),
+        "preview" => element_sheet(host, &[selector.ok_or("Enter a selector.")?], true),
+        _ => return Err("Unknown element action.".into()),
+    };
+    let timeout = Duration::from_secs(if action == "pick" { 125 } else { 10 });
+    crate::automation::driver::evaluate_world(app, id, &expression, timeout)
+}
+
 pub fn sponsored_site(host: &str) -> Option<&'static str> {
-    ["amazon.com", "bestbuy.com"]
+    ["amazon.com", "bestbuy.com", "outlook.com", "outlook.live.com"]
         .into_iter()
         .find(|site| host_and_parents(host).any(|part| part == *site))
 }
@@ -183,8 +229,9 @@ fn sponsored_for(config: &Config, host: &str) -> Option<(&'static str, bool)> {
         return None;
     }
     let hide_listings = !config.sponsored_disabled.iter().any(|s| s == site);
-    // Best Buy display placements follow the main blocker, independent of product listings.
-    (hide_listings || site == "bestbuy.com").then_some((site, hide_listings))
+    // Display ads follow the main blocker independently of sponsored rows.
+    let display_ads = matches!(site, "bestbuy.com" | "outlook.com" | "outlook.live.com");
+    (hide_listings || display_ads).then_some((site, hide_listings))
 }
 
 pub fn sponsored_script(page_url: &str) -> Option<String> {
@@ -599,6 +646,13 @@ mod tests {
         let mut cfg = Config { enabled: true, ..Config::default() };
         assert_eq!(sponsored_for(&cfg, "www.amazon.com"), Some(("amazon.com", true)));
         assert_eq!(sponsored_for(&cfg, "notamazon.com"), None);
+        assert_eq!(sponsored_for(&cfg, "outlook.live.com"), Some(("outlook.live.com", true)));
+        assert_eq!(sponsored_for(&cfg, "outlook.com"), Some(("outlook.com", true)));
+        assert_eq!(sponsored_for(&cfg, "outlook.live.com.example.org"), None);
+        cfg.sponsored_disabled.push("outlook.live.com".into());
+        assert_eq!(sponsored_for(&cfg, "outlook.live.com"), Some(("outlook.live.com", false)));
+        cfg.allowed.insert("outlook.live.com".into());
+        assert_eq!(sponsored_for(&cfg, "outlook.live.com"), None);
         assert_eq!(sponsored_for(&cfg, "bestbuy.com.example.org"), None);
         cfg.sponsored_disabled.push("amazon.com".into());
         assert_eq!(sponsored_for(&cfg, "shop.amazon.com"), None);

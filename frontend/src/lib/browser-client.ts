@@ -5,6 +5,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   AdblockStats,
+  AdblockElementAction,
+  AdblockElementResult,
   AgentAccess,
   DesktopProgramRef,
   DesktopWindowInfo,
@@ -260,6 +262,10 @@ export function clearSiteCache(id: number) {
 
 export function getAdblockStats(id: number) {
   return invoke<AdblockStats>("get_adblock_stats", { id });
+}
+
+export function adblockElement(id: number, host: string, action: AdblockElementAction, selector?: string) {
+  return invoke<AdblockElementResult>("adblock_element", { id, host, action, selector });
 }
 
 export function onAdblockStats(handler: (stats: AdblockStats) => void): Promise<UnlistenFn> {

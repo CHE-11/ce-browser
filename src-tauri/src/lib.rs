@@ -241,6 +241,17 @@ fn get_adblock_stats(id: u32) -> Result<AdblockStats, String> {
 }
 
 #[tauri::command]
+async fn adblock_element(
+    app: AppHandle,
+    id: u32,
+    host: String,
+    action: String,
+    selector: Option<String>,
+) -> Result<serde_json::Value, String> {
+    blocking(move || adblock::element_action(&app, id, &host, &action, selector)).await
+}
+
+#[tauri::command]
 async fn stop(app: AppHandle, id: u32) {
     tabs::stop(&app, id);
 }
@@ -4027,6 +4038,7 @@ pub fn run() {
             reload,
             clear_site_cache,
             get_adblock_stats,
+            adblock_element,
             stop,
             end_page,
             allow_certificate,

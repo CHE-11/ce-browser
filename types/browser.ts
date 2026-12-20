@@ -1776,7 +1776,11 @@ export type AdblockSettings = {
   /** Hosts where blocking is paused, lowercase and without a leading `www.`. */
   allowedSites: string[];
   sponsoredDisabledSites: string[];
+  elementRules: Record<string, string[]>;
 };
+
+export type AdblockElementAction = "pick" | "preview" | "clear" | "apply";
+export type AdblockElementResult = { choices?: string[]; matches?: number };
 
 /** One kind of request blocked from a host, such as scripts or images. */
 export type AdblockKind = {
