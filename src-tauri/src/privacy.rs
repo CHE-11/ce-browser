@@ -1128,7 +1128,7 @@ mod tests {
 
     #[test]
     fn localhost_is_not_upgraded() {
-        assert!(rewrite(&settings(), "http://localhost:1420/").is_none());
+        assert!(rewrite(&settings(), "http://localhost:1422/").is_none());
         assert!(rewrite(&settings(), "http://127.0.0.1/x").is_none());
         assert!(rewrite(&settings(), "http://tauri.localhost/#/newtab").is_none());
     }
