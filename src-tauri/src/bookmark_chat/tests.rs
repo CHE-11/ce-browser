@@ -37,6 +37,39 @@ fn sample() -> BookmarkTree {
 }
 
 #[test]
+fn topic_search_surfaces_folder_evidence_and_adjacent_concepts() {
+    let mut tree = BookmarkTree::default();
+    let link = |name: &str, url: &str| BookmarkNode {
+        title: name.into(),
+        url: Some(url.into()),
+        ..Default::default()
+    };
+    let mut entries = vec![
+        link("Arduino IoT GNSS Shield GPS/GLONASS", "https://store-usa.arduino.cc/"),
+        link("Asset tracking console", "https://example.org/assets"),
+        link("GNSS receiver", "https://example.org/receiver"),
+    ];
+    entries.extend((0..30).map(|_| link("IoT news", "https://example.org/news")));
+    entries.push(BookmarkNode {
+        title: "GPS".into(),
+        children: Some(vec![link("Hubble Dashboard", "https://dash.hubble.com/")]),
+        ..Default::default()
+    });
+    tree.bar.children = Some(entries);
+    let mut index = Index::new(&tree);
+    let found = index.fallback("What bookmarks do I have about IoT GPS?");
+    let rows = &found["matches"]["items"];
+    assert_eq!(rows[0]["title"], "Arduino IoT GNSS Shield GPS/GLONASS");
+    assert_eq!(rows[1]["title"], "Hubble Dashboard");
+    assert_eq!(rows[1]["folder"], "Bookmarks bar / GPS");
+    let expanded = index.run("search_bookmarks", &json!({
+        "query":"gps", "relatedTerms":["asset tracking"]
+    }));
+    assert_eq!(expanded["total"], 4);
+    assert_eq!(index.run("search_bookmarks", &json!({"query":"hubble"}))["total"], 1);
+}
+
+#[test]
 fn searches_beyond_old_cutoff_and_deduplicates_tool_results() {
     let tree = sample();
     let mut index = Index::new(&tree);

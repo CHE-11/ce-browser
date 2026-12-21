@@ -128,9 +128,16 @@ impl<'a> Index<'a> {
         json!({"bookmarks": self.links.len(), "folders": self.folders.len() - 2, "domains": domains.len()})
     }
 
-    fn search(&self, query: &str) -> Vec<usize> {
+    fn search(&self, query: &str, related: &Value) -> Vec<usize> {
         let query = query.to_lowercase();
         let terms: HashSet<_> = query.split_whitespace().take(16).collect();
+        let mut expansions: Vec<_> = related.as_array().into_iter().flatten()
+            .take(8).filter_map(Value::as_str).map(str::trim)
+            .filter(|s| (2..=80).contains(&s.len())).map(str::to_lowercase).collect();
+        // Keep common positioning terminology discoverable even in keyword fallback.
+        if terms.contains("gps") || terms.contains("gnss") {
+            expansions.extend(["gps", "gnss", "glonass", "satellite navigation"].map(String::from));
+        }
         let mut ranked = Vec::new();
         for (i, link) in self.links.iter().enumerate() {
             let folder = &self.folders[link.folder].lower;
@@ -138,6 +145,9 @@ impl<'a> Index<'a> {
             for &term in &terms {
                 score += if link.title_lower == term {
                     12
+                } else if folder.rsplit(" / ").next() == Some(term) {
+                    // The user explicitly filed this link under the topic.
+                    10
                 } else if link.title_lower.contains(term) {
                     8
                 } else if link.url_lower.contains(term) {
@@ -154,6 +164,12 @@ impl<'a> Index<'a> {
                 } else {
                     0
                 };
+            }
+            if expansions.iter().any(|phrase| {
+                !terms.contains(phrase.as_str()) && (link.title_lower.contains(phrase)
+                    || link.url_lower.contains(phrase) || folder.contains(phrase))
+            }) {
+                score += 3;
             }
             if score > 0 {
                 if link.title_lower.contains(&query) || link.url_lower.contains(&query) {
@@ -202,7 +218,7 @@ impl<'a> Index<'a> {
                 if query.is_empty() || query.len() > 512 {
                     return json!({"error":"Provide a short, nonempty query."});
                 }
-                self.search(query)
+                self.search(query, &args["relatedTerms"])
             }
             _ => return json!({"error":"Unknown bookmark tool"}),
         };
