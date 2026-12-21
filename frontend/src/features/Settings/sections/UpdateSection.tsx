@@ -1,6 +1,7 @@
 import { ExternalLink, FolderSearch, Loader2, RefreshCcw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/Button";
+import { Markdown } from "@/components/Markdown";
 import { Toggle } from "@/components/Toggle";
 import { applicationPath, checkForUpdate, createTab, installUpdate } from "@/lib/browser-client";
 import { useUpdateStatus } from "@/lib/use-browser";
@@ -104,6 +105,13 @@ export function UpdateSection({ settings, query, onUpdate, onMatch }: SettingsSe
             )}
           </div>
 
+          {update?.available && update.notes.trim() && (
+            <Markdown
+              id="settings-update-notes"
+              text={update.notes}
+              className="max-h-64 overflow-auto text-zinc-200"
+            />
+          )}
           <div id="settings-exe-block">
             <p id="settings-exe-label" className="mb-1.5 text-xs font-medium text-zinc-400">
               Install location

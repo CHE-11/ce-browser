@@ -6,7 +6,7 @@ import { SkeletonRows } from "@/components/Skeleton";
 import { createTab, releaseNotes } from "@/lib/browser-client";
 import { useAppearanceFromSettings, useUpdateStatus } from "@/lib/use-browser";
 import type { ReleaseNotes } from "@type/browser";
-import { ReleaseMarkdown } from "./ReleaseMarkdown";
+import { Markdown } from "@/components/Markdown";
 
 type WhatsNewPageProps = {
   params: URLSearchParams;
@@ -75,7 +75,7 @@ export function WhatsNewPage({ params }: WhatsNewPageProps) {
           ) : !notes ? (
             <SkeletonRows id="whats-new-loading" rows={6} />
           ) : notes.body.trim() ? (
-            <ReleaseMarkdown id="whats-new-markdown" markdown={notes.body} />
+            <Markdown id="whats-new-markdown" text={notes.body} />
           ) : (
             <EmptyState id="whats-new-empty" icon={PartyPopper} title="No notes for this release" hint="The release page may list the changes." />
           )}
