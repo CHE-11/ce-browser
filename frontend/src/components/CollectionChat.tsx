@@ -2,17 +2,16 @@ import { useState } from "react";
 import { Bot, LoaderCircle, Send, X } from "lucide-react";
 import { Button } from "@/components/Button";
 import { ModelPicker } from "@/components/ModelPicker";
-import { askAi } from "@/lib/browser-client";
+import { askAi, askBookmarks } from "@/lib/browser-client";
 
 type Message = { role: "user" | "assistant"; text: string };
 
-export const COLLECTION_CONTEXT_LIMIT = 7000;
+type CollectionChatProps =
+  | { kind: "Boards"; context: string }
+  | { kind: "Bookmarks"; summary: string; onResults: (count: number | null) => void };
 
-export function CollectionChat({ kind, context, showModelPicker = false }: {
-  kind: "Bookmarks" | "Boards";
-  context: string;
-  showModelPicker?: boolean;
-}) {
+export function CollectionChat(props: CollectionChatProps) {
+  const { kind } = props;
   const [open, setOpen] = useState(false);
   const [model, setModel] = useState("");
   const [draft, setDraft] = useState("");
@@ -28,10 +27,19 @@ export function CollectionChat({ kind, context, showModelPicker = false }: {
     setDraft("");
     setBusy(true);
     setError("");
-    const transcript = next.map((message) => `${message.role === "user" ? "User" : "Assistant"}: ${message.text}`).join("\n\n").slice(-3500);
-    const prompt = `You are a helpful assistant that answers questions about the user's ${kind}. Use only the supplied collection data. If the answer is not present, say so.\n\n${kind} data:\n${context.slice(0, COLLECTION_CONTEXT_LIMIT)}\n\nConversation:\n${transcript}\n\nAssistant:`;
+    const transcript = (props.kind === "Bookmarks" ? messages : next)
+      .map((message) => `${message.role === "user" ? "User" : "Assistant"}: ${message.text}`).join("\n\n").slice(-3500);
     try {
-      const reply = await askAi(prompt, model);
+      let reply: string;
+      if (props.kind === "Bookmarks") {
+        props.onResults(null);
+        const answer = await askBookmarks(question, transcript, model);
+        props.onResults(answer.resultCount);
+        reply = answer.text;
+      } else {
+        const prompt = `You are a helpful assistant that answers questions about the user's ${kind}. Use only the supplied collection data. If the answer is not present, say so.\n\n${kind} data:\n${props.context.slice(0, 7000)}\n\nConversation:\n${transcript}\n\nAssistant:`;
+        reply = await askAi(prompt, model);
+      }
       setMessages([...next, { role: "assistant", text: reply }]);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
@@ -51,12 +59,15 @@ export function CollectionChat({ kind, context, showModelPicker = false }: {
             <h2 className="text-sm font-medium">Ask about {kind}</h2>
             <button aria-label="Close chat" className="rounded p-1 text-zinc-400 hover:bg-zinc-800" onClick={() => setOpen(false)}><X className="size-4" /></button>
           </header>
-          {showModelPicker && (
+          {props.kind === "Bookmarks" && (
             <div id={`${kind.toLowerCase()}-chat-model-row`} className="flex max-h-[55%] shrink-0 flex-col border-b border-zinc-800 px-3 py-2">
               <label id={`${kind.toLowerCase()}-chat-model-label`} htmlFor={`${kind.toLowerCase()}-chat-model-button`} className="mb-1 block text-xs text-zinc-400">
                 Model
               </label>
               <ModelPicker id={`${kind.toLowerCase()}-chat-model`} value={model} onChange={setModel} />
+              <p id="bookmarks-chat-summary" className="mt-2 text-xs tabular-nums text-zinc-400" aria-live="polite">
+                {props.summary}
+              </p>
             </div>
           )}
           <div className="flex-1 space-y-3 overflow-y-auto p-3" aria-live="polite">

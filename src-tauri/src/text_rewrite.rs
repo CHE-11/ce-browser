@@ -82,7 +82,7 @@ pub fn normalize(mut settings: RewriteSettings) -> RewriteSettings {
     settings
 }
 
-fn clean_model(model: &str) -> String {
+pub(crate) fn clean_model(model: &str) -> String {
     model
         .chars()
         .filter(|character| !character.is_control())

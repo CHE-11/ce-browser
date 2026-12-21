@@ -1,5 +1,6 @@
 import { BookmarkDivider } from "@/components/BookmarkDivider";
-import { COLLECTION_CONTEXT_LIMIT, CollectionChat } from "@/components/CollectionChat";
+import { CollectionChat } from "@/components/CollectionChat";
+import { bookmarkSummary } from "@/lib/bookmarkSummary";
 import { Button } from "@/components/Button";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "@/components/ContextMenu";
 import { Dialog } from "@/components/Dialog";
@@ -327,21 +328,11 @@ export function BookmarksPage() {
 
   const rows = hits ? hits.map((hit) => hit.node) : (selected?.children ?? []);
 
-  const bookmarkContext = useMemo(() => {
-    const entries: string[] = [];
-    const walk = (folder: BookmarkNode, trail: string[]) => {
-      const next = [...trail, folder.title];
-      for (const child of folder.children ?? []) {
-        if (child.url) entries.push(`${[...next, child.title].join(" / ")} — ${child.url}`);
-        else if (!child.separator) walk(child, next);
-      }
-    };
-    if (tree) {
-      walk(tree.bar, []);
-      walk(tree.other, []);
-    }
-    return entries.join("\n");
-  }, [tree]);
+  const [results, setResults] = useState<{ tree: BookmarkTree | null; count: number | null } | null>(null);
+  const summary = useMemo(
+    () => bookmarkSummary(tree, results?.tree === tree ? results.count : null),
+    [tree, results],
+  );
 
   useEffect(() => {
     setPicked([]);
@@ -750,7 +741,7 @@ export function BookmarksPage() {
         {view === "columns" && !hits && tree ? (
           <BookmarkColumns
             roots={[tree.bar, tree.other]}
-            contextLength={bookmarkContext.length}
+            summary={summary}
             path={path}
             picked={picked}
             drop={drop}
@@ -1079,7 +1070,7 @@ export function BookmarksPage() {
           }}
         />
       ) : null}
-      <CollectionChat kind="Bookmarks" context={bookmarkContext} showModelPicker />
+      <CollectionChat kind="Bookmarks" summary={summary} onResults={(count) => setResults({ tree, count })} />
     </div>
   );
 }
@@ -1096,7 +1087,7 @@ type BookmarkColumn = {
 
 type BookmarkColumnsProps = {
   roots: [BookmarkNode, BookmarkNode];
-  contextLength: number;
+  summary: string;
   path: BookmarkNode[];
   picked: string[];
   drop: DropState | null;
@@ -1114,7 +1105,7 @@ type BookmarkColumnsProps = {
 
 function BookmarkColumns({
   roots,
-  contextLength,
+  summary,
   path,
   picked,
   drop,
@@ -1238,8 +1229,7 @@ function BookmarkColumns({
                 id="bookmarks-column-root-ai-count"
                 className="shrink-0 border-t border-zinc-800 px-3 py-2 text-xs tabular-nums text-zinc-400"
               >
-                AI context · {Math.min(contextLength, COLLECTION_CONTEXT_LIMIT).toLocaleString()} of{" "}
-                {contextLength.toLocaleString()} characters
+                {summary}
               </p>
             )}
           </div>

@@ -988,6 +988,11 @@ export type PopupChange = {
   params: string | null;
 };
 
+export type BookmarkChatAnswer = {
+  text: string;
+  resultCount: number;
+};
+
 export type BookmarkNode = {
   id: string;
   title: string;

@@ -73,6 +73,7 @@ import type {
   Pin,
   PinPatch,
   BookmarkClipboard,
+  BookmarkChatAnswer,
   BookmarkNode,
   BookmarkSort,
   ExternalBrowser,
@@ -551,6 +552,10 @@ export function saveRewriteSettings(settings: RewriteSettings) {
 /** Rewrites `text` with the active AI provider in the chosen tone and format. A blank `model` uses the one from Settings. */
 export function rewriteText(text: string, formality: RewriteFormality, format: RewriteFormat, model: string, context: RewriteContext[]) {
   return invoke<string>("rewrite_text", { text, formality, format, model, context });
+}
+
+export function askBookmarks(question: string, history: string, model: string) {
+  return invoke<BookmarkChatAnswer>("ask_bookmarks", { question, history, model });
 }
 
 export function askAi(prompt: string, model = "") {
