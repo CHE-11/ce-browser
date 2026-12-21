@@ -22,11 +22,8 @@ const LOADING_DETAIL_DELAY_MS = 140;
 /** Safety bound so a built-in panel still reveals if an initial IPC call takes longer than usual. */
 const PANEL_SURFACE_FALLBACK_MS = 180;
 
-/** Built-in panels that may move between the left and right edges. Extension panels always can. */
-const SIDE_MOVABLE_PANELS = new Set(["agent"]);
-
 function canChangeSide(panel: SidePanelInfo) {
-  return !!panel.extensionId || SIDE_MOVABLE_PANELS.has(panel.id);
+  return !!panel.extensionId;
 }
 
 function domId(id: string) {
@@ -285,24 +282,23 @@ function PanelLoading({ id, title }: { id: string; title: string }) {
  * Hydrates appearance and tab state before a built-in side panel reveals itself in the dock, so
  * the column never flashes an unstyled surface or a transient empty-tab placeholder.
  */
-function BootShell({ label }: { label?: string }) {
+function BootShell() {
   return (
     <div
-      id={label === "Agent" ? "agent-boot" : "panel-boot"}
+      id="panel-boot"
       role="status"
       aria-live="polite"
-      aria-label={label ? `Loading ${label}` : "Loading"}
+      aria-label="Loading"
       className="flex h-full min-h-[100vh] items-center justify-center text-zinc-400"
     >
-      <div id={label === "Agent" ? "agent-boot-status" : "panel-boot-status"} className="flex items-center gap-2 text-[13px]">
+      <div id="panel-boot-status" className="flex items-center gap-2 text-[13px]">
         <LoaderCircle className="size-3.5 shrink-0 animate-spin text-sky-400/80" aria-hidden />
-        {label ? <span>{label}</span> : null}
       </div>
     </div>
   );
 }
 
-export function PanelSurface({ children, bootLabel }: { children: ReactNode; bootLabel?: string }) {
+export function PanelSurface({ children }: { children: ReactNode }) {
   const appearance = useAppearanceState();
   const tabs = useTabs();
   const [timedOut, setTimedOut] = useState(false);
@@ -337,7 +333,7 @@ export function PanelSurface({ children, bootLabel }: { children: ReactNode; boo
   }, [ready]);
 
   if (!ready) {
-    return <BootShell label={bootLabel} />;
+    return <BootShell />;
   }
   return <>{children}</>;
 }

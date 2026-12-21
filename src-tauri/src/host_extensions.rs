@@ -39,7 +39,6 @@ const HOST_SUFFIX: &str = ".ce-ext.localhost";
 const PERMISSIONS: &[&str] = &[
     "tabs",
     "page",
-    "desktop",
     "bookmarks",
     "downloads",
     "storage",
@@ -2702,27 +2701,6 @@ fn dispatch(app: &AppHandle, id: &str, method: &str, params: &Value) -> Result<V
             crate::automation::driver::scroll(app, tab_field(params)?, None, dy, false)?;
             Ok(Value::Null)
         }
-        "desktop.move" => {
-            need_desktop(app, &loaded)?;
-            crate::automation::desktop::move_to(
-                float_field(params, "x")?,
-                float_field(params, "y")?,
-            )?;
-            Ok(Value::Null)
-        }
-        "desktop.click" => {
-            need_desktop(app, &loaded)?;
-            crate::automation::desktop::click(
-                float_field(params, "x")?,
-                float_field(params, "y")?,
-            )?;
-            Ok(Value::Null)
-        }
-        "desktop.type" => {
-            need_desktop(app, &loaded)?;
-            crate::automation::desktop::type_text(&text_field(params, "text")?)?;
-            Ok(Value::Null)
-        }
         "bookmarks.list" => {
             need("bookmarks")?;
             Ok(serde_json::to_value(bookmarks::tree(app)).unwrap_or(Value::Null))
@@ -2936,15 +2914,6 @@ fn host_action_icon(root: &Path, icon: &str) -> Result<String, String> {
     icon_data(root, icon).ok_or_else(|| "That icon could not be read.".into())
 }
 
-fn need_desktop(app: &AppHandle, loaded: &Loaded) -> Result<(), String> {
-    if !loaded.record.granted.iter().any(|item| item == "desktop") {
-        return Err("This extension does not have the desktop permission.".into());
-    }
-    if !settings::get(app).automation.desktop_control {
-        return Err("Desktop control is turned off in Automation settings.".into());
-    }
-    Ok(())
-}
 
 fn tabs_payload(app: &AppHandle) -> Value {
     let snapshot = tabs::snapshot(app);
@@ -3454,7 +3423,6 @@ fn resize_store_panel(app: &AppHandle, window: &str, id: &str) {
             edge: store_panel_edge(app, id),
             min: f64::from(PANEL_MIN),
             max: f64::from(PANEL_MAX),
-            remember_agent: false,
             fallback: store_panel_width(app, id),
         },
     ) else {
@@ -3857,7 +3825,6 @@ fn resize_open_panel(app: &AppHandle, loaded: &Loaded) -> Result<Value, String> 
             edge,
             min: f64::from(layout.min_width),
             max: f64::from(layout.max_width),
-            remember_agent: false,
             fallback: f64::from(layout.default_width),
         },
     )?;
@@ -4268,8 +4235,8 @@ pub fn attach_webview(app: &AppHandle, webview: &Webview) {
             let Some(args) = args else {
                 return Ok(());
             };
-            let json = webview2::read_pwstr(|value| unsafe { args.WebMessageAsJson(value) });
-            let source = webview2::read_pwstr(|value| unsafe { args.Source(value) });
+            let json = webview2::read_pwstr(|value| args.WebMessageAsJson(value));
+            let source = webview2::read_pwstr(|value| args.Source(value));
             handle_message(&listen_app, None, &listen_label, &source, &json);
             Ok(())
         }));
@@ -5350,11 +5317,6 @@ const BRIDGE_JS: &str = r#"(function () {
       click: function (tabId, x, y) { return rpc("page.click", { tabId: tabId, x: x, y: y }); },
       type: function (tabId, text) { return rpc("page.type", { tabId: tabId, text: text }); },
       scroll: function (tabId, dy) { return rpc("page.scroll", { tabId: tabId, dy: dy }); }
-    },
-    desktop: {
-      move: function (x, y) { return rpc("desktop.move", { x: x, y: y }); },
-      click: function (x, y) { return rpc("desktop.click", { x: x, y: y }); },
-      type: function (text) { return rpc("desktop.type", { text: text }); }
     },
     bookmarks: {
       list: function () { return rpc("bookmarks.list"); },

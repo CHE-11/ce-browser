@@ -1,4 +1,4 @@
-//! Model prices for the agent panel's model picker, from OpenRouter's public model list.
+//! Model prices for the model picker, from OpenRouter's public model list.
 //! Kept for a day in `model-prices.json`, so an offline start still shows the last prices.
 
 use std::collections::BTreeMap;

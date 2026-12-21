@@ -2667,7 +2667,6 @@ fn attach_page_state(app: &AppHandle, core: &ICoreWebView2, id: u32) -> windows:
                     tabs::set_progress(&done_app, id, 100);
                     crate::page_console::on_navigated(&done_app, id);
                     crate::wallet::on_navigated(&done_app, id);
-                    crate::automation::recorder::on_page_ready(&done_app, id);
                     return Ok(());
                 }
                 let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
@@ -4628,14 +4627,6 @@ fn attach_accelerators(
                 let mut key = 0u32;
                 args.VirtualKey(&mut key)?;
                 if key == 0x1B && !key_down(VK_CONTROL) && !key_down(VK_MENU) {
-                    // Stop before the page sees Escape, so a reply already chosen cannot
-                    // click or type over the key the user just pressed. A desktop session
-                    // keeps Escape for the page and other apps; Ctrl+Shift+S stops that session.
-                    let stopped_agent = if crate::automation::agent::desktop_session_active() {
-                        false
-                    } else {
-                        crate::automation::agent::stop_focused(&app)
-                    };
                     if matches!(target, shortcuts::Target::Ui | shortcuts::Target::Page) {
                         let windows = popup::passive_open(&app);
                         if !windows.is_empty() {
@@ -4646,10 +4637,6 @@ fn attach_accelerators(
                                     popup::close_all(&app, &window, false);
                                 }
                             });
-                            return Ok(());
-                        }
-                        if stopped_agent {
-                            args.SetHandled(true)?;
                             return Ok(());
                         }
                     }

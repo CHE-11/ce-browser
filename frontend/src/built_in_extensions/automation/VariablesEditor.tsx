@@ -2,7 +2,7 @@ import { Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/Button";
 import { IconButton } from "@/components/IconButton";
 import { cn } from "@/lib/cn";
-import { inputClassName } from "@/built_in_extensions/agent/agent-styles";
+import { inputClassName } from "@/built_in_extensions/automation/styles";
 import { BUILT_IN_VARIABLES } from "./flow-model";
 
 export type VariableRow = { name: string; value: string };

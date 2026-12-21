@@ -4,7 +4,7 @@ import type { FlowTarget } from "@type/browser";
 import { Button } from "@/components/Button";
 import { flowPickTarget, flowTestTarget } from "@/lib/browser-client";
 import { cn } from "@/lib/cn";
-import { inputClassName } from "@/built_in_extensions/agent/agent-styles";
+import { inputClassName } from "@/built_in_extensions/automation/styles";
 import { EMPTY_TARGET } from "./flow-model";
 import { Field } from "./StepField";
 

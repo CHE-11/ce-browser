@@ -1,6 +1,6 @@
 import type { Flow } from "@type/browser";
 import { Toggle } from "@/components/Toggle";
-import { inputClassName } from "@/built_in_extensions/agent/agent-styles";
+import { inputClassName } from "@/built_in_extensions/automation/styles";
 import { VariablesEditor, type VariableRow } from "./VariablesEditor";
 
 type FlowSettingsProps = {

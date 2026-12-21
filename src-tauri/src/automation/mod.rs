@@ -1,18 +1,13 @@
-//! Browser automation: the page driver, the AI agent, recorded flows, extraction,
+//! Browser automation: the page driver, recorded flows, extraction,
 //! the scheduler and the local MCP server.
 
-pub mod agent;
 pub mod assert;
-pub mod desktop;
-pub mod desktop_a11y;
-pub mod desktop_hud;
-pub mod desktop_programs;
-pub mod desktop_teach;
 pub mod dialog;
 pub mod driver;
 pub mod effects;
 pub mod extract;
 pub mod flows;
+#[cfg(debug_assertions)]
 pub mod mcp;
 pub mod panel;
 pub mod playbook;
@@ -36,14 +31,13 @@ use crate::{paths, tabs};
 const LOG_FILE: &str = "automation-log.jsonl";
 const LOG_LIMIT: u64 = 2_000_000;
 
-/// Whether a flow or the agent is driving this tab. JavaScript dialogs are deferred then.
+/// Whether a flow is driving this tab. JavaScript dialogs are deferred then.
 pub fn driving(tab: u32) -> bool {
-    agent::run_for_tab(tab).is_some() || flows::is_driving(tab)
+    flows::is_driving(tab)
 }
 
 /// Stops whatever was driving the tab and forgets its page state.
 pub fn tab_closed(app: &AppHandle, tab: u32) {
-    agent::tab_closed(app, tab);
     recorder::tab_closed(app, tab);
     flows::tab_closed(app, tab);
     driver::forget(tab);

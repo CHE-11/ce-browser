@@ -158,8 +158,6 @@ export type WindowTabs = {
   peekUrl: string | null;
   /** Fixed CSS size of the tab that has DevTools open. Null on every other tab. */
   viewport: PageViewport | null;
-  /** The agent panel is in the dock, including while its rail is collapsed. */
-  agentPanel: boolean;
   /** The automations panel is in the dock, including while its rail is collapsed. */
   automationPanel: boolean;
   /** The scripting panel is in the dock, including while its rail is collapsed. */
@@ -1358,8 +1356,6 @@ export type BrowserSettings = {
   colorMode: "dark" | "light" | "system";
   /** Browser UI font. `system` keeps Segoe UI. */
   uiFont: string;
-  /** Font for the agent panel and ce://agent. Defaults to Atkinson Hyperlegible. */
-  agentFont: string;
   uiZoom: number;
   /** Default website zoom, as a percent. */
   pageZoom: number;
@@ -1565,13 +1561,9 @@ export type BrowserSettings = {
   toastPosition: ToastPosition;
   /** Opens these file types in a browser tab. */
   fileHandlers: FileHandler[];
-  /** Width of the docked side column, in CSS pixels. The agent panel opens no wider than 720. The automations panel may be saved wider, up to half the page. */
-  agentPanelWidth: number;
-  /** Edge of the page the docked agent panel sits on. */
-  agentPanelEdge: HostPanelSide;
-  /** Prompts offered in the agent panel. */
-  agentSuggestions: string[];
-  /** Hosts the agent will not read, screenshot, or answer about. Also blocked for automation. */
+  /** Width of the docked side column, in CSS pixels. Shared by built-in panels. */
+  dockPanelWidth: number;
+  /** Hosts blocked for AI and automation. */
   aiBlockedSites: string[];
   /** Tokens of prompt text sent to the model. Older text is shortened to fit. 256 to 1,000,000. Default 32768. */
   aiMaxInputTokens: number;
@@ -1593,32 +1585,10 @@ export type AutomationSettings = {
   allowedSites: string[];
   /** Hosts automation never touches. */
   blockedSites: string[];
-  /** Send a screenshot with each step. Off sends the text snapshot only. */
-  screenshotsToModel: boolean;
-  mcpEnabled: boolean;
-  mcpPort: number;
-  /** MCP clients may read pages but not click, type, or navigate. */
-  mcpReadOnly: boolean;
-  /** MCP clients may run scripts in pages. */
-  mcpAllowEvaluate: boolean;
   /** Scheduled flows and monitors run. */
   schedulerEnabled: boolean;
   /** Scheduled runs wait while the PC is on battery. */
   pauseOnBattery: boolean;
-  /** Autonomy new agent runs start with. */
-  defaultAutonomy: AgentAutonomy;
-  /** Helper agents one run may have working at once, 0 to 6. Zero turns helpers off. */
-  maxParallelAgents: number;
-  /** The agent keeps notes across runs and reads them back. */
-  agentMemory: boolean;
-  /** Windows notification when a background run finishes or needs you. */
-  agentNotify: boolean;
-  /** The agent may run JavaScript in pages. */
-  agentAllowScript: boolean;
-  /** Show the model's reply as it is written. */
-  streamReplies: boolean;
-  /** The agent may use the mouse and keyboard outside the browser. */
-  desktopControl: boolean;
   /** Guardrail profile id pinned per host (without leading `www.`). */
   domainProfiles?: Record<string, string>;
 };
@@ -2540,46 +2510,8 @@ export type OmniboxState = {
 
 // Automation
 
-export type AgentStepKind = "think" | "action" | "tool" | "approved" | "blocked" | "error" | "user" | "answer";
-
 /** `ask` waits for approval on sensitive actions. `auto` lets sends and new sites go ahead. `full` asks only before payments and uploads. */
 export type AgentAutonomy = "ask" | "auto" | "full";
-
-export type StepFeedback = {
-  /** 1 = thumbs up, -1 = thumbs down, 0 = neutral. */
-  rating: number;
-  note: string;
-  at: number;
-};
-
-export type AgentPickedTarget = {
-  id: string;
-  mode: "element" | "list" | (string & {});
-  label: string;
-  url: string;
-  ref?: number | null;
-  target?: FlowTarget | null;
-  html: string;
-  thumb?: string | null;
-  extractSpec?: ExtractSpec | null;
-  previewRows?: Record<string, unknown>[];
-};
-
-export type InjectedMemoryRef = {
-  id: string;
-  category: AgentMemoryCategory;
-  site: string;
-  text: string;
-  score: number;
-  reason: string;
-};
-
-export type PromptMemorySelection = {
-  formatted: string;
-  items: InjectedMemoryRef[];
-  budgetUsed: number;
-  budgetMax: number;
-};
 
 export type AssertionKind =
   | "urlMatch"
@@ -2657,20 +2589,6 @@ export type FlowBreakpoint = {
   dryOk: boolean;
 };
 
-export type AgentArtifact = {
-  kind: "dataset" | "file" | "table" | "json";
-  title: string;
-  datasetId?: string;
-  columns?: string[];
-  rowsPreview?: Record<string, unknown>[];
-  totalRows?: number;
-  path?: string;
-  name?: string;
-  mime?: string;
-  preview?: string;
-  data?: unknown;
-};
-
 export type AuditEntry = {
   at: number;
   source: string;
@@ -2680,225 +2598,10 @@ export type AuditEntry = {
   detail: string;
 };
 
-export type ConsoleDiagnostic = {
-  level: string;
-  text: string;
-  url: string;
-  line: number;
-  at: number;
-};
-
-export type AgentDiagnostics = {
-  tabId: number;
-  url: string;
-  consoleErrors: ConsoleDiagnostic[];
-  failedRequests: NetworkEntry[];
-  endpoints: SniffedEndpoint[];
-  technologies: string[];
-};
-
-export type AgentStep = {
-  kind: AgentStepKind;
-  text: string;
-  detail: string;
-  /** Small JPEG data URL of the page after this step. */
-  thumb: string | null;
-  /** Milliseconds since 1970. */
-  at: number;
-  /** Pointer, as fractions of the viewport. Null when this step didn't point. */
-  px: number | null;
-  py: number | null;
-  px2: number | null;
-  py2: number | null;
-  /** Model messages that existed before this user message. Omitted on older runs. */
-  transcriptAt?: number | null;
-  /** Page URL when the step ran. */
-  url?: string;
-  /** Tool name for deterministic diffing/filtering. */
-  toolName?: string;
-  /** Start index into recorded flow steps produced by this step. */
-  flowStepStart?: number | null;
-  /** End index (exclusive) into recorded flow steps produced by this step. */
-  flowStepEnd?: number | null;
-  turnId?: number | null;
-  feedback?: StepFeedback | null;
-  artifact?: AgentArtifact | null;
-};
-
-/** A dialog, download, or new tab the panel shows during a run. */
-export type AgentNotice = {
-  kind: string;
-  text: string;
-  detail: string;
-  tabId: number;
-};
-
-export type AgentApproval = {
-  id: number;
-  /** `confirm` asks allow or deny. `question` asks for a typed answer. */
-  kind: "confirm" | "question";
-  prompt: string;
-  /** What a `confirm` could do. Blank for questions. */
-  risk: "" | "open" | "send" | "destructive" | "payment" | "upload" | "script" | "budget" | "desktop";
-};
-
-export type AgentRunStatus = "running" | "waiting" | "paused" | "done" | "failed" | "stopped";
-
-export type AgentPlanItem = {
-  text: string;
-  status: "pending" | "active" | "done" | "skipped";
-};
-
-export type AgentRun = {
-  id: number;
-  /** `agent` for runs started from the panel, `mcp` for actions from an MCP client. */
-  source: "agent" | "mcp";
-  tabId: number;
-  window: string;
-  goal: string;
-  status: AgentRunStatus;
-  /** Empty for older finished runs in a list; `agentRun` loads them. */
-  steps: AgentStep[];
-  stepCount: number;
-  approval: AgentApproval | null;
-  result: string;
-  started: number;
-  /** Zero while the run is active. */
-  finished: number;
-  actions: number;
-  maxSteps: number;
-  autonomy: AgentAutonomy;
-  /** Model override. Blank uses the agent model from Settings. */
-  model: string;
-  tokensIn: number;
-  tokensOut: number;
-  /** Tokens before the run asks to keep going. Zero has no limit. */
-  budget: number;
-  plan: AgentPlanItem[];
-  /** The run that started this one as a helper. */
-  parent: number | null;
-  background: boolean;
-  /** Page actions that can be saved as a flow. */
-  flowSteps: number;
-  startUrl: string;
-  access: AgentAccess;
-  /** A JavaScript dialog waiting on this run's tab. */
-  dialog: AgentNotice | null;
-  /** The download the last page action started. */
-  download: AgentNotice | null;
-  /** The tab or window the last page action opened. */
-  openedTab: AgentNotice | null;
-  /** Latest desktop screenshot, as a small JPEG data URL. */
-  screen: string | null;
-  /** Title of the window in `screen`, when the shot is one window. */
-  screenLabel?: string;
-  /** Risk kinds already allowed for the rest of this run. */
-  allowedRisks: string[];
-  /** Research source URLs collected during the run. */
-  sources: string[];
-  profileId?: string;
-  gold?: boolean;
-  rating?: number;
-  tags?: string[];
-  injectedMemoryIds?: string[];
-  hardStop?: boolean;
-  maxCostUsd?: number;
-  assertions?: AssertionSpec[];
-  verifications?: AssertionResult[];
-  promotedFlowId?: string | null;
-  forkedFrom?: ForkOrigin | null;
-  provider?: string;
-  arenaId?: string | null;
-  arenaLabel?: string | null;
-  messages?: HelperMessage[];
-};
-
-export type HelperMessage = {
-  fromId: number;
-  toId: number;
-  kind: string;
-  text: string;
-  at: number;
-};
-
 export type ModelTarget = {
   provider: string;
   model: string;
   thinking?: string;
-};
-
-export type ArenaEntry = {
-  label: string;
-  provider?: string;
-  model: string;
-  thinking?: string;
-  tabId?: number | null;
-};
-
-export type ArenaSession = {
-  arenaId: string;
-  mode: "models" | "tabs";
-  runIds: number[];
-};
-
-export type EvalCase = {
-  id: string;
-  name: string;
-  goal: string;
-  startUrl: string;
-  sourceRunId?: number | null;
-  access?: AgentAccess | null;
-  maxSteps: number;
-  checks: AssertionSpec[];
-  judgeRubric: string;
-};
-
-export type EvalSuite = {
-  id: string;
-  name: string;
-  description: string;
-  cases: EvalCase[];
-  created: number;
-  updated: number;
-};
-
-export type EvalCellResult = {
-  caseId: string;
-  target: ModelTarget;
-  runId?: number | null;
-  status: string;
-  deterministicPass: boolean;
-  judgeScore?: number | null;
-  judgeRationale: string;
-  actions: number;
-  latencyMs: number;
-  tokensIn: number;
-  tokensOut: number;
-  costUsd: number;
-  error: string;
-};
-
-export type EvalRun = {
-  id: string;
-  suiteId: string;
-  targets: ModelTarget[];
-  status: "running" | "done" | "stopped" | "failed";
-  started: number;
-  finished: number;
-  results: EvalCellResult[];
-};
-
-export type SchedulePromotionRequest = {
-  name?: string;
-  mode: "steps" | "ai";
-  triggerKind: "interval" | "daily" | "weekly" | "cron" | "pageChange";
-  minutes?: number;
-  time?: string;
-  days?: number[];
-  cron?: string;
-  notifyMode: "always" | "onChange" | "onFail";
-  monitorPrompt?: string;
-  background?: boolean;
 };
 
 export type SanitizeFinding = {
@@ -2943,179 +2646,6 @@ export type PlaybookImportPreview = {
   variableSpecs: VariableSpec[];
 };
 
-export type ForkOrigin = {
-  runId: number;
-  stepIndex: number;
-  atUrl: string;
-  mode: "new_tab_at_url" | "replay_prefix" | "current_tab" | (string & {});
-};
-
-export type ForkOptions = {
-  promptOverride?: string | null;
-  model?: string | null;
-  autonomy?: AgentAutonomy | null;
-  access?: AgentAccess | null;
-  tabMode?: "new_tab_at_url" | "replay_prefix" | "current_tab";
-  assertions?: AssertionSpec[] | null;
-};
-
-export type AgentDemoState = {
-  tabId: number;
-  goal: string;
-  site: string;
-  steps: FlowStep[];
-  started: number;
-  /** `tab`, `tabs`, `browser`, or `desktop`. */
-  scope?: "tab" | "tabs" | "browser" | "desktop" | string;
-  /** Pages a tabs or browser demonstration is watching. */
-  tabIds?: number[];
-};
-
-export type DemoDistillOptions = {
-  saveSkill: boolean;
-  saveGoldTrajectory: boolean;
-  saveFlow: boolean;
-};
-
-export type DistilledDemo = {
-  skill: AgentMemoryItem | null;
-  trajectoryId: string | null;
-  flow: Flow | null;
-  summary: string;
-  stepCount: number;
-};
-
-export type PreferencePair = {
-  id: string;
-  runId: number;
-  turnId: number;
-  reason: string;
-  url: string;
-  promptSummary: string;
-  chosenText: string;
-  rejectedText: string;
-  note: string;
-  created: number;
-};
-
-export type CuratedRunInfo = {
-  runId: number;
-  goal: string;
-  url: string;
-  turns: number;
-  gold: boolean;
-  created: number;
-  source: string;
-};
-
-export type TrainingSummary = {
-  curatedRuns: CuratedRunInfo[];
-  totalTurns: number;
-  preferenceCount: number;
-};
-
-export type ScrubPreviewSample = {
-  runId: number;
-  category: string;
-  snippet: string;
-};
-
-export type ScrubPreview = {
-  runCount: number;
-  turnCount: number;
-  redactions: number;
-  categories: string[];
-  samples: ScrubPreviewSample[];
-};
-
-export type DatasetExportResult = {
-  path: string;
-  records: number;
-  redactions: number;
-  format: string;
-};
-
-export type BundleExportResult = {
-  dir: string;
-  trainCount: number;
-  valCount: number;
-  dpoCount: number;
-  redactions: number;
-  files: string[];
-};
-
-/** A window the user picked for desktop control. `id` is the HWND as a decimal string. */
-export type DesktopWindowRef = {
-  id: string;
-  title: string;
-  exe: string;
-};
-
-/** A visible top-level window the desktop picker can offer. */
-export type DesktopWindowInfo = DesktopWindowRef & {
-  left: number;
-  top: number;
-  width: number;
-  height: number;
-  minimized: boolean;
-};
-
-/** A program the agent may start. `path` is the file Permissions saved, not a path the model chooses. */
-export type DesktopProgramRef = {
-  name: string;
-  exe: string;
-  path: string;
-  /** Left out of the permissions list. An @ mention can still allow it for one task. */
-  hidden?: boolean;
-  /** This task's @ mention allows the program even when Permissions does not. */
-  mentioned?: boolean;
-};
-
-/** What a run may reach. Tools outside it are not offered to the model. */
-export type AgentAccess = {
-  /** `site` keeps the run on one site. `browser` lets it go anywhere automation may. */
-  sites: "site" | "browser";
-  /** The site a `site` run is held to. Blank fills in from the first web page. */
-  site: string;
-  /** Allow reading and navigating without clicking, typing, scripts, or mutating pages. */
-  readOnly: boolean;
-  /** Ask mode: look at the current page only. No clicks, typing, navigation, or other tools. */
-  viewOnly?: boolean;
-  /**
-   * Load another website or a search in this tab.
-   * Off, the run stays on the current domain and can only change pages by clicking.
-   */
-  pageNavigation: boolean;
-  /** Open, switch, read and close other tabs. */
-  tabs: boolean;
-  /** History, bookmarks, downloads, boards and saved flows. */
-  browserData: boolean;
-  /** Save files to Downloads and upload local files to pages. */
-  files: boolean;
-  clipboard: boolean;
-  memory: boolean;
-  helpers: boolean;
-  /** Run JavaScript in pages, when Settings also allows it. */
-  scripts: boolean;
-  notifications: boolean;
-  /** Use the mouse and keyboard outside the browser, when Settings also allows it. */
-  desktop: boolean;
-  /** `desktop` is every monitor. `windows` is only `allowedWindows`. */
-  desktopScope?: "desktop" | "windows";
-  /** Windows a `windows` run may control. Empty with `desktop` means every monitor. */
-  allowedWindows?: DesktopWindowRef[];
-  /** Programs this run may start. Empty means it cannot open any program. */
-  allowedPrograms?: DesktopProgramRef[];
-  /** Trigger password manager autofill (such as Bitwarden) without reading passwords. */
-  passwordAutofill: boolean;
-  /**
-   * When not empty, the only other tabs the run may switch to, read or list.
-   * Its own tab and tabs it opens stay reachable. Empty allows every tab in the window.
-   */
-  allowedTabs?: number[];
-};
-
-/** US dollars per million tokens. */
 export type ModelPrice = {
   input: number;
   output: number;
@@ -3124,91 +2654,6 @@ export type ModelPrice = {
 };
 
 /** A file or image the user attaches to an agent message. */
-export type AgentAttachment = {
-  id: string;
-  kind: "image" | "text";
-  name: string;
-  mediaType: string;
-  /** Image: base64 without a `data:` prefix. Text: UTF-8 body. */
-  data: string;
-};
-
-export type AgentStartOptions = {
-  autonomy?: AgentAutonomy;
-  model?: string;
-  background?: boolean;
-  /** Other tabs whose text the agent reads before it starts. */
-  contextTabs?: number[];
-  budget?: number;
-  maxSteps?: number;
-  maxCostUsd?: number;
-  hardStop?: boolean;
-  profileId?: string;
-  pinnedTargets?: AgentPickedTarget[];
-  assertions?: AssertionSpec[];
-  maxVerifyRetries?: number;
-  provider?: string;
-  arenaId?: string | null;
-  arenaLabel?: string | null;
-  /** Guidance for the model, such as from a slash command. Not shown as part of the goal. */
-  instructions?: string;
-  access?: AgentAccess;
-  /** Images and text files included with the opening message. */
-  attachments?: AgentAttachment[];
-};
-
-/** The model's reply as it is written. Empty text clears it. */
-export type AgentDelta = {
-  runId: number;
-  text: string;
-  thinking: string;
-};
-
-/** How a memory note is classified. Blank is uncategorized. */
-export type AgentMemoryCategory = "" | "preference" | "procedure" | "fact" | "correction" | "skill";
-
-/** A note the agent keeps across runs. */
-export type AgentMemoryItem = {
-  id: string;
-  text: string;
-  /** Host the note is about. Blank applies everywhere. */
-  site: string;
-  /** Shown to the agent in every run. */
-  pinned: boolean;
-  created: number;
-  used: number;
-  /** Preference, site procedure, fact, correction, or skill. Blank for older notes. */
-  category: AgentMemoryCategory;
-  /** Page the note came from, when known. */
-  sourceUrl: string;
-  /** Run that created the note. Zero when the user added it. */
-  sourceRun: number;
-  /** When to review or drop the note. Zero never expires. */
-  expires: number;
-  trigger?: string;
-  source?: string;
-  rating?: number;
-  successCount?: number;
-  failCount?: number;
-  disabled?: boolean;
-};
-
-export type McpStatus = {
-  enabled: boolean;
-  running: boolean;
-  port: number;
-  /** Address MCP clients connect to. */
-  url: string;
-  /** Bearer token clients send. Stored with DPAPI on this computer. */
-  token: string;
-  error: string | null;
-  /** `mcp.json` entry for Cursor and other MCP clients. */
-  config: string;
-  /** Tool calls served since the browser started. */
-  calls: number;
-};
-
-/** How a recorded step finds its element again. Each field is tried until one matches a single element. */
 export type FlowTarget = {
   role: string;
   name: string;
@@ -3284,7 +2729,6 @@ export type FlowStep = {
   assertion?: AssertionSpec | null;
   model?: string;
   budget?: number;
-  access?: AgentAccess | null;
 };
 
 export type FlowTriggerKind = "interval" | "daily" | "weekly" | "cron" | "startup" | "visit" | "pageChange" | "download" | "hotkey";
@@ -3520,7 +2964,7 @@ export type DebugFeed =
   | { kind: "log"; lines: DebugLogLine[] }
   | { kind: "cleared"; target: DebugFeedTarget };
 
-export type DebugWebviewKind = "ui" | "tab" | "popup" | "extpopup" | "devtools" | "agent" | "peek" | "script" | "debug" | "other";
+export type DebugWebviewKind = "ui" | "tab" | "popup" | "extpopup" | "devtools" | "peek" | "script" | "debug" | "other";
 
 export type DebugWebview = {
   label: string;

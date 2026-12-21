@@ -12,15 +12,11 @@ export const STEP_KINDS: { kind: FlowStepKind; label: string; hint: string }[] =
   { kind: "waitFor", label: "Wait for text", hint: "Wait until text appears or goes away." },
   { kind: "back", label: "Go back", hint: "Go back one page." },
   { kind: "extract", label: "Extract data", hint: "Read a list or table into the run's dataset." },
-  { kind: "ai", label: "AI task", hint: "Let the agent do this part in plain words." },
   { kind: "assert", label: "Check text", hint: "Fail the run unless the page shows this text." },
   { kind: "notify", label: "Notify", hint: "Show a Windows notification." },
   { kind: "upload", label: "Upload files", hint: "Put files into a file input." },
   { kind: "drag", label: "Drag", hint: "Drag from one element or point to another." },
   { kind: "dialog", label: "Answer dialog", hint: "Accept or dismiss a JavaScript dialog." },
-  { kind: "desktopClick", label: "Desktop click", hint: "Click the Windows screen. Desktop control must be on." },
-  { kind: "desktopDrag", label: "Desktop drag", hint: "Drag on the Windows screen. Desktop control must be on." },
-  { kind: "desktopType", label: "Desktop type", hint: "Type into the focused window. Desktop control must be on." },
 ];
 
 export const TRIGGER_KINDS: { kind: FlowTriggerKind; label: string }[] = [
@@ -286,9 +282,7 @@ export function stepIssues(step: FlowStep, known: Set<string>) {
       }
       break;
     case "ai":
-      if (!step.prompt.trim()) {
-        issues.push("Describe what the agent should do.");
-      }
+      issues.push("Unsupported AI step.");
       break;
     case "upload":
       if (step.values.length === 0) {
@@ -296,19 +290,9 @@ export function stepIssues(step: FlowStep, known: Set<string>) {
       }
       break;
     case "desktopClick":
-      if (step.x == null || step.y == null) {
-        issues.push("Enter the screen coordinates.");
-      }
-      break;
     case "desktopDrag":
-      if (step.x == null || step.y == null || step.toX == null || step.toY == null) {
-        issues.push("Enter where the drag starts and ends.");
-      }
-      break;
     case "desktopType":
-      if (!step.text.trim()) {
-        issues.push("Enter the text to type.");
-      }
+      issues.push("Unsupported step. Remove this action.");
       break;
   }
   const text = [step.url, step.text, step.prompt, step.keys, ...step.values].join("\n");

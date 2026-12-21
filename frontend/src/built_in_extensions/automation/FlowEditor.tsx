@@ -4,7 +4,7 @@ import { copyText, flowPlaywright, runFlow, saveFlow, setFlowPaused, stopFlowRun
 import { cn } from "@/lib/cn";
 import { focusRow } from "@/lib/focus-ring";
 import { useNow } from "@/lib/use-now";
-import { inputClassName } from "@/built_in_extensions/agent/agent-styles";
+import { inputClassName } from "@/built_in_extensions/automation/styles";
 import { FlowEditorHeader, type EditorMenuAction } from "./FlowEditorHeader";
 import { FlowSettings } from "./FlowSettings";
 import { validateFlow, withDefaults } from "./flow-model";

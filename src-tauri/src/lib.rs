@@ -2426,7 +2426,6 @@ fn save_settings(app: AppHandle, settings: BrowserSettings) -> Result<BrowserSet
     if let Err(error) = system::register_browser(&app) {
         eprintln!("file handlers: {error}");
     }
-    automation::mcp::sync(&app);
     Ok(saved)
 }
 
@@ -2741,411 +2740,21 @@ fn unpin_profile_taskbar(app: AppHandle, id: String) -> Result<Vec<ProfileInfo>,
     profiles::unpin_taskbar(&app, &id).map(|profiles| publish_profiles(&app, profiles))
 }
 
-// Agent. Runs work on their own threads; these commands start, steer and read them.
-
 #[tauri::command]
-fn agent_start(
-    app: AppHandle,
-    tab_id: u32,
-    goal: String,
-    options: Option<automation::agent::StartOptions>,
-) -> Result<u32, String> {
-    automation::agent::start_with(&app, tab_id, &goal, options.unwrap_or_default())
-}
-
-#[tauri::command]
-fn agent_continue(
-    app: AppHandle,
-    run_id: u32,
-    text: String,
-    tab_id: Option<u32>,
-    attachments: Option<Vec<automation::agent::AgentAttachment>>,
-) -> Result<(), String> {
-    automation::agent::continue_run(
-        &app,
-        run_id,
-        &text,
-        tab_id,
-        attachments.as_deref().unwrap_or(&[]),
-    )
-}
-
-#[tauri::command]
-fn agent_set_autonomy(app: AppHandle, run_id: u32, autonomy: String) -> Result<(), String> {
-    automation::agent::set_autonomy(&app, run_id, &autonomy)
-}
-
-#[tauri::command]
-fn agent_set_access(
-    app: AppHandle,
-    run_id: u32,
-    access: automation::agent::AgentAccess,
-) -> Result<(), String> {
-    automation::agent::set_access(&app, run_id, access)
-}
-
-#[tauri::command]
-fn list_desktop_windows() -> Vec<automation::desktop::DesktopWindow> {
-    automation::desktop::list_windows()
-}
-
-#[tauri::command]
-fn list_desktop_programs() -> Vec<automation::desktop_programs::DesktopProgramRef> {
-    automation::desktop_programs::list()
-}
-
-#[tauri::command]
-fn agent_update_plan(
-    app: AppHandle,
-    run_id: u32,
-    plan: Vec<automation::agent::PlanItem>,
-) -> Result<(), String> {
-    automation::agent::update_plan(&app, run_id, plan)
-}
-
-#[tauri::command]
-fn agent_allow_risk(app: AppHandle, run_id: u32, risk: String) -> Result<(), String> {
-    automation::agent::allow_risk(&app, run_id, &risk)
-}
-
-#[tauri::command]
-fn agent_cockpit(app: AppHandle, run_id: u32, action: String) -> Result<(), String> {
-    automation::agent::cockpit(&app, run_id, &action)
-}
-
-#[tauri::command]
-fn agent_delete_run(app: AppHandle, run_id: u32) {
-    automation::agent::delete(&app, run_id);
-}
-
-#[tauri::command]
-fn agent_run(run_id: u32) -> Option<automation::agent::AgentRun> {
-    automation::agent::run_detail(run_id)
-}
-
-#[tauri::command]
-async fn agent_save_flow(app: AppHandle, window: Window, run_id: u32) -> Result<String, String> {
-    let id = automation::agent::save_flow(&app, run_id)?;
-    automation::flows::open_page(&app, &browser_window(&window), Some(&format!("flow={id}")))?;
-    Ok(id)
-}
-
-#[tauri::command]
-fn agent_memory(app: AppHandle) -> Vec<automation::agent::memory::MemoryItem> {
-    automation::agent::memory::list(&app)
-}
-
-#[tauri::command]
-fn agent_memory_save(
-    app: AppHandle,
-    item: automation::agent::memory::MemoryItem,
-) -> Result<automation::agent::memory::MemoryItem, String> {
-    automation::agent::memory::save(&app, item)
-}
-
-#[tauri::command]
-fn agent_memory_delete(app: AppHandle, id: String) {
-    automation::agent::memory::delete(&app, &id);
-}
-
-#[tauri::command]
-fn agent_rate_step(
-    app: AppHandle,
-    run_id: u32,
-    step_index: usize,
-    rating: i8,
-    note: String,
-    save_correction: bool,
-) -> Result<automation::agent::AgentRun, String> {
-    automation::agent::rate_step(&app, run_id, step_index, rating, note, save_correction)
-}
-
-#[tauri::command]
-fn agent_set_run_gold(
-    app: AppHandle,
-    run_id: u32,
-    gold: bool,
-) -> Result<automation::agent::AgentRun, String> {
-    automation::agent::set_run_gold(&app, run_id, gold)
-}
-
-#[tauri::command]
-fn agent_preview_prompt_context(
-    app: AppHandle,
-    url: String,
-    goal: String,
-) -> automation::agent::memory::PromptMemorySelection {
-    automation::agent::preview_prompt_context(&app, &url, &goal)
-}
-
-#[tauri::command]
-async fn agent_pick_target(
-    app: AppHandle,
-    tab_id: u32,
-    mode: String,
-) -> Result<Option<automation::driver::AgentPickedTarget>, String> {
-    blocking(move || automation::driver::pick_target(&app, tab_id, &mode)).await
-}
-
-#[tauri::command]
-fn agent_set_assertions(
-    app: AppHandle,
-    run_id: u32,
-    assertions: Vec<automation::assert::AssertionSpec>,
-) -> Result<automation::agent::AgentRun, String> {
-    automation::agent::set_assertions(&app, run_id, assertions)
-}
-
-#[tauri::command]
-async fn agent_run_assertions(
-    app: AppHandle,
-    run_id: u32,
-    one: Option<automation::assert::AssertionSpec>,
-) -> Result<Vec<automation::assert::AssertionResult>, String> {
-    blocking(move || automation::agent::run_assertions(&app, run_id, one)).await
-}
-
-#[tauri::command]
-async fn agent_draft_playbook(
-    app: AppHandle,
-    run_id: u32,
-    step_indices: Option<Vec<usize>>,
-    use_ai: bool,
-) -> Result<automation::playbook::PlaybookDraft, String> {
-    blocking(move || automation::agent::draft_playbook(&app, run_id, step_indices, use_ai)).await
-}
-
-#[tauri::command]
-fn agent_promote_playbook(
-    app: AppHandle,
-    run_id: u32,
-    draft: automation::playbook::PlaybookDraft,
-) -> Result<automation::flows::Flow, String> {
-    automation::agent::promote_playbook(&app, run_id, draft)
-}
-
-#[tauri::command]
-async fn agent_capture_diagnostics(
-    app: AppHandle,
-    tab_id: u32,
-) -> Result<automation::agent::AgentDiagnostics, String> {
-    blocking(move || Ok(automation::agent::capture_diagnostics(&app, tab_id))).await
-}
-
-#[tauri::command]
-fn agent_audit_log(
-    app: AppHandle,
-    limit: Option<usize>,
-    tab: Option<u32>,
-    since: Option<u64>,
-) -> Vec<automation::AuditEntry> {
-    automation::read_audit_log(&app, limit.unwrap_or(80), tab, since)
-}
-
-#[tauri::command]
-async fn agent_fork_run(
-    app: AppHandle,
-    run_id: u32,
-    step_index: usize,
-    options: automation::agent::ForkOptions,
-) -> Result<u32, String> {
-    blocking(move || automation::agent::fork_at(&app, run_id, step_index, options)).await
-}
-
-#[tauri::command]
-async fn agent_demo_start(
-    app: AppHandle,
-    tab_id: u32,
-    goal: String,
-    scope: Option<String>,
-    tab_ids: Option<Vec<u32>>,
-) -> Result<automation::recorder::AgentDemoState, String> {
-    let scope = scope.unwrap_or_default();
-    let tab_ids = tab_ids.unwrap_or_default();
-    blocking(move || {
-        automation::recorder::start_demonstration(&app, tab_id, &goal, &scope, &tab_ids)
-    })
-    .await
-}
-
-#[tauri::command]
-async fn agent_demo_stop(
-    app: AppHandle,
-    options: automation::recorder::DemoDistillOptions,
-) -> Result<Option<automation::recorder::DistilledDemo>, String> {
-    blocking(move || automation::recorder::stop_demonstration(&app, options)).await
-}
-
-#[tauri::command]
-fn agent_demo_current() -> Option<automation::recorder::AgentDemoState> {
-    automation::recorder::current_demonstration()
-}
-
-#[tauri::command]
-fn agent_training_summary(app: AppHandle) -> automation::agent::training::TrainingSummary {
-    automation::agent::training::summary(&app)
-}
-
-#[tauri::command]
-fn agent_list_preferences(app: AppHandle) -> Vec<automation::agent::training::PreferencePair> {
-    automation::agent::training::list_preferences(&app)
-}
-
-#[tauri::command]
-fn agent_delete_preference(app: AppHandle, id: String) -> bool {
-    automation::agent::training::delete_preference(&app, &id)
-}
-
-#[tauri::command]
-fn agent_preview_scrub(
-    app: AppHandle,
-    run_ids: Vec<u32>,
-) -> automation::agent::training::ScrubPreview {
-    automation::agent::training::preview_scrub(&app, &run_ids)
-}
-
-#[tauri::command]
-fn agent_export_dataset(
-    app: AppHandle,
-    kind: String,
-    format: String,
-    run_ids: Vec<u32>,
-    pair_ids: Vec<String>,
-    path: String,
-) -> Result<automation::agent::training::DatasetExportResult, String> {
-    if kind == "dpo" {
-        automation::agent::training::export_dpo_jsonl(&app, &pair_ids, &path)
-    } else {
-        automation::agent::training::export_sft_jsonl(&app, &format, &run_ids, &path)
-    }
-}
-
-#[tauri::command]
-fn agent_export_finetune_bundle(
-    app: AppHandle,
-    dir_path: String,
-    base_model: String,
-    run_ids: Vec<u32>,
-) -> Result<automation::agent::training::BundleExportResult, String> {
-    automation::agent::training::export_finetune_bundle(&app, &dir_path, &base_model, &run_ids)
+async fn list_ai_models_for_provider(app: AppHandle, provider: String) -> Result<Vec<String>, String> {
+    blocking(move || ai::list_models_for_provider(&app, &provider)).await
 }
 
 fn resolve_playbook_export_flow(
     app: &AppHandle,
     flow_id: Option<String>,
-    run_id: Option<u32>,
+    _run_id: Option<u32>,
 ) -> Result<automation::flows::Flow, String> {
     if let Some(id) = flow_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         automation::flows::flow(app, id).ok_or_else(|| "Flow not found.".to_string())
-    } else if let Some(rid) = run_id {
-        automation::agent::flow_for_export(rid)
     } else {
         Err("Choose a flow or run to export.".into())
     }
-}
-
-#[tauri::command]
-fn agent_stop_children(app: AppHandle, parent_id: u32) -> usize {
-    automation::agent::stop_children(&app, parent_id)
-}
-
-#[tauri::command]
-fn agent_steer_helpers(app: AppHandle, parent_id: u32, text: String) -> usize {
-    automation::agent::steer_helpers(&app, parent_id, &text)
-}
-
-#[tauri::command]
-async fn agent_start_arena(
-    app: AppHandle,
-    tab_id: u32,
-    goal: String,
-    entries: Vec<automation::agent::ArenaEntry>,
-    mode: String,
-    options: Option<automation::agent::StartOptions>,
-) -> Result<automation::agent::ArenaSession, String> {
-    blocking(move || automation::agent::start_arena(&app, tab_id, &goal, entries, &mode, options))
-        .await
-}
-
-#[tauri::command]
-fn agent_stop_arena(app: AppHandle, arena_id: String) -> usize {
-    automation::agent::stop_arena(&app, &arena_id)
-}
-
-#[tauri::command]
-fn agent_pick_arena_winner(
-    app: AppHandle,
-    arena_id: String,
-    winner_run_id: u32,
-    close_losers: bool,
-) -> Result<(), String> {
-    automation::agent::pick_arena_winner(&app, &arena_id, winner_run_id, close_losers)
-}
-
-#[tauri::command]
-async fn list_ai_models_for_provider(
-    app: AppHandle,
-    provider: String,
-) -> Result<Vec<String>, String> {
-    blocking(move || ai::list_models_for_provider(&app, &provider)).await
-}
-
-#[tauri::command]
-fn agent_eval_list(app: AppHandle) -> Vec<automation::agent::evals::EvalSuite> {
-    automation::agent::evals::list_suites(&app)
-}
-
-#[tauri::command]
-fn agent_eval_save_suite(
-    app: AppHandle,
-    suite: automation::agent::evals::EvalSuite,
-) -> Result<automation::agent::evals::EvalSuite, String> {
-    automation::agent::evals::save_suite(&app, suite)
-}
-
-#[tauri::command]
-fn agent_eval_delete_suite(app: AppHandle, id: String) -> Result<bool, String> {
-    automation::agent::evals::delete_suite(&app, &id)
-}
-
-#[tauri::command]
-fn agent_eval_promote_run(
-    app: AppHandle,
-    run_id: u32,
-    suite_id: String,
-) -> Result<automation::agent::evals::EvalSuite, String> {
-    automation::agent::evals::promote_run_to_case(&app, run_id, &suite_id)
-}
-
-#[tauri::command]
-fn agent_eval_start(
-    app: AppHandle,
-    suite_id: String,
-    targets: Vec<ai::ModelTarget>,
-) -> Result<automation::agent::evals::EvalRun, String> {
-    automation::agent::evals::start_eval_run(&app, &suite_id, targets)
-}
-
-#[tauri::command]
-fn agent_eval_stop(app: AppHandle, eval_run_id: String) -> Result<(), String> {
-    automation::agent::evals::stop_eval_run(&app, &eval_run_id)
-}
-
-#[tauri::command]
-fn agent_eval_results(
-    app: AppHandle,
-    suite_id: Option<String>,
-) -> Vec<automation::agent::evals::EvalRun> {
-    automation::agent::evals::list_eval_runs(&app, suite_id.as_deref())
-}
-
-#[tauri::command]
-fn agent_promote_schedule(
-    app: AppHandle,
-    run_id: u32,
-    request: automation::flows::SchedulePromotionRequest,
-) -> Result<automation::flows::Flow, String> {
-    automation::agent::promote_schedule(&app, run_id, request)
 }
 
 #[tauri::command]
@@ -3200,91 +2809,6 @@ async fn playbook_import_commit(
         automation::playbook_io::import_commit(&app, bundle, variable_overrides, enable_triggers)
     })
     .await
-}
-
-#[tauri::command]
-fn agent_stop(app: AppHandle, run_id: u32) {
-    automation::agent::stop(&app, run_id);
-}
-
-#[tauri::command]
-fn agent_stop_desktop(app: AppHandle) -> bool {
-    automation::agent::stop_desktop(&app)
-}
-
-#[tauri::command]
-fn agent_answer(app: AppHandle, run_id: u32, approval_id: u32, allow: bool) {
-    automation::agent::answer(&app, run_id, approval_id, allow);
-}
-
-#[tauri::command]
-fn agent_answer_dialog(
-    app: AppHandle,
-    run_id: u32,
-    accept: bool,
-    text: Option<String>,
-) -> Result<(), String> {
-    let tab = automation::agent::run_tab(run_id).ok_or("That run was removed.")?;
-    automation::dialog::answer(&app, tab, accept, text.as_deref().unwrap_or(""))
-}
-
-#[tauri::command]
-fn agent_reply(
-    app: AppHandle,
-    run_id: u32,
-    text: String,
-    attachments: Option<Vec<automation::agent::AgentAttachment>>,
-) -> Result<(), String> {
-    automation::agent::reply(&app, run_id, &text, attachments.as_deref().unwrap_or(&[]))
-}
-
-#[tauri::command]
-fn agent_edit_message(
-    app: AppHandle,
-    run_id: u32,
-    step_index: Option<u32>,
-    text: String,
-) -> Result<(), String> {
-    automation::agent::edit_message(&app, run_id, step_index, &text)
-}
-
-#[tauri::command]
-fn read_attachment_file(path: String) -> Result<automation::agent::AgentAttachment, String> {
-    automation::agent::read_attachment_file(&path)
-}
-
-#[tauri::command]
-fn agent_take_over(app: AppHandle, run_id: u32) {
-    automation::agent::take_over(&app, run_id);
-}
-
-#[tauri::command]
-fn agent_resume(app: AppHandle, run_id: u32) {
-    automation::agent::resume(&app, run_id);
-}
-
-#[tauri::command]
-fn agent_runs() -> Vec<automation::agent::AgentRun> {
-    automation::agent::runs()
-}
-
-#[tauri::command]
-fn agent_clear(app: AppHandle) {
-    automation::agent::clear(&app);
-}
-
-#[tauri::command]
-async fn agent_show_tab(app: AppHandle, tab_id: u32) -> Result<(), String> {
-    tabs::unshelve(&app, tab_id)
-}
-
-#[tauri::command]
-async fn toggle_agent_panel(
-    app: AppHandle,
-    window: Window,
-    open: Option<bool>,
-) -> Result<bool, String> {
-    automation::panel::toggle(&app, &browser_window(&window), open)
 }
 
 #[tauri::command]
@@ -3386,17 +2910,6 @@ async fn console_pick(app: AppHandle, tab_id: u32, enabled: bool) -> Result<bool
 }
 
 #[tauri::command]
-async fn resize_agent_panel(app: AppHandle, window: Window) -> Result<(), String> {
-    let window = browser_window(&window);
-    blocking(move || automation::panel::track_resize(&app, &window)).await
-}
-
-#[tauri::command]
-async fn set_agent_panel_width(app: AppHandle, window: Window, width: f64) -> Result<(), String> {
-    automation::panel::set_width(&app, &browser_window(&window), tabs::AGENT_PANEL_ID, width)
-}
-
-#[tauri::command]
 async fn collapse_side_panel(
     app: AppHandle,
     window: Window,
@@ -3442,9 +2955,6 @@ async fn set_side_panel_edge(
     id: String,
     side: String,
 ) -> Result<(), String> {
-    if id == tabs::AGENT_PANEL_ID {
-        return automation::panel::set_agent_edge(&app, &browser_window(&window), &side);
-    }
     let Some(extension_id) = tabs::extension_id_of(&id).map(str::to_string) else {
         return Err("That panel stays on its edge.".into());
     };
@@ -3509,15 +3019,6 @@ fn clear_automation_secret(app: AppHandle, name: String) -> Result<Vec<String>, 
 
 // MCP server.
 
-#[tauri::command]
-fn mcp_status(app: AppHandle) -> automation::mcp::McpStatus {
-    automation::mcp::status(&app)
-}
-
-#[tauri::command]
-fn regenerate_mcp_token(app: AppHandle) -> Result<automation::mcp::McpStatus, String> {
-    automation::mcp::regenerate_token(&app)
-}
 
 // Flows and the recorder. Runs work on their own threads.
 
@@ -3762,9 +3263,13 @@ pub fn run() {
     debug::stderr::capture();
     system::read_args();
     profiles::read_args();
-    let mut context = tauri::generate_context!();
+    let context = tauri::generate_context!();
     #[cfg(all(windows, debug_assertions))]
-    separate_dev_instance(&mut context);
+    let context = {
+        let mut context = context;
+        separate_dev_instance(&mut context);
+        context
+    };
     tauri::Builder::default()
         // Before the dialog plugin, so its alert/confirm replacement is ignored.
         .plugin(page_dialogs::init())
@@ -3841,7 +3346,6 @@ pub fn run() {
             #[cfg(debug_assertions)]
             crate::debug::performance::mark("system");
             if !guest::minimal() {
-                automation::desktop_hud::start(&handle);
             }
             update::start(&handle);
             #[cfg(debug_assertions)]
@@ -3855,12 +3359,6 @@ pub fn run() {
                     #[cfg(debug_assertions)]
                     crate::debug::performance::mark("extension_store");
                 }
-                automation::agent::init(&handle);
-                #[cfg(debug_assertions)]
-                crate::debug::performance::mark("automation::agent");
-                automation::mcp::init(&handle);
-                #[cfg(debug_assertions)]
-                crate::debug::performance::mark("automation::mcp");
                 automation::scheduler::init(&handle);
                 #[cfg(debug_assertions)]
                 crate::debug::performance::mark("automation::scheduler");
@@ -4402,72 +3900,11 @@ pub fn run() {
             set_profile_icon_color,
             pin_profile_taskbar,
             unpin_profile_taskbar,
-            agent_start,
-            agent_continue,
-            read_attachment_file,
-            agent_set_autonomy,
-            agent_set_access,
-            list_desktop_windows,
-            list_desktop_programs,
-            agent_update_plan,
-            agent_allow_risk,
-            agent_cockpit,
-            agent_delete_run,
-            agent_run,
-            agent_save_flow,
-            agent_memory,
-            agent_memory_save,
-            agent_memory_delete,
-            agent_rate_step,
-            agent_set_run_gold,
-            agent_preview_prompt_context,
-            agent_pick_target,
-            agent_set_assertions,
-            agent_run_assertions,
-            agent_draft_playbook,
-            agent_promote_playbook,
-            agent_capture_diagnostics,
-            agent_audit_log,
-            agent_fork_run,
-            agent_demo_start,
-            agent_demo_stop,
-            agent_demo_current,
-            agent_training_summary,
-            agent_list_preferences,
-            agent_delete_preference,
-            agent_preview_scrub,
-            agent_export_dataset,
-            agent_export_finetune_bundle,
-            agent_stop_children,
-            agent_steer_helpers,
-            agent_start_arena,
-            agent_stop_arena,
-            agent_pick_arena_winner,
-            agent_eval_list,
-            agent_eval_save_suite,
-            agent_eval_delete_suite,
-            agent_eval_promote_run,
-            agent_eval_start,
-            agent_eval_stop,
-            agent_eval_results,
-            agent_promote_schedule,
             preview_cron_times,
             playbook_export_preview,
             playbook_export,
             playbook_import_preview,
             playbook_import_commit,
-            agent_stop,
-            agent_stop_desktop,
-            agent_answer,
-            agent_answer_dialog,
-            agent_reply,
-            agent_edit_message,
-            agent_take_over,
-            agent_resume,
-            agent_runs,
-            agent_clear,
-            agent_show_tab,
-            toggle_agent_panel,
             toggle_automation_panel,
             toggle_scripting_panel,
             open_scripting_window,
@@ -4482,8 +3919,6 @@ pub fn run() {
             console_json,
             console_reveal,
             console_pick,
-            resize_agent_panel,
-            set_agent_panel_width,
             collapse_side_panel,
             close_side_panel,
             pin_side_panel,
@@ -4495,8 +3930,6 @@ pub fn run() {
             automation_secret_names,
             set_automation_secret,
             clear_automation_secret,
-            mcp_status,
-            regenerate_mcp_token,
             automations_snapshot,
             save_flow,
             delete_flow,

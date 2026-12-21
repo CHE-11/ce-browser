@@ -1,7 +1,7 @@
 import type { SettingsSectionProps } from "../../SettingsControls";
 import { AdBlockSection } from "./AdBlockSection";
 import { AiSection } from "./AiSection";
-import { AutomationSection, McpSection } from "./AutomationSection";
+import { AutomationSection } from "./AutomationSection";
 import { ShoppingSection } from "./ShoppingSection";
 import { TranslateSection } from "./TranslateSection";
 import { PrintToPDfSsection } from "./PrintToPDfSsection";
@@ -12,7 +12,6 @@ export function ToolsSection(props: SettingsSectionProps) {
       <AdBlockSection {...props} />
       <AiSection {...props} />
       <AutomationSection {...props} />
-      <McpSection {...props} />
       <ShoppingSection {...props} />
       <TranslateSection {...props} />
       <PrintToPDfSsection {...props} />

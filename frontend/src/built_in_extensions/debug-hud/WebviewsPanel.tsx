@@ -18,7 +18,6 @@ const KIND_TONE: Record<string, string> = {
   popup: "bg-violet-500/15 text-violet-300",
   extpopup: "bg-violet-500/15 text-violet-300",
   devtools: "bg-amber-500/15 text-amber-300",
-  agent: "bg-pink-500/15 text-pink-300",
   peek: "bg-cyan-500/15 text-cyan-300",
   debug: "bg-zinc-700/60 text-zinc-300",
 };

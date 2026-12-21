@@ -6,7 +6,7 @@ import { EmptyState } from "@/components/EmptyState";
 import { copyDataset, datasetToBoard, deleteDataset, exportDataset, extractCrawl, extractPick, getDataset, renameDataset } from "@/lib/browser-client";
 import { cn } from "@/lib/cn";
 import { focusRow } from "@/lib/focus-ring";
-import { inputClassName } from "@/built_in_extensions/agent/agent-styles";
+import { inputClassName } from "@/built_in_extensions/automation/styles";
 import { formatWhen } from "./flow-model";
 
 const PREVIEW_ROWS = 200;

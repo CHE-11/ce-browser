@@ -12,7 +12,7 @@ pub struct DebugWebview {
     pub label: String,
     /// Label of the native window that hosts it.
     pub window: String,
-    /// `ui`, `tab`, `popup`, `extpopup`, `devtools`, `agent`, `peek`, `script`, `debug` or `other`.
+    /// `ui`, `tab`, `popup`, `extpopup`, `devtools`, `peek`, `script`, `debug` or `other`.
     pub kind: String,
     pub tab_id: Option<u32>,
     pub url: String,
@@ -32,14 +32,13 @@ pub struct DebugWebview {
 }
 
 pub fn kind_of(label: &str) -> &'static str {
-    const PREFIXES: [(&str, &str); 10] = [
+    const PREFIXES: [(&str, &str); 9] = [
         ("ui-", "ui"),
         ("tab-", "tab"),
         ("popup-", "popup"),
         ("extpopup-", "extpopup"),
         ("devtools-", "devtools"),
         ("inspect-", "devtools"),
-        ("agent-", "agent"),
         ("peek-", "peek"),
         ("script-", "script"),
         ("debug-", "debug"),
@@ -60,7 +59,7 @@ pub fn tab_id(label: &str) -> Option<u32> {
 
 fn rank(kind: &str) -> usize {
     [
-        "ui", "tab", "devtools", "agent", "peek", "popup", "extpopup", "script", "debug",
+        "ui", "tab", "devtools", "peek", "popup", "extpopup", "script", "debug",
     ]
     .iter()
     .position(|item| *item == kind)
@@ -133,7 +132,6 @@ mod tests {
         assert_eq!(kind_of("popup-main-0"), "popup");
         assert_eq!(kind_of("extpopup-main"), "extpopup");
         assert_eq!(kind_of("devtools-main"), "devtools");
-        assert_eq!(kind_of("agent-main"), "agent");
         assert_eq!(kind_of("peek-frame-1"), "peek");
         assert_eq!(kind_of("script-3"), "script");
         assert_eq!(kind_of("debug-main"), "debug");

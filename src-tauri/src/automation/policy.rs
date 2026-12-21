@@ -20,8 +20,6 @@ pub enum Risk {
     Upload,
     /// Running a script in the page.
     Script,
-    /// Using the mouse and keyboard outside the browser. Always asks once per run.
-    Desktop,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -37,37 +35,6 @@ impl Verdict {
             prompt: prompt.into(),
             risk,
         }
-    }
-}
-
-pub const AUTONOMY_LEVELS: [&str; 3] = ["ask", "auto", "full"];
-
-/// `ask`, `auto` or `full`. Anything else is `ask`.
-pub fn autonomy(value: &str) -> &'static str {
-    AUTONOMY_LEVELS
-        .into_iter()
-        .find(|level| *level == value.trim())
-        .unwrap_or("ask")
-}
-
-fn autonomy_rank(value: &str) -> usize {
-    AUTONOMY_LEVELS
-        .iter()
-        .position(|level| *level == autonomy(value))
-        .unwrap_or(0)
-}
-
-/// The lower of two autonomy levels, so a helper never gets more freedom than its parent.
-pub fn lower_autonomy(a: &str, b: &str) -> &'static str {
-    AUTONOMY_LEVELS[autonomy_rank(a).min(autonomy_rank(b))]
-}
-
-/// Whether a run at `level` goes ahead without asking about `risk`. Payments and uploads always ask.
-pub fn autonomy_allows(level: &str, risk: Risk) -> bool {
-    match autonomy(level) {
-        "full" => !matches!(risk, Risk::Payment | Risk::Upload | Risk::Desktop),
-        "auto" => matches!(risk, Risk::Open | Risk::Send),
-        _ => false,
     }
 }
 
@@ -398,22 +365,6 @@ mod tests {
             Verdict::Block(_)
         ));
         assert_eq!(page(&settings, "ce://newtab"), Verdict::Allow);
-    }
-
-    #[test]
-    fn autonomy_levels_skip_some_questions() {
-        assert!(!autonomy_allows("ask", Risk::Open));
-        assert!(autonomy_allows("auto", Risk::Send));
-        assert!(!autonomy_allows("auto", Risk::Destructive));
-        assert!(autonomy_allows("full", Risk::Destructive));
-        assert!(autonomy_allows("full", Risk::Script));
-        assert!(!autonomy_allows("full", Risk::Payment));
-        assert!(!autonomy_allows("full", Risk::Upload));
-        assert!(!autonomy_allows("full", Risk::Desktop));
-        assert!(!autonomy_allows("reckless", Risk::Open));
-        assert_eq!(autonomy("bogus"), "ask");
-        assert_eq!(lower_autonomy("full", "auto"), "auto");
-        assert_eq!(lower_autonomy("ask", "full"), "ask");
     }
 
     #[test]

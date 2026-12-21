@@ -19,7 +19,6 @@ import { cn } from "@/lib/cn";
 import { focusRing } from "@/lib/focus-ring";
 import { useAppearanceState, useScripting, useTabs } from "@/lib/use-browser";
 import { pageAddress, siteKey } from "../page-controls/site";
-import { receiveScriptDraft } from "@/lib/scripting-draft";
 import { compileSource } from "./compile";
 import { ScriptingConsole, type ConsoleLine } from "./ScriptingConsole";
 import { ScriptingEditor, type ScriptingEditorHandle } from "./ScriptingEditor";
@@ -125,7 +124,6 @@ export function ScriptingPanelPage() {
   const runTab = useRef(0);
   const stopRequested = useRef(false);
   const [draft, setDraft] = useState<PageScript | null>(null);
-  const [previousDraft, setPreviousDraft] = useState<PageScript | null>(null);
   const [lines, setLines] = useState<ConsoleLine[]>([]);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
@@ -166,14 +164,6 @@ export function ScriptingPanelPage() {
     });
   }, [domain, address, scripts]);
 
-  useEffect(() => {
-    if (!tabs.loaded || getCurrentWindow().label === "popup-scripting") return;
-    return receiveScriptDraft((source) => {
-      if (draft && (draft.source || draft.name)) setPreviousDraft(draft);
-      setDraft({ ...blank(domain, address), name: "Agent script", source });
-      setStatus(domain ? "Unsaved agent script" : "Open a website to run or save this script.");
-    });
-  }, [tabs.loaded, domain, address, draft]);
 
   useEffect(() => {
     if (!draft?.id || !file) {
@@ -676,14 +666,6 @@ export function ScriptingPanelPage() {
         </div>
       </div>
       <footer id="scripting-statusbar" className="flex h-7 shrink-0 items-center gap-4 border-t border-zinc-800 bg-zinc-950 px-3 text-[11px] text-zinc-400">
-        {previousDraft && previousDraft.domain === domain && (
-          <Button id="scripting-restore" size="xs" variant="ghost" onClick={() => {
-            select(previousDraft);
-            setPreviousDraft(null);
-          }}>
-            Restore previous draft
-          </Button>
-        )}
         <span
           id="scripting-statusbar-message"
           className={cn(

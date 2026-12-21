@@ -6,6 +6,7 @@
 
 mod hud;
 mod outline;
+#[cfg(debug_assertions)]
 mod passage;
 #[cfg(debug_assertions)]
 pub(crate) mod performance;
@@ -259,6 +260,7 @@ pub fn init(app: &AppHandle) {
     if APP.set(app.clone()).is_err() {
         return;
     }
+    #[cfg(debug_assertions)]
     if tauri::is_dev() {
         passage::start(app);
     }

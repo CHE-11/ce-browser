@@ -3,7 +3,7 @@ import type { FlowTrigger, FlowTriggerKind } from "@type/browser";
 import { IconButton } from "@/components/IconButton";
 import { Toggle } from "@/components/Toggle";
 import { cn } from "@/lib/cn";
-import { inputClassName } from "@/built_in_extensions/agent/agent-styles";
+import { inputClassName } from "@/built_in_extensions/automation/styles";
 import { TRIGGER_KINDS, WEEKDAYS, blankTrigger } from "./flow-model";
 
 type TriggerListProps = {

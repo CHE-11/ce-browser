@@ -89,7 +89,7 @@ export const PROFILE_COPY_CHOICES: {
   },
   {
     id: "ai",
-    label: "AI/Agent",
+    label: "AI providers",
     hint: "Provider, endpoint, and model, plus the saved API key.",
   },
   {
@@ -130,7 +130,7 @@ export const PROFILE_COPY_CHOICES: {
   {
     id: "automation",
     label: "Automation",
-    hint: "Agent and MCP settings, recorded flows, schedules, and datasets.",
+    hint: "Recorded flows, schedules, and datasets.",
   },
   {
     id: "print",

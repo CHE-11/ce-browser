@@ -5,7 +5,7 @@ import { Button } from "@/components/Button";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "@/components/ContextMenu";
 import { IconButton } from "@/components/IconButton";
 import { cn } from "@/lib/cn";
-import { inputClassName } from "@/built_in_extensions/agent/agent-styles";
+import { inputClassName } from "@/built_in_extensions/automation/styles";
 import { formatWhen, statusTone, untilText } from "./flow-model";
 
 export type EditorMenuAction = "duplicate" | "export" | "playwright" | "delete";

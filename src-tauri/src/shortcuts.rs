@@ -53,7 +53,6 @@ pub enum Action {
     TabSwitcher(isize),
     /// The first half of a two-key shortcut. The key is swallowed.
     ChordWait,
-    AgentPanel,
     /// Starts recording a flow in the active tab, or stops and saves the recording.
     RecordFlow,
     /// Runs the flow bound to this hotkey slot, 1 to 9.
@@ -275,7 +274,6 @@ pub fn run(app: &AppHandle, action: Action) -> Result<(), String> {
             None => Ok(()),
         },
         Action::ChordWait => Ok(()),
-        Action::AgentPanel => crate::automation::panel::toggle(app, &window, None).map(|_| ()),
         Action::RecordFlow => match active {
             Some(id) => crate::automation::recorder::toggle(app, id),
             None => Ok(()),
@@ -328,7 +326,7 @@ fn category_of(action: &str) -> &'static str {
     if action.starts_with("workspace-") {
         return "Workspaces";
     }
-    if action.starts_with("flow-") || action == "agent-panel" || action == "record-flow" {
+    if action.starts_with("flow-") || action == "record-flow" {
         return "Automation";
     }
     match action {
@@ -638,7 +636,6 @@ fn action_from(action: &str) -> Option<Action> {
         "sleep-other-tabs" => Action::SleepOtherTabs,
         "tab-switcher" => Action::TabSwitcher(1),
         "tab-switcher-back" => Action::TabSwitcher(-1),
-        "agent-panel" => Action::AgentPanel,
         "record-flow" => Action::RecordFlow,
         "debug-hud" => Action::DebugHud,
         "console" => Action::Console,
@@ -738,7 +735,6 @@ pub fn defaults() -> Vec<ShortcutBinding> {
             &format!("ctrl+alt+{}", index + 1),
         ));
     }
-    rows.push(bind("agent-panel", "Agent panel", "ctrl+shift+y"));
     rows.push(bind("record-flow", "Record a flow, or stop recording", ""));
     for slot in 1..=9 {
         rows.push(bind(

@@ -5,7 +5,7 @@ import { PopupFrame } from "@/components/PopupFrame";
 import { closePopup, setPopupPinned } from "@/lib/browser-client";
 import { cn } from "@/lib/cn";
 import { useTabs } from "@/lib/use-browser";
-import { openAiSettings } from "../agent/AgentHeader";
+import { openAiSettings } from "@/lib/ai/openAiSettings";
 import { PopoverHeader, Segmented } from "../PopoverParts";
 import { FORMALITY_OPTIONS, FORMAT_OPTIONS } from "./presets";
 import { ModelPicker } from "@/components/ModelPicker";

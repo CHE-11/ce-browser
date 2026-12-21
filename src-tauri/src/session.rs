@@ -416,11 +416,11 @@ mod tests {
     #[test]
     fn a_tab_stores_its_own_panels() {
         let file: SessionFile = serde_json::from_str(
-            r#"{"tabs":[{"url":"https://a.example","sidePanels":[{"id":"scripting","title":"Scripting","edge":"right","width":480,"collapsed":false}]}],"sidePanels":[{"id":"agent","title":"Agent","edge":"right","width":360,"collapsed":false}]}"#,
+            r#"{"tabs":[{"url":"https://a.example","sidePanels":[{"id":"scripting","title":"Scripting","edge":"right","width":480,"collapsed":false}]}],"sidePanels":[{"id":"automations","title":"Automations","edge":"right","width":360,"collapsed":false}]}"#,
         )
         .expect("session parse");
         assert_eq!(file.tabs[0].side_panels[0].id, "scripting");
-        assert_eq!(file.side_panels[0].id, "agent");
+        assert_eq!(file.side_panels[0].id, "automations");
     }
 
     #[test]

@@ -453,7 +453,6 @@ pub fn sanitize_flow_with_vault(
         step.extra.clear();
 
         if step.kind == "autofillPassword"
-            || step.access.as_ref().is_some_and(|a| a.password_autofill)
         {
             requires_password_autofill = true;
         }
@@ -664,7 +663,7 @@ fn collect_capability_warnings(bundle: &PlaybookBundle, flow: &Flow) -> Vec<Stri
         .unwrap_or(false)
         || flow.allow_password_autofill
         || flow.steps.iter().any(|s| {
-            s.kind == "autofillPassword" || s.access.as_ref().is_some_and(|a| a.password_autofill)
+            s.kind == "autofillPassword"
         });
     if requires_autofill {
         warnings
@@ -673,26 +672,19 @@ fn collect_capability_warnings(bundle: &PlaybookBundle, flow: &Flow) -> Vec<Stri
     if flow
         .steps
         .iter()
-        .any(|s| s.access.as_ref().is_some_and(|a| a.scripts))
+        .any(|s| s.kind.starts_with("desktop"))
     {
-        warnings.push("scripts: Allows executing JavaScript inside pages.".into());
+        warnings.push("desktop: Unsupported desktop action.".into());
     }
     if flow
         .steps
         .iter()
-        .any(|s| s.kind.starts_with("desktop") || s.access.as_ref().is_some_and(|a| a.desktop))
-    {
-        warnings.push("desktop: Uses mouse/keyboard automation outside the browser.".into());
-    }
-    if flow
-        .steps
-        .iter()
-        .any(|s| s.kind == "upload" || s.access.as_ref().is_some_and(|a| a.files))
+        .any(|s| s.kind == "upload")
     {
         warnings.push("upload: Uploads local files to web pages.".into());
     }
     if flow.steps.iter().any(|s| s.kind == "ai") {
-        warnings.push("ai: Runs autonomous AI agent steps.".into());
+        warnings.push("ai: Unsupported AI step.".into());
     }
     warnings
 }

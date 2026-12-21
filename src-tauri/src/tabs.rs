@@ -222,8 +222,6 @@ pub struct WindowTabs {
     pub peek_url: Option<String>,
     /// Set while the page view is a fixed CSS size. Empty uses the whole page area.
     pub viewport: Option<PageViewport>,
-    /// The agent panel is in the dock, including while its rail is collapsed.
-    pub agent_panel: bool,
     /// The automations panel is in the dock, including while its rail is collapsed.
     pub automation_panel: bool,
     /// The scripting panel is in the dock, including while its rail is collapsed.
@@ -477,7 +475,6 @@ impl DevtoolsState {
 pub enum SidePanel {
     #[allow(dead_code)]
     None,
-    Agent,
     Automations,
     Scripting,
     Console,
@@ -487,7 +484,6 @@ pub enum SidePanel {
     Host,
 }
 
-pub const AGENT_PANEL_ID: &str = "agent";
 pub const AUTOMATIONS_PANEL_ID: &str = "automations";
 pub const SCRIPTING_PANEL_ID: &str = "scripting";
 pub const CONSOLE_PANEL_ID: &str = "console";
@@ -504,7 +500,6 @@ pub const PANEL_PAGE_MIN: f64 = 320.0;
 impl SidePanel {
     pub fn dock_id(self) -> &'static str {
         match self {
-            Self::Agent => AGENT_PANEL_ID,
             Self::Automations => AUTOMATIONS_PANEL_ID,
             Self::Scripting => SCRIPTING_PANEL_ID,
             Self::Console => CONSOLE_PANEL_ID,
@@ -515,7 +510,6 @@ impl SidePanel {
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::Agent => "Agent",
             Self::Automations => "Automations",
             Self::Scripting => "Scripting",
             Self::Console => "Console",
@@ -1090,7 +1084,6 @@ impl TabsState {
                         devtools: published_devtools(chrome),
                         peek_url: None,
                         viewport: published_viewport(chrome),
-                        agent_panel: dock_contains_id(&panels, AGENT_PANEL_ID),
                         automation_panel: dock_contains_id(&panels, AUTOMATIONS_PANEL_ID),
                         scripting_panel: dock_contains_id(&panels, SCRIPTING_PANEL_ID),
                         console_panel: dock_contains_id(&panels, CONSOLE_PANEL_ID),
@@ -8789,12 +8782,7 @@ fn page_rect(app: &AppHandle, window_label: &str) -> (PhysicalPosition<i32>, Phy
     )
 }
 
-pub const AGENT_PANEL_PREFIX: &str = "agent-";
 pub const AUTOMATION_PANEL_PREFIX: &str = "automations-";
-
-pub fn agent_panel_label(window: &str) -> String {
-    format!("{AGENT_PANEL_PREFIX}{window}")
-}
 
 pub fn automation_panel_label(window: &str) -> String {
     format!("{AUTOMATION_PANEL_PREFIX}{window}")
@@ -8861,7 +8849,6 @@ fn dock_contains_id(panels: &[DockEntry], id: &str) -> bool {
 
 fn fallback_title(id: &str) -> String {
     match id {
-        AGENT_PANEL_ID => "Agent".to_string(),
         AUTOMATIONS_PANEL_ID => "Automations".to_string(),
         SCRIPTING_PANEL_ID => "Scripting".to_string(),
         CONSOLE_PANEL_ID => "Console".to_string(),
@@ -9373,7 +9360,6 @@ pub fn open_host_panel(
 
 fn panel_view_label(window: &str, id: &str) -> Option<String> {
     match id {
-        AGENT_PANEL_ID => Some(agent_panel_label(window)),
         AUTOMATIONS_PANEL_ID => Some(automation_panel_label(window)),
         SCRIPTING_PANEL_ID => Some(scripting_panel_label(window)),
         CONSOLE_PANEL_ID => Some(console_panel_label(window)),
@@ -9467,7 +9453,6 @@ fn split_panel_view_label(label: &str) -> Option<(String, String)> {
     }
     for (prefix, id) in [
         (AUTOMATION_PANEL_PREFIX, AUTOMATIONS_PANEL_ID),
-        (AGENT_PANEL_PREFIX, AGENT_PANEL_ID),
         (SCRIPTING_PANEL_PREFIX, SCRIPTING_PANEL_ID),
         (CONSOLE_PANEL_PREFIX, CONSOLE_PANEL_ID),
         (SHOPPING_PANEL_PREFIX, SHOPPING_PANEL_ID),
@@ -9602,7 +9587,6 @@ fn place_panel_view(
 
 fn park_closed_panels(app: &AppHandle, window: &str, placed: &HashSet<String>) {
     for label in [
-        agent_panel_label(window),
         automation_panel_label(window),
         scripting_panel_label(window),
         console_panel_label(window),
@@ -9657,11 +9641,6 @@ fn note_flat_panel(label: &str) {
     }
     *last = label.to_string();
     eprintln!("panel: {label} is being placed with no height, so the extension cannot draw");
-}
-
-/// Expanded width of the agent panel. Zero while it is closed or collapsed.
-pub fn agent_panel_width(app: &AppHandle, window: &str) -> f64 {
-    dock_panel_width(app, window, AGENT_PANEL_ID)
 }
 
 /// Expanded width of one docked panel. Zero while it is closed or collapsed.
@@ -12168,8 +12147,8 @@ mod tests {
             pinned: false,
         });
         state.tabs[1].panels.push(DockEntry {
-            id: AGENT_PANEL_ID.into(),
-            title: "Agent".into(),
+            id: AUTOMATIONS_PANEL_ID.into(),
+            title: "Automations".into(),
             edge: PanelEdge::Right,
             width: 360.0,
             collapsed: true,
@@ -12181,12 +12160,12 @@ mod tests {
         let showing = state.snapshot();
         assert_eq!(showing.windows[0].side_panels[0].id, SCRIPTING_PANEL_ID);
         assert!(showing.windows[0].scripting_panel);
-        assert!(!showing.windows[0].agent_panel);
+        assert!(!showing.windows[0].automation_panel);
 
         state.windows[0].active = Some(2);
         let showing = state.snapshot();
-        assert_eq!(showing.windows[0].side_panels[0].id, AGENT_PANEL_ID);
-        assert!(showing.windows[0].agent_panel);
+        assert_eq!(showing.windows[0].side_panels[0].id, AUTOMATIONS_PANEL_ID);
+        assert!(showing.windows[0].automation_panel);
         assert!(showing.windows[0].side_panels[0].collapsed);
         assert!(!showing.windows[0].scripting_panel);
         assert_eq!(state.tabs[0].panels[0].id, SCRIPTING_PANEL_ID);

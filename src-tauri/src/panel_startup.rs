@@ -154,7 +154,6 @@ mod tests {
     fn builtins_wait_for_expansion_even_on_a_clean_start() {
         let mut file = SessionFile::default();
         for id in [
-            tabs::AGENT_PANEL_ID,
             tabs::AUTOMATIONS_PANEL_ID,
             tabs::SCRIPTING_PANEL_ID,
             tabs::CONSOLE_PANEL_ID,
@@ -167,7 +166,7 @@ mod tests {
                 ..Default::default()
             });
         }
-        assert_eq!(collapse_panels(&mut file, |_| false), 5);
+        assert_eq!(collapse_panels(&mut file, |_| false), 4);
         assert_eq!(collapse_panels(&mut file, |_| false), 0);
         assert!(file.side_panels.iter().all(|panel| {
             panel.collapsed && panel.pinned && panel.width == 380.0
@@ -179,7 +178,7 @@ mod tests {
         let mut file: SessionFile = serde_json::from_str(
             r#"{"sidePanels":[{"id":"ext:a","width":400}],
                 "tabs":[{"sidePanels":[{"id":"ext:a","pinned":true},
-                {"id":"ext:b"},{"id":"agent"}]}]}"#,
+                {"id":"ext:b"},{"id":"console"}]}]}"#,
         )
         .unwrap();
         assert_eq!(collapse_panels(&mut file, |id| id == "a"), 3);

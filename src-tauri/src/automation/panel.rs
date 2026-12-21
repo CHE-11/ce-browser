@@ -1,11 +1,11 @@
-//! The side column beside the pages. The agent panel and the automations panel share it.
+//! The side column beside the pages. Shared by built-in and extension panels.
 //!
 //! Dragging its left edge calls `track_resize`. The pointer leaves the panel webview as the
 //! column grows, so the drag follows the screen cursor until the mouse button comes up.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, mpsc};
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -18,8 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
 use crate::{paths, settings, tabs, webview2};
 
-/// The agent column stops here. The automations column may grow to half the page instead.
-const AGENT_MAX: f64 = 720.0;
+const FALLBACK_MAX: f64 = 720.0;
 
 struct Drag {
     window: String,
@@ -40,8 +39,6 @@ pub struct ColumnDrag {
     pub edge: tabs::PanelEdge,
     pub min: f64,
     pub max: f64,
-    /// Keep the finished width as the agent panel's saved width.
-    pub remember_agent: bool,
     pub fallback: f64,
 }
 
@@ -62,12 +59,6 @@ impl Drop for ResizeGuard {
             *drag = None;
         }
     }
-}
-
-/// Opens or closes the agent panel in `window`. `open` forces a state. Returns whether it is open.
-/// Other docked panels stay where they are.
-pub fn toggle(app: &AppHandle, window: &str, open: Option<bool>) -> Result<bool, String> {
-    toggle_kind(app, window, tabs::SidePanel::Agent, open, true)
 }
 
 /// Opens or closes the automations panel in `window`. `open` forces a state. Returns whether it is open.
@@ -125,7 +116,7 @@ fn toggle_kind(
             window,
             id,
             kind.title(),
-            builtin_edge(app, kind),
+            tabs::PanelEdge::Right,
             fitted_width(app, window, kind, saved_width(app)),
             min,
             true,
@@ -141,9 +132,6 @@ fn toggle_kind(
 
 fn ensure_kind(app: &AppHandle, window: &str, kind: tabs::SidePanel) -> Result<(), String> {
     match kind {
-        tabs::SidePanel::Agent => {
-            ensure_view(app, window, &tabs::agent_panel_label(window), "agent-panel")
-        }
         tabs::SidePanel::Automations => ensure_view(
             app,
             window,
@@ -174,16 +162,7 @@ fn ensure_kind(app: &AppHandle, window: &str, kind: tabs::SidePanel) -> Result<(
 }
 
 fn saved_width(app: &AppHandle) -> f64 {
-    settings::get(app).agent_panel_width as f64
-}
-
-/// Edge a built-in panel opens on. The agent panel remembers its side; the others stay right.
-fn builtin_edge(app: &AppHandle, kind: tabs::SidePanel) -> tabs::PanelEdge {
-    if kind == tabs::SidePanel::Agent {
-        tabs::parse_panel_edge(&settings::get(app).agent_panel_edge)
-    } else {
-        tabs::PanelEdge::Right
-    }
+    settings::get(app).dock_panel_width as f64
 }
 
 fn edge_name(edge: tabs::PanelEdge) -> &'static str {
@@ -193,39 +172,13 @@ fn edge_name(edge: tabs::PanelEdge) -> &'static str {
     }
 }
 
-/// Panels that may switch edges: the agent panel and extension panels.
 fn edge_movable(id: &str) -> bool {
-    id == tabs::AGENT_PANEL_ID || tabs::extension_id_of(id).is_some()
-}
-
-fn remember_agent_edge(app: &AppHandle, edge: tabs::PanelEdge) {
-    let side = edge_name(edge);
-    let mut current = settings::get(app);
-    if current.agent_panel_edge == side {
-        return;
-    }
-    current.agent_panel_edge = side.to_string();
-    if let Err(error) = settings::save(app, current) {
-        eprintln!("agent panel edge: {error}");
-    }
-}
-
-/// Moves the agent panel to the `left` or `right` edge of the page and remembers that side.
-pub fn set_agent_edge(app: &AppHandle, window: &str, side: &str) -> Result<(), String> {
-    if side != "left" && side != "right" {
-        return Err("The panel side must be left or right.".into());
-    }
-    let edge = tabs::parse_panel_edge(side);
-    remember_agent_edge(app, edge);
-    tabs::set_dock_edge(app, window, tabs::AGENT_PANEL_ID, edge);
-    Ok(())
+    tabs::extension_id_of(id).is_some()
 }
 
 /// Saves a side chosen by dragging, so the panel reopens there.
 fn persist_edge(app: &AppHandle, window: &str, id: &str, edge: tabs::PanelEdge) {
-    if id == tabs::AGENT_PANEL_ID {
-        remember_agent_edge(app, edge);
-    } else if let Some(extension) = tabs::extension_id_of(id) {
+    if let Some(extension) = tabs::extension_id_of(id) {
         if let Err(error) = crate::host_extensions::set_extension_panel_side(
             app,
             window,
@@ -237,7 +190,7 @@ fn persist_edge(app: &AppHandle, window: &str, id: &str, edge: tabs::PanelEdge) 
     }
 }
 
-/// The scripting editor needs more than the agent column's usual width.
+/// The scripting editor needs more than the default column width.
 const SCRIPTING_MIN: f64 = 480.0;
 /// The console keeps object trees readable without covering the page.
 const CONSOLE_MIN: f64 = 420.0;
@@ -248,13 +201,13 @@ const SHOPPING_MIN: f64 = 420.0;
 fn fitted_width(app: &AppHandle, window: &str, kind: tabs::SidePanel, width: f64) -> f64 {
     let others = tabs::other_columns(app, window, kind.dock_id());
     let Some(geom) = geometry(app, window) else {
-        let cap = if wide_column(kind) { 8192.0 } else { AGENT_MAX };
+        let cap = if wide_column(kind) { 8192.0 } else { FALLBACK_MAX };
         return width.clamp(panel_min(kind), cap);
     };
     let span =
         (geom.client - geom.right.max(0.0) - geom.left.max(0.0) - others - tabs::PANEL_PAGE_MIN)
             .max(0.0);
-    let floor = f64::from(settings::AGENT_PANEL_WIDTH_PX.0);
+    let floor = f64::from(settings::DOCK_WIDTH_PX.0);
     let min = panel_min(kind).min(span.max(floor));
     width_for_edge(
         geom.client,
@@ -276,7 +229,7 @@ fn panel_min(kind: tabs::SidePanel) -> f64 {
         tabs::SidePanel::Scripting => SCRIPTING_MIN,
         tabs::SidePanel::Console => CONSOLE_MIN,
         tabs::SidePanel::Shopping => SHOPPING_MIN,
-        _ => f64::from(settings::AGENT_PANEL_WIDTH_PX.0),
+        _ => f64::from(settings::DOCK_WIDTH_PX.0),
     }
 }
 
@@ -295,26 +248,17 @@ fn wide_id(id: &str) -> bool {
 }
 
 /// Automations, scripting, and the console may cover half the area the page and the column share.
-/// The agent panel stays narrower.
 fn column_max(kind: tabs::SidePanel, geom: &Geom) -> f64 {
     column_max_id(kind.dock_id(), geom)
 }
 
 fn column_max_id(id: &str, geom: &Geom) -> f64 {
-    if id == tabs::AGENT_PANEL_ID {
-        return AGENT_MAX;
-    }
     let span = (geom.client - geom.right.max(0.0) - geom.left.max(0.0)).max(0.0);
     if wide_id(id) {
         span * 0.5
     } else {
-        span.max(AGENT_MAX)
+        span.max(FALLBACK_MAX)
     }
-}
-
-/// Follows the left button and resizes the agent panel until the button comes up.
-pub fn track_resize(app: &AppHandle, window: &str) -> Result<(), String> {
-    track_panel_resize(app, window, tabs::AGENT_PANEL_ID)
 }
 
 /// Follows the left button and resizes the docked panel `id`.
@@ -325,7 +269,7 @@ pub fn track_panel_resize(app: &AppHandle, window: &str, id: &str) -> Result<(),
     if entry.collapsed || !entry.resizable {
         return Ok(());
     }
-    let (min, max, remember, fallback) = resize_limits(app, window, id, &entry);
+    let (min, max, fallback) = resize_limits(app, window, id, &entry);
     match track_column(
         app,
         window,
@@ -334,7 +278,6 @@ pub fn track_panel_resize(app: &AppHandle, window: &str, id: &str) -> Result<(),
             edge: entry.edge,
             min,
             max,
-            remember_agent: remember,
             fallback,
         },
     ) {
@@ -349,15 +292,15 @@ fn resize_limits(
     window: &str,
     id: &str,
     entry: &tabs::DockEntry,
-) -> (f64, f64, bool, f64) {
+) -> (f64, f64, f64) {
     if let Some(extension) = tabs::extension_id_of(id) {
         let (min, max, fallback) = crate::host_extensions::extension_panel_limits(app, extension)
             .unwrap_or((entry.min, 8192.0, entry.width));
-        return (min, max.max(min), false, fallback);
+        return (min, max.max(min), fallback);
     }
     let max = geometry(app, window)
         .map(|geom| column_max_id(id, &geom))
-        .unwrap_or(AGENT_MAX);
+        .unwrap_or(FALLBACK_MAX);
     let min = if id == tabs::SCRIPTING_PANEL_ID {
         SCRIPTING_MIN
     } else if id == tabs::CONSOLE_PANEL_ID {
@@ -365,9 +308,9 @@ fn resize_limits(
     } else if id == tabs::SHOPPING_PANEL_ID {
         SHOPPING_MIN
     } else {
-        f64::from(settings::AGENT_PANEL_WIDTH_PX.0)
+        f64::from(settings::DOCK_WIDTH_PX.0)
     };
-    (min, max.max(min), id == tabs::AGENT_PANEL_ID, entry.width)
+    (min, max.max(min), entry.width)
 }
 
 /// Follows the pointer and reorders `id` among the panels on its edge.
@@ -442,62 +385,19 @@ pub fn track_column(app: &AppHandle, window: &str, drag: ColumnDrag) -> Result<f
     while FRAME.load(Ordering::Acquire) && started.elapsed() < Duration::from_millis(500) {
         thread::sleep(Duration::from_millis(4));
     }
-    if drag.remember_agent {
-        let (sender, receiver) = mpsc::channel();
-        let finish = app.clone();
-        app.run_on_main_thread(move || {
-            remember_current(&finish);
-            let _ = sender.send(());
-        })
-        .map_err(|error| error.to_string())?;
-        receiver
-            .recv_timeout(Duration::from_secs(2))
-            .map_err(|_| "The panel resize did not finish.".to_string())?;
-    }
     tabs::emit_tabs(app);
     Ok(tabs::dock_panel_width(app, window, &drag.id))
 }
 
-/// Sets one expanded panel to `width` CSS pixels. The agent panel's width is also saved in settings.
+/// Sets one expanded panel to `width` CSS pixels.
 pub fn set_width(app: &AppHandle, window: &str, id: &str, width: f64) -> Result<(), String> {
     let Some(width) = clamped_width(app, window, id, width) else {
         return Ok(());
     };
-    if let Some(applied) = tabs::resize_dock_panel(app, window, id, width) {
-        if id == tabs::AGENT_PANEL_ID {
-            remember(app, applied);
-        }
+    if tabs::resize_dock_panel(app, window, id, width).is_some() {
         tabs::emit_tabs(app);
     }
     Ok(())
-}
-
-fn remember_current(app: &AppHandle) {
-    let window = {
-        let Ok(drag) = DRAG.lock() else {
-            return;
-        };
-        drag.as_ref().map(|drag| drag.window.clone())
-    };
-    let Some(window) = window else {
-        return;
-    };
-    let width = tabs::dock_panel_width(app, &window, tabs::AGENT_PANEL_ID);
-    if width > 0.0 {
-        remember(app, width);
-    }
-}
-
-fn remember(app: &AppHandle, width: f64) {
-    let width = width.round().clamp(0.0, u32::MAX as f64) as u32;
-    let mut current = settings::get(app);
-    if current.agent_panel_width == width {
-        return;
-    }
-    current.agent_panel_width = width;
-    if let Err(error) = settings::save(app, current) {
-        eprintln!("agent panel width: {error}");
-    }
 }
 
 fn request_frame(app: &AppHandle) {
@@ -679,7 +579,7 @@ fn clamped_width(app: &AppHandle, window: &str, id: &str, width: f64) -> Option<
         geom.right,
         geom.client - geom.right - outer - width,
         0.0,
-        f64::from(settings::AGENT_PANEL_WIDTH_PX.0),
+        f64::from(settings::DOCK_WIDTH_PX.0),
         max,
         tabs::PanelEdge::Right,
         width,
@@ -742,10 +642,10 @@ fn width_beside_pointer(
         right,
         cursor,
         grab,
-        f64::from(settings::AGENT_PANEL_WIDTH_PX.0),
+        f64::from(settings::DOCK_WIDTH_PX.0),
         max,
         tabs::PanelEdge::Right,
-        f64::from(settings::AGENT_PANEL_DEFAULT_WIDTH),
+        f64::from(settings::PANEL_DEFAULT_WIDTH),
         0.0,
         0.0,
     )
@@ -768,17 +668,17 @@ fn width_for_edge(
     let min = if min.is_finite() {
         min.max(0.0)
     } else {
-        f64::from(settings::AGENT_PANEL_WIDTH_PX.0)
+        f64::from(settings::DOCK_WIDTH_PX.0)
     };
     let max = if max.is_finite() {
         max.max(min)
     } else {
-        AGENT_MAX.max(min)
+        FALLBACK_MAX.max(min)
     };
     let fallback = if fallback.is_finite() {
         fallback
     } else {
-        f64::from(settings::AGENT_PANEL_DEFAULT_WIDTH)
+        f64::from(settings::PANEL_DEFAULT_WIDTH)
     };
     if ![client, left, right, cursor, grab]
         .iter()
@@ -934,13 +834,7 @@ pub fn restore_dock(app: &AppHandle, panels: &[tabs::DockRecord]) {
     }
     let entries = panels
         .iter()
-        .filter_map(|record| {
-            let mut entry = entry_from_record(app, record)?;
-            if let Some(kind) = builtin_kind(&record.id) {
-                entry.edge = builtin_edge(app, kind);
-            }
-            Some(entry)
-        })
+        .filter_map(|record| entry_from_record(app, record))
         .collect();
     tabs::restore_active_dock(app, entries);
     tabs::layout(app, tabs::WINDOW);
@@ -1020,7 +914,6 @@ pub fn reveal_active_panels(app: &AppHandle, window: &str) {
 
 fn builtin_kind(id: &str) -> Option<tabs::SidePanel> {
     match id {
-        tabs::AGENT_PANEL_ID => Some(tabs::SidePanel::Agent),
         tabs::AUTOMATIONS_PANEL_ID => Some(tabs::SidePanel::Automations),
         tabs::SCRIPTING_PANEL_ID => Some(tabs::SidePanel::Scripting),
         tabs::CONSOLE_PANEL_ID => Some(tabs::SidePanel::Console),

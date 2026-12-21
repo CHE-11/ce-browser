@@ -1,6 +1,5 @@
 import {
   BookOpen,
-  Bot,
   CircleDot,
   Clapperboard,
   Cookie,
@@ -204,12 +203,6 @@ export const BUILTIN_TOOLS: BuiltinTool[] = [
     name: "Reading",
     description: "Word count, reading time and reading ease.",
     icon: BookOpen,
-  },
-  {
-    id: "agent",
-    name: "Agent",
-    description: "Let AI do a task in the current tab with real clicks and typing.",
-    icon: Bot,
   },
   {
     id: "automations",

@@ -59,10 +59,10 @@ const HEIGHT_REM: (f32, f32) = (1.0, 4.0);
 const OPTIONAL_HEIGHT_REM: (f32, f32) = (0.0, 4.0);
 const MENU_WIDTH_PX: (u32, u32) = (160, 480);
 const PANEL_WIDTH_PX: (u32, u32) = (240, 720);
-/// Docked side column, in CSS pixels. The agent panel stays at most 720 wide when it is open.
+/// Docked side column, in CSS pixels.
 /// The automations panel may use a larger saved width; the window still caps it at half the page.
-pub const AGENT_PANEL_WIDTH_PX: (u32, u32) = (280, 8192);
-pub const AGENT_PANEL_DEFAULT_WIDTH: u32 = 380;
+pub const DOCK_WIDTH_PX: (u32, u32) = (280, 8192);
+pub const PANEL_DEFAULT_WIDTH: u32 = 380;
 /// Height of the bookmark editor's place list, in rem.
 const LIST_HEIGHT_REM: (f32, f32) = (8.0, 64.0);
 const PALETTE_WIDTH_PX: (u32, u32) = (360, 880);
@@ -585,9 +585,6 @@ pub struct BrowserSettings {
     /// Browser UI font. An older file omits this and keeps Segoe UI.
     #[serde(default = "default_ui_font")]
     pub ui_font: String,
-    /// Font for the agent panel and ce://agent. An older file omits this and uses Atkinson Hyperlegible.
-    #[serde(default = "default_agent_font")]
-    pub agent_font: String,
     pub ui_zoom: u32,
     /// Default zoom for websites, as a percent. `ce://` pages stay on the UI size.
     #[serde(default = "default_page_zoom")]
@@ -901,16 +898,10 @@ pub struct BrowserSettings {
     /// Pages that open files of each type inside the browser. Missing means the PDF editor.
     #[serde(default = "default_file_handlers")]
     pub file_handlers: Vec<FileHandler>,
-    /// Width of the docked agent panel, in CSS pixels. An older file omits this and opens at 380.
-    #[serde(default = "default_agent_panel_width")]
-    pub agent_panel_width: u32,
-    /// Edge of the page the docked agent panel sits on: `left` or `right`. Older files open on the right.
-    #[serde(default = "default_agent_panel_edge")]
-    pub agent_panel_edge: String,
-    /// Prompts offered in the agent panel. An older file omits this and gets the summary prompt.
-    #[serde(default = "default_agent_suggestions")]
-    pub agent_suggestions: Vec<String>,
-    /// Hosts the agent will not read, screenshot, or answer about. Also blocked for automation.
+    /// Shared width of built-in panels, in CSS pixels. An older file omits this and opens at 380.
+    #[serde(default = "default_dock_panel_width", alias = "agentPanelWidth")]
+    pub dock_panel_width: u32,
+    /// Hosts blocked for AI and automation.
     #[serde(default)]
     pub ai_blocked_sites: Vec<String>,
     /// Tokens of prompt text sent to the model. Older text is shortened to fit.
@@ -926,7 +917,6 @@ pub struct BrowserSettings {
     pub automation: AutomationSettings,
 }
 
-pub const DEFAULT_MCP_PORT: u16 = 17345;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
@@ -942,39 +932,16 @@ pub struct AutomationSettings {
     pub allowed_sites: Vec<String>,
     /// Hosts automation never touches.
     pub blocked_sites: Vec<String>,
-    /// Send a screenshot with each step. Off sends the text snapshot only.
-    pub screenshots_to_model: bool,
-    pub mcp_enabled: bool,
-    pub mcp_port: u16,
-    /// MCP clients may read pages but not click, type or navigate.
-    pub mcp_read_only: bool,
-    /// MCP clients may run scripts in pages.
-    pub mcp_allow_evaluate: bool,
     /// Scheduled flows and monitors run.
     pub scheduler_enabled: bool,
     /// Scheduled runs wait while the PC is on battery.
     pub pause_on_battery: bool,
-    /// Autonomy new agent runs start with: `ask`, `auto` or `full`.
-    pub default_autonomy: String,
-    /// Helper agents one run may have working at once. Zero turns helpers off.
-    pub max_parallel_agents: u32,
-    /// The agent keeps notes across runs and reads them back.
-    pub agent_memory: bool,
-    /// Show a Windows notification when a background run finishes or needs you.
-    pub agent_notify: bool,
-    /// The agent may run JavaScript in pages.
-    pub agent_allow_script: bool,
-    /// Show the model's reply as it is written.
-    pub stream_replies: bool,
-    /// The agent may use the mouse and keyboard outside the browser. Off by default.
-    pub desktop_control: bool,
     /// Optional default automation profile id per domain host.
     #[serde(default)]
     pub domain_profiles: std::collections::BTreeMap<String, String>,
 }
 
 pub const MAX_AGENT_STEPS: u32 = 500;
-pub const MAX_PARALLEL_AGENTS: u32 = 6;
 
 impl Default for AutomationSettings {
     fn default() -> Self {
@@ -985,20 +952,8 @@ impl Default for AutomationSettings {
             confirm_sensitive: true,
             allowed_sites: Vec::new(),
             blocked_sites: Vec::new(),
-            screenshots_to_model: true,
-            mcp_enabled: false,
-            mcp_port: DEFAULT_MCP_PORT,
-            mcp_read_only: false,
-            mcp_allow_evaluate: false,
             scheduler_enabled: true,
             pause_on_battery: true,
-            default_autonomy: "ask".into(),
-            max_parallel_agents: 3,
-            agent_memory: true,
-            agent_notify: true,
-            agent_allow_script: false,
-            stream_replies: true,
-            desktop_control: false,
             domain_profiles: std::collections::BTreeMap::new(),
         }
     }
@@ -1008,13 +963,6 @@ impl AutomationSettings {
     fn normalize(mut self) -> Self {
         self.agent_model = self.agent_model.trim().chars().take(120).collect();
         self.max_steps = self.max_steps.clamp(5, MAX_AGENT_STEPS);
-        if !matches!(self.default_autonomy.as_str(), "ask" | "auto" | "full") {
-            self.default_autonomy = "ask".into();
-        }
-        self.max_parallel_agents = self.max_parallel_agents.min(MAX_PARALLEL_AGENTS);
-        if self.mcp_port < 1024 {
-            self.mcp_port = DEFAULT_MCP_PORT;
-        }
         self.allowed_sites = automation_hosts(&self.allowed_sites);
         self.blocked_sites = automation_hosts(&self.blocked_sites);
         self
@@ -1072,10 +1020,6 @@ fn default_backdrop() -> String {
 
 fn default_ui_font() -> String {
     "system".into()
-}
-
-fn default_agent_font() -> String {
-    "atkinson".into()
 }
 
 fn default_true() -> bool {
@@ -1178,7 +1122,7 @@ pub fn sleep_site_key(raw: &str) -> String {
 }
 
 impl BrowserSettings {
-    /// Whether the agent may not read, screenshot, or answer about this page.
+    /// Whether AI access to this page is blocked.
     pub fn ai_blocked(&self, url: &str) -> bool {
         let host = sleep_site_key(url);
         !host.is_empty()
@@ -1795,7 +1739,6 @@ impl Default for BrowserSettings {
             theme: "zinc".into(),
             color_mode: "dark".into(),
             ui_font: default_ui_font(),
-            agent_font: default_agent_font(),
             ui_zoom: 100,
             page_zoom: default_page_zoom(),
             sync_folder: String::new(),
@@ -1900,9 +1843,7 @@ impl Default for BrowserSettings {
             last_seen_version: String::new(),
             toast_position: default_toast_position(),
             file_handlers: default_file_handlers(),
-            agent_panel_width: default_agent_panel_width(),
-            agent_panel_edge: default_agent_panel_edge(),
-            agent_suggestions: default_agent_suggestions(),
+            dock_panel_width: default_dock_panel_width(),
             ai_blocked_sites: Vec::new(),
             ai_max_input_tokens: AI_INPUT_TOKENS_DEFAULT,
             ai_max_output_tokens: AI_OUTPUT_TOKENS_DEFAULT,
@@ -1931,9 +1872,6 @@ impl BrowserSettings {
         }
         if !UI_FONTS.contains(&self.ui_font.as_str()) {
             self.ui_font = defaults.ui_font;
-        }
-        if !UI_FONTS.contains(&self.agent_font.as_str()) {
-            self.agent_font = defaults.agent_font;
         }
         if let Some(preset) = self.legacy_bookmark_size.take() {
             let sizes = match preset.as_str() {
@@ -2291,13 +2229,9 @@ impl BrowserSettings {
             self.summon_hotkey = default_hotkey();
         }
         self.adblock = self.adblock.normalize();
-        self.agent_panel_width = self
-            .agent_panel_width
-            .clamp(AGENT_PANEL_WIDTH_PX.0, AGENT_PANEL_WIDTH_PX.1);
-        if self.agent_panel_edge != "left" {
-            self.agent_panel_edge = default_agent_panel_edge();
-        }
-        self.agent_suggestions = clean_agent_suggestions(&self.agent_suggestions);
+        self.dock_panel_width = self
+            .dock_panel_width
+            .clamp(DOCK_WIDTH_PX.0, DOCK_WIDTH_PX.1);
         self.ai_blocked_sites = automation_hosts(&self.ai_blocked_sites);
         self.ai_max_input_tokens = clean_token_limit(
             self.ai_max_input_tokens,
@@ -3242,31 +3176,8 @@ fn default_history_panel_width() -> u32 {
     380
 }
 
-fn default_agent_panel_edge() -> String {
-    "right".into()
-}
-
-fn default_agent_panel_width() -> u32 {
-    AGENT_PANEL_DEFAULT_WIDTH
-}
-
-fn default_agent_suggestions() -> Vec<String> {
-    vec!["Summarize this page and list the key facts".into()]
-}
-
-fn clean_agent_suggestions(items: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
-    for item in items {
-        let text: String = item.trim().chars().take(240).collect();
-        if text.is_empty() || out.iter().any(|kept: &String| kept == &text) {
-            continue;
-        }
-        out.push(text);
-        if out.len() == 12 {
-            break;
-        }
-    }
-    out
+fn default_dock_panel_width() -> u32 {
+    PANEL_DEFAULT_WIDTH
 }
 
 fn default_command_palette_width() -> u32 {
@@ -4178,7 +4089,7 @@ mod tests {
         assert_eq!(loaded.downloads_panel_width, 380);
         assert_eq!(loaded.downloads_icon_size, 2.0);
         assert_eq!(loaded.history_panel_width, 380);
-        assert_eq!(loaded.agent_panel_width, 380);
+        assert_eq!(loaded.dock_panel_width, 380);
         assert_eq!(loaded.command_palette_width, 760);
         assert_eq!(loaded.command_palette_input_height, 3.0);
         assert_eq!(loaded.command_palette_row_height, 2.5);
@@ -4232,36 +4143,15 @@ mod tests {
     }
 
     #[test]
-    fn agent_panel_width_defaults_and_clamps() {
+    fn dock_panel_width_defaults_and_clamps() {
         let missing: super::BrowserSettings = serde_json::from_str("{}").expect("settings parse");
-        assert_eq!(missing.normalize().agent_panel_width, 380);
+        assert_eq!(missing.normalize().dock_panel_width, 380);
         let narrow: super::BrowserSettings =
             serde_json::from_str(r#"{"agentPanelWidth":9}"#).expect("settings parse");
-        assert_eq!(narrow.normalize().agent_panel_width, 280);
+        assert_eq!(narrow.normalize().dock_panel_width, 280);
         let wide: super::BrowserSettings =
-            serde_json::from_str(r#"{"agentPanelWidth":9000}"#).expect("settings parse");
-        assert_eq!(wide.normalize().agent_panel_width, 8192);
-    }
-
-    #[test]
-    fn agent_suggestions_default_when_missing_and_keep_a_saved_list() {
-        let missing: super::BrowserSettings = serde_json::from_str("{}").expect("settings parse");
-        assert_eq!(
-            missing.normalize().agent_suggestions,
-            vec!["Summarize this page and list the key facts".to_string()]
-        );
-        let long = "a".repeat(300);
-        let saved: super::BrowserSettings = serde_json::from_str(&format!(
-            r#"{{"agentSuggestions":["  Find the price  ","","Find the price","{long}"]}}"#
-        ))
-        .expect("settings parse");
-        let saved = saved.normalize();
-        assert_eq!(saved.agent_suggestions[0], "Find the price");
-        assert_eq!(saved.agent_suggestions.len(), 2);
-        assert_eq!(saved.agent_suggestions[1].chars().count(), 240);
-        let empty: super::BrowserSettings =
-            serde_json::from_str(r#"{"agentSuggestions":[]}"#).expect("settings parse");
-        assert!(empty.normalize().agent_suggestions.is_empty());
+            serde_json::from_str(r#"{"dockPanelWidth":9000}"#).expect("settings parse");
+        assert_eq!(wide.normalize().dock_panel_width, 8192);
     }
 
     #[test]
@@ -4606,7 +4496,6 @@ mod tests {
         assert_eq!(loaded.search_engine, "bing");
         assert_eq!(loaded.theme, "nord");
         assert_eq!(loaded.ui_font, "system");
-        assert_eq!(loaded.agent_font, "atkinson");
         assert_eq!(loaded.tab_cycle_order, "strip");
         assert!(loaded.tab_switcher);
         assert_eq!(loaded.window_backdrop, "none");
@@ -4634,19 +4523,6 @@ mod tests {
         let coding: super::BrowserSettings =
             serde_json::from_str(r#"{"uiFont":"martian-mono"}"#).expect("settings parse");
         assert_eq!(coding.normalize().ui_font, "martian-mono");
-    }
-
-    #[test]
-    fn a_missing_agent_font_defaults_to_atkinson_and_an_unknown_one_falls_back() {
-        let missing: super::BrowserSettings =
-            serde_json::from_str(r#"{"theme":"nord"}"#).expect("settings parse");
-        assert_eq!(missing.normalize().agent_font, "atkinson");
-        let unknown: super::BrowserSettings =
-            serde_json::from_str(r#"{"agentFont":"comic-sans"}"#).expect("settings parse");
-        assert_eq!(unknown.normalize().agent_font, "atkinson");
-        let saved: super::BrowserSettings =
-            serde_json::from_str(r#"{"agentFont":"inter"}"#).expect("settings parse");
-        assert_eq!(saved.normalize().agent_font, "inter");
     }
 
     #[test]

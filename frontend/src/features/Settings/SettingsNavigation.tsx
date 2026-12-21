@@ -6,7 +6,7 @@ type SettingsNavSection = {
   title: string;
 };
 
-const TOOL_SECTION_IDS = ["settings-adblock", "settings-ai", "settings-automation", "settings-mcp", "settings-shopping", "settings-translate", "settings-print"] as const;
+const TOOL_SECTION_IDS = ["settings-adblock", "settings-ai", "settings-automation", "settings-shopping", "settings-translate", "settings-print"] as const;
 
 export function SettingsNavigation({ sections, enabled }: { sections: readonly SettingsNavSection[]; enabled: boolean }) {
   const [activeId, setActiveId] = useState<string | undefined>(sections[0]?.id);

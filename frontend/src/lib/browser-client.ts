@@ -7,41 +7,9 @@ import type {
   AdblockStats,
   AdblockElementAction,
   AdblockElementResult,
-  AgentAccess,
-  DesktopProgramRef,
-  DesktopWindowInfo,
-  AgentAttachment,
-  AgentAutonomy,
-  AgentDelta,
-  AgentDemoState,
-  AgentDiagnostics,
-  AgentMemoryItem,
-  AgentPickedTarget,
-  AgentPlanItem,
-  AgentRun,
-  AgentStartOptions,
-  ArenaEntry,
-  ArenaSession,
-  AssertionResult,
-  AssertionSpec,
-  AuditEntry,
-  BundleExportResult,
-  DatasetExportResult,
-  DemoDistillOptions,
-  DistilledDemo,
-  EvalRun,
-  EvalSuite,
-  ForkOptions,
-  ModelTarget,
   PlaybookBundle,
-  PlaybookDraft,
   PlaybookExportPreview,
   PlaybookImportPreview,
-  PreferencePair,
-  PromptMemorySelection,
-  SchedulePromotionRequest,
-  ScrubPreview,
-  TrainingSummary,
   DebugConsoleEntry,
   DebugFeed,
   DebugFeedTarget,
@@ -59,7 +27,6 @@ import type {
   FlowRunOptions,
   FlowTarget,
   FlowTargetTest,
-  McpStatus,
   ModelPrice,
   SniffedEndpoint,
   AiKeyStatus,
@@ -2353,346 +2320,6 @@ export function onWindowResized(handler: () => void) {
   return getCurrentWindow().onResized(() => handler());
 }
 
-// Agent
-
-export function agentStart(tabId: number, goal: string, options?: AgentStartOptions) {
-  return invoke<number>("agent_start", { tabId, goal, options: options ?? null });
-}
-
-/** Replaces a user message and drops the chat after it, then runs again from there. */
-export function agentEditMessage(runId: number, stepIndex: number | null, text: string) {
-  return invoke<void>("agent_edit_message", { runId, stepIndex, text });
-}
-
-/** Sends a follow-up. A finished run continues with its history, in `tabId` when its own tab closed. */
-export function agentContinue(runId: number, text: string, tabId?: number, attachments?: AgentAttachment[]) {
-  return invoke<void>("agent_continue", {
-    runId,
-    text,
-    tabId: tabId ?? null,
-    attachments: attachments?.length ? attachments : null,
-  });
-}
-
-/** Reads a local image or text file into an agent attachment. */
-export function readAttachmentFile(path: string) {
-  return invoke<AgentAttachment>("read_attachment_file", { path });
-}
-
-/** Opens a file picker for agent attachments (images and text-like files). */
-export async function pickAgentFiles(): Promise<AgentAttachment[]> {
-  const picked = await open({
-    multiple: true,
-    title: "Attach files",
-    filters: [
-      {
-        name: "Images and text",
-        extensions: ["png", "jpg", "jpeg", "webp", "gif", "txt", "md", "json", "csv", "log", "html", "htm", "css", "js", "ts", "tsx", "jsx"],
-      },
-    ],
-  });
-  const paths = pickedPaths(picked);
-  if (!paths) {
-    return [];
-  }
-  const out: AgentAttachment[] = [];
-  for (const path of paths) {
-    out.push(await readAttachmentFile(path));
-  }
-  return out;
-}
-
-export function agentSetAutonomy(runId: number, autonomy: AgentAutonomy) {
-  return invoke<void>("agent_set_autonomy", { runId, autonomy });
-}
-
-export function agentSetAccess(runId: number, access: AgentAccess) {
-  return invoke<void>("agent_set_access", { runId, access });
-}
-
-/** Visible windows the desktop picker can offer. Does not grant the agent control. */
-export function listDesktopWindows() {
-  return invoke<DesktopWindowInfo[]>("list_desktop_windows");
-}
-
-/** Installed programs the desktop picker can offer. Does not grant the agent permission to open them. */
-export function listDesktopPrograms() {
-  return invoke<DesktopProgramRef[]>("list_desktop_programs");
-}
-
-export function agentUpdatePlan(runId: number, plan: AgentPlanItem[]) {
-  return invoke<void>("agent_update_plan", { runId, plan });
-}
-
-/** Allows this risk kind for the rest of the run (not payment/upload/budget). */
-export function agentAllowRisk(runId: number, risk: string) {
-  return invoke<void>("agent_allow_risk", { runId, risk });
-}
-
-/** Steers a run from the cockpit: `retry`, `skip`, `replan`, or `verify`. */
-export function agentCockpit(runId: number, action: "retry" | "skip" | "replan" | "verify") {
-  return invoke<void>("agent_cockpit", { runId, action });
-}
-
-export function agentDeleteRun(runId: number) {
-  return invoke<void>("agent_delete_run", { runId });
-}
-
-/** One run with all its steps. */
-export function agentRun(runId: number) {
-  return invoke<AgentRun | null>("agent_run", { runId });
-}
-
-/** Saves a run's page actions as a flow and opens it. Returns the flow id. */
-export function agentSaveFlow(runId: number) {
-  return invoke<string>("agent_save_flow", { runId });
-}
-
-export function onAgentDelta(handler: (delta: AgentDelta) => void): Promise<UnlistenFn> {
-  return listen<AgentDelta>("agent-delta", (event) => handler(event.payload));
-}
-
-export function agentMemory() {
-  return invoke<AgentMemoryItem[]>("agent_memory");
-}
-
-export function agentMemorySave(item: AgentMemoryItem) {
-  return invoke<AgentMemoryItem>("agent_memory_save", { item });
-}
-
-export function agentMemoryDelete(id: string) {
-  return invoke<void>("agent_memory_delete", { id });
-}
-
-export function onAgentMemoryChanged(handler: (items: AgentMemoryItem[]) => void): Promise<UnlistenFn> {
-  return listen<AgentMemoryItem[]>("agent-memory-changed", (event) => handler(event.payload));
-}
-
-export function agentStop(runId: number) {
-  return invoke<void>("agent_stop", { runId });
-}
-
-export function agentStopDesktop() {
-  return invoke<boolean>("agent_stop_desktop");
-}
-
-export function agentAnswer(runId: number, approvalId: number, allow: boolean) {
-  return invoke<void>("agent_answer", { runId, approvalId, allow });
-}
-
-/** Accepts or dismisses the JavaScript dialog the run is waiting on. */
-export function agentAnswerDialog(runId: number, accept: boolean, text = "") {
-  return invoke<void>("agent_answer_dialog", { runId, accept, text });
-}
-
-export function agentReply(runId: number, text: string, attachments?: AgentAttachment[]) {
-  return invoke<void>("agent_reply", {
-    runId,
-    text,
-    attachments: attachments?.length ? attachments : null,
-  });
-}
-
-export function agentTakeOver(runId: number) {
-  return invoke<void>("agent_take_over", { runId });
-}
-
-export function agentResume(runId: number) {
-  return invoke<void>("agent_resume", { runId });
-}
-
-export function agentRuns() {
-  return invoke<AgentRun[]>("agent_runs");
-}
-
-export function agentClear() {
-  return invoke<void>("agent_clear");
-}
-
-export function agentShowTab(tabId: number) {
-  return invoke<void>("agent_show_tab", { tabId });
-}
-
-export function agentRateStep(runId: number, stepIndex: number, rating: number, note = "", saveCorrection = false) {
-  return invoke<AgentRun>("agent_rate_step", { runId, stepIndex, rating, note, saveCorrection });
-}
-
-export function agentSetRunGold(runId: number, gold: boolean) {
-  return invoke<AgentRun>("agent_set_run_gold", { runId, gold });
-}
-
-export function agentPreviewPromptContext(url: string, goal: string) {
-  return invoke<PromptMemorySelection>("agent_preview_prompt_context", { url, goal });
-}
-
-export function agentPickTarget(tabId: number, mode: "element" | "list" = "element") {
-  return invoke<AgentPickedTarget | null>("agent_pick_target", { tabId, mode });
-}
-
-export function agentSetAssertions(runId: number, assertions: AssertionSpec[]) {
-  return invoke<AgentRun>("agent_set_assertions", { runId, assertions });
-}
-
-export function agentRunAssertions(runId: number, one?: AssertionSpec) {
-  return invoke<AssertionResult[]>("agent_run_assertions", { runId, one: one ?? null });
-}
-
-export function agentDraftPlaybook(runId: number, stepIndices?: number[] | null, useAi = false) {
-  return invoke<PlaybookDraft>("agent_draft_playbook", { runId, stepIndices: stepIndices ?? null, useAi });
-}
-
-export function agentPromotePlaybook(runId: number, draft: PlaybookDraft) {
-  return invoke<Flow>("agent_promote_playbook", { runId, draft });
-}
-
-export function agentCaptureDiagnostics(tabId: number) {
-  return invoke<AgentDiagnostics>("agent_capture_diagnostics", { tabId });
-}
-
-export function agentAuditLog(limit = 80, tab?: number | null, since?: number | null) {
-  return invoke<AuditEntry[]>("agent_audit_log", { limit, tab: tab ?? null, since: since ?? null });
-}
-
-export function onAutomationAudit(handler: (entry: AuditEntry) => void): Promise<UnlistenFn> {
-  return listen<AuditEntry>("automation-audit", (event) => handler(event.payload));
-}
-
-export function agentForkRun(runId: number, stepIndex: number, options: ForkOptions = {}) {
-  return invoke<number>("agent_fork_run", { runId, stepIndex, options });
-}
-
-export function agentDemoStart(
-  tabId: number,
-  goal: string,
-  scope: "tab" | "tabs" | "browser" | "desktop" = "tab",
-  tabIds: number[] = [],
-) {
-  return invoke<AgentDemoState>("agent_demo_start", { tabId, goal, scope, tabIds });
-}
-
-export function agentDemoStop(options: DemoDistillOptions) {
-  return invoke<DistilledDemo | null>("agent_demo_stop", { options });
-}
-
-export function agentDemoCurrent() {
-  return invoke<AgentDemoState | null>("agent_demo_current");
-}
-
-export function onAgentDemoChanged(handler: (demo: AgentDemoState | null) => void): Promise<UnlistenFn> {
-  return listen<AgentDemoState | null>("agent-demo-changed", (event) => handler(event.payload));
-}
-
-export function agentTrainingSummary() {
-  return invoke<TrainingSummary>("agent_training_summary");
-}
-
-export function agentListPreferences() {
-  return invoke<PreferencePair[]>("agent_list_preferences");
-}
-
-export function agentDeletePreference(id: string) {
-  return invoke<boolean>("agent_delete_preference", { id });
-}
-
-export function agentPreviewScrub(runIds: number[]) {
-  return invoke<ScrubPreview>("agent_preview_scrub", { runIds });
-}
-
-export async function agentExportDataset(
-  kind: "sft" | "dpo",
-  format: "openai_chat" | "anthropic_messages" | "unsloth_sharegpt",
-  runIds: number[],
-  pairIds: string[] = [],
-) {
-  const path = await save({
-    title: kind === "dpo" ? "Export DPO JSONL" : "Export SFT JSONL",
-    defaultPath: kind === "dpo" ? "agent-dpo.jsonl" : `agent-sft-${format}.jsonl`,
-    filters: [{ name: "JSONL", extensions: ["jsonl"] }],
-  });
-  if (typeof path !== "string") {
-    return null;
-  }
-  return invoke<DatasetExportResult>("agent_export_dataset", { kind, format, runIds, pairIds, path });
-}
-
-export async function agentExportFinetuneBundle(baseModel: string, runIds: number[]) {
-  const dirPath = await open({
-    title: "Choose folder for fine-tuning bundle",
-    directory: true,
-    multiple: false,
-  });
-  if (typeof dirPath !== "string") {
-    return null;
-  }
-  return invoke<BundleExportResult>("agent_export_finetune_bundle", { dirPath, baseModel, runIds });
-}
-
-export function agentStopChildren(parentId: number) {
-  return invoke<number>("agent_stop_children", { parentId });
-}
-
-export function agentSteerHelpers(parentId: number, text: string) {
-  return invoke<number>("agent_steer_helpers", { parentId, text });
-}
-
-export function agentStartArena(
-  tabId: number,
-  goal: string,
-  entries: ArenaEntry[],
-  mode: "models" | "tabs",
-  options?: AgentStartOptions,
-) {
-  return invoke<ArenaSession>("agent_start_arena", { tabId, goal, entries, mode, options: options ?? null });
-}
-
-export function agentStopArena(arenaId: string) {
-  return invoke<number>("agent_stop_arena", { arenaId });
-}
-
-export function agentPickArenaWinner(arenaId: string, winnerRunId: number, closeLosers = false) {
-  return invoke<void>("agent_pick_arena_winner", { arenaId, winnerRunId, closeLosers });
-}
-
-export function listAiModelsForProvider(provider: string) {
-  return invoke<string[]>("list_ai_models_for_provider", { provider });
-}
-
-export function agentEvalList() {
-  return invoke<EvalSuite[]>("agent_eval_list");
-}
-
-export function agentEvalSaveSuite(suite: EvalSuite) {
-  return invoke<EvalSuite>("agent_eval_save_suite", { suite });
-}
-
-export function agentEvalDeleteSuite(id: string) {
-  return invoke<boolean>("agent_eval_delete_suite", { id });
-}
-
-export function agentEvalPromoteRun(runId: number, suiteId: string) {
-  return invoke<EvalSuite>("agent_eval_promote_run", { runId, suiteId });
-}
-
-export function agentEvalStart(suiteId: string, targets: ModelTarget[]) {
-  return invoke<EvalRun>("agent_eval_start", { suiteId, targets });
-}
-
-export function agentEvalStop(evalRunId: string) {
-  return invoke<void>("agent_eval_stop", { evalRunId });
-}
-
-export function agentEvalResults(suiteId?: string | null) {
-  return invoke<EvalRun[]>("agent_eval_results", { suiteId: suiteId ?? null });
-}
-
-export function onAgentEvalChanged(handler: (run: EvalRun) => void): Promise<UnlistenFn> {
-  return listen<EvalRun>("agent-eval-changed", (event) => handler(event.payload));
-}
-
-export function agentPromoteSchedule(runId: number, request: SchedulePromotionRequest) {
-  return invoke<Flow>("agent_promote_schedule", { runId, request });
-}
-
 export function previewCronTimes(cron: string, count = 3) {
   return invoke<number[]>("preview_cron_times", { cron, count });
 }
@@ -2747,15 +2374,6 @@ export function playbookImportCommit(
   enableTriggers = false,
 ) {
   return invoke<Flow>("playbook_import_commit", { bundle, variableOverrides, enableTriggers });
-}
-
-export function onAgentChanged(handler: (runs: AgentRun[]) => void): Promise<UnlistenFn> {
-  return listen<AgentRun[]>("agent-changed", (event) => handler(event.payload));
-}
-
-/** Opens or closes the agent panel beside this window's pages. `open` forces a state. */
-export function toggleAgentPanel(open?: boolean) {
-  return invoke<boolean>("toggle_agent_panel", { open: open ?? null });
 }
 
 /** Opens or closes the automations panel beside this window's pages. `open` forces a state. */
@@ -2849,11 +2467,6 @@ export function onConsolePicked(handler: (message: ConsolePicked) => void) {
   return listen<ConsolePicked>("console-picked", (event) => handler(event.payload));
 }
 
-/** Follows the mouse until the button comes up and remembers the agent panel width. */
-export function resizeAgentPanel() {
-  return invoke<void>("resize_agent_panel");
-}
-
 export function collapseSidePanel(id: string, collapsed?: boolean) {
   return invoke<void>("collapse_side_panel", { id, collapsed: collapsed ?? null });
 }
@@ -2900,11 +2513,6 @@ export function onSidePanelsLayout(handler: (layout: SidePanelsLayout) => void):
   return listen<SidePanelsLayout>("side-panels-layout", (event) => handler(event.payload));
 }
 
-/** Sets the open agent panel width in CSS pixels and remembers it. */
-export function setAgentPanelWidth(width: number) {
-  return invoke<void>("set_agent_panel_width", { width });
-}
-
 // Automation secrets and MCP
 
 export function automationSecretNames() {
@@ -2917,18 +2525,6 @@ export function setAutomationSecret(name: string, value: string) {
 
 export function clearAutomationSecret(name: string) {
   return invoke<string[]>("clear_automation_secret", { name });
-}
-
-export function mcpStatus() {
-  return invoke<McpStatus>("mcp_status");
-}
-
-export function regenerateMcpToken() {
-  return invoke<McpStatus>("regenerate_mcp_token");
-}
-
-export function onMcpChanged(handler: (status: McpStatus) => void): Promise<UnlistenFn> {
-  return listen<McpStatus>("mcp-changed", (event) => handler(event.payload));
 }
 
 // Flows

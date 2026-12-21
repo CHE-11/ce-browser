@@ -1,6 +1,6 @@
 import type { TabInfo } from "@type/browser";
 import { cn } from "@/lib/cn";
-import { inputClassName } from "@/built_in_extensions/agent/agent-styles";
+import { inputClassName } from "@/built_in_extensions/automation/styles";
 
 type PageTabSelectProps = {
   id: string;

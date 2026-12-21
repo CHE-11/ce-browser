@@ -4,11 +4,7 @@ import type { BookmarkNode, BookmarkTree, BrowserSettings, ClosedEntry, PageRule
 import { applyFontPreview, applyThemePreview, publishAppearance, publishFont } from "./appearance";
 import { applyChromeMetrics } from "./chrome-metrics";
 import {
-  agentMemory,
-  agentRuns,
   automationsSnapshot,
-  onAgentChanged,
-  onAgentMemoryChanged,
   onAutomationsChanged,
   currentWindowLabel as browserWindowLabel,
   getPageRules,
@@ -185,7 +181,6 @@ function windowSnapshot(snapshot: TabsSnapshot, label: string, loaded: boolean) 
     devtools: mine?.devtools ?? null,
     viewport: mine?.viewport ?? null,
     peekUrl: mine?.peekUrl ?? null,
-    agentPanel: mine?.agentPanel ?? false,
     automationPanel: mine?.automationPanel ?? false,
     scriptingPanel: mine?.scriptingPanel ?? false,
     consolePanel: mine?.consolePanel ?? false,
@@ -354,18 +349,6 @@ export function useExtensionActions() {
 export function useHostExtensions() {
   const { value, error, loaded } = useLiveValue("host-extensions", listHostExtensions, onHostExtensionsChanged);
   return { extensions: value ?? [], error, loaded };
-}
-
-/** Agent and MCP runs, newest first. */
-export function useAgentRuns() {
-  const { value, loaded } = useLiveValue("agent-runs", agentRuns, onAgentChanged);
-  return { runs: value ?? [], loaded };
-}
-
-/** Notes the agent keeps across runs. */
-export function useAgentMemoryItems() {
-  const { value, error, loaded } = useLiveValue("agent-memory", agentMemory, onAgentMemoryChanged);
-  return { items: value ?? [], error, loaded };
 }
 
 /** Flows, run history, the current recording, and datasets. */

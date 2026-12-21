@@ -7,7 +7,7 @@ import { clearFlowRuns } from "@/lib/browser-client";
 import { cn } from "@/lib/cn";
 import { focusRow } from "@/lib/focus-ring";
 import { useNow } from "@/lib/use-now";
-import { inputClassName } from "@/built_in_extensions/agent/agent-styles";
+import { inputClassName } from "@/built_in_extensions/automation/styles";
 import { dayLabel } from "./flow-model";
 import { RunItem } from "./RunItem";
 import type { RunShot } from "./RunShotDialog";
@@ -135,7 +135,7 @@ export function RunHistory({ runs, flows, flowId, onOpenFlow, onOpenDataset, onR
         id="run-history-empty"
         icon={History}
         title="No runs yet"
-        hint={scoped ? "Runs of this flow show up here, with each step's result." : "Runs from the editor, schedules, monitors and MCP clients show up here."}
+        hint={scoped ? "Runs of this flow show up here, with each step's result." : "Runs from the editor, schedules and monitors show up here."}
       />
     ) : shown.length === 0 ? (
       <p id="run-history-none" className="px-1 py-4 text-sm text-zinc-500">

@@ -12,9 +12,6 @@ import { PanelSurface } from "./components/PanelDock";
 import { BrowserPage } from "./features/Browser/Browser.page";
 import "./index.css";
 
-const AgentPage = lazy(() => import("./built_in_extensions/agent/Agent.page").then((module) => ({ default: module.AgentPage })));
-const AgentPanelPage = lazy(() => import("./built_in_extensions/agent/AgentPanel.page").then((module) => ({ default: module.AgentPanelPage })));
-const DesktopHudPage = lazy(() => import("./built_in_extensions/agent/DesktopHud.page").then((module) => ({ default: module.DesktopHudPage })));
 const AutomationsPage = lazy(() => import("./built_in_extensions/automation/Automations.page").then((module) => ({ default: module.AutomationsPage })));
 const AutomationsPanelPage = lazy(() => import("./built_in_extensions/automation/AutomationsPanel.page").then((module) => ({ default: module.AutomationsPanelPage })));
 const CaptureEditorPage = lazy(() => import("./built_in_extensions/capture-editor/CaptureEditor.page").then((module) => ({ default: module.CaptureEditorPage })));
@@ -128,14 +125,6 @@ function App() {
       return <BoardsPage params={route.params} />;
     case "whats-new":
       return <WhatsNewPage params={route.params} />;
-    case "agent":
-      return <AgentPage params={route.params} />;
-    case "agent-panel":
-      return (
-        <PanelSurface bootLabel="Agent">
-          <AgentPanelPage />
-        </PanelSurface>
-      );
     case "automations-panel":
       return (
         <PanelSurface>
@@ -160,8 +149,6 @@ function App() {
       return <DebugHudPage />;
     case "debug-outline":
       return <DebugOutlinePage params={route.params} />;
-    case "desktop-hud":
-      return <DesktopHudPage />;
     default:
       return <BookmarksPage />;
   }

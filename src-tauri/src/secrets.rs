@@ -219,36 +219,6 @@ pub fn vault_resolve(app: &AppHandle, name: &str) -> Result<Option<String>, Stri
     Ok(Some(plain))
 }
 
-const MCP_FILE_NAME: &str = "mcp-token.json";
-
-/// The bearer token MCP clients send. Created on first use; `regenerate` replaces it.
-pub fn mcp_token(app: &AppHandle, regenerate: bool) -> Result<String, String> {
-    let path = profile_secret_file(app, &profiles::active_id(), MCP_FILE_NAME);
-    if !regenerate {
-        let file: SecretFile = files::read_json(&path);
-        if let Some(slot) = file.keys.first()
-            && let Ok(bytes) =
-                base64::engine::general_purpose::STANDARD.decode(slot.ciphertext.trim())
-            && let Ok(plain) = unprotect(&bytes)
-            && plain.len() >= 32
-        {
-            return Ok(plain);
-        }
-    }
-    let mut raw = [0u8; 32];
-    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut raw);
-    let token: String = raw.iter().map(|byte| format!("{byte:02x}")).collect();
-    let ciphertext =
-        protect(&token).map_err(|_| "Couldn't save the MCP token on this computer.".to_string())?;
-    let file = SecretFile {
-        keys: vec![SecretSlot {
-            provider: "mcp".into(),
-            ciphertext: base64::engine::general_purpose::STANDARD.encode(ciphertext),
-        }],
-    };
-    files::write_json(&path, &file)?;
-    Ok(token)
-}
 
 /// Copies this user's saved API keys from one profile to another. The ciphertext stays
 /// DPAPI-protected and is never written into the syncable profile folder.

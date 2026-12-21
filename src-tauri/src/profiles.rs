@@ -814,7 +814,6 @@ const COPY_PARTS: &[PartSpec] = &[
         settings: &[
             "aiProvider",
             "aiProviders",
-            "agentSuggestions",
             "aiMaxInputTokens",
             "aiMaxOutputTokens",
         ],
@@ -860,7 +859,7 @@ const COPY_PARTS: &[PartSpec] = &[
     PartSpec {
         files: &["automations.json"],
         dirs: &["datasets"],
-        settings: &["automation", "agentPanelWidth", "agentPanelEdge"],
+        settings: &["automation", "dockPanelWidth"],
         ..bare("automation")
     },
     PartSpec {

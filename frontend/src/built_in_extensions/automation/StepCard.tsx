@@ -4,7 +4,7 @@ import type { FlowStep } from "@type/browser";
 import { IconButton } from "@/components/IconButton";
 import { Toggle } from "@/components/Toggle";
 import { cn } from "@/lib/cn";
-import { inputClassName } from "@/built_in_extensions/agent/agent-styles";
+import { inputClassName } from "@/built_in_extensions/automation/styles";
 import { STEP_KINDS, stepKindLabel, stepSummary, statusTone } from "./flow-model";
 import { StepFields } from "./StepFields";
 import { StepMenu, type StepAction } from "./StepMenu";

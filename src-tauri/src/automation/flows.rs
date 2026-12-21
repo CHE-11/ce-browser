@@ -12,14 +12,14 @@ use serde_json::{Map, Value, json};
 use tauri::{AppHandle, Emitter};
 
 use crate::settings::{self, AutomationSettings};
-use crate::{ai, files, paths, system, tabs};
+use crate::{files, paths, system, tabs};
 
 use super::driver::{self, WaitQuery};
 use super::extract::{self, DatasetInfo, ExtractSpec};
 use super::policy::{self, Verdict};
 use super::recorder::{self, FlowRecording};
 use super::scheduler;
-use super::{agent, audit, clip, fill_secrets, mask_secrets, now_ms, today};
+use super::{audit, clip, fill_secrets, mask_secrets, now_ms, today};
 
 pub const FILE: &str = "automations.json";
 const MAX_RUNS: usize = 300;
@@ -111,9 +111,6 @@ pub struct FlowStep {
     /// Token budget for an `ai` step's agent. 0 uses the default.
     #[serde(default)]
     pub budget: u64,
-    /// What an `ai` step's agent may reach. `None` uses the default access.
-    #[serde(default)]
-    pub access: Option<crate::automation::agent::AgentAccess>,
     /// Fields from newer builds, written back unchanged.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -954,17 +951,8 @@ pub fn log_run(app: &AppHandle, flow: &Flow, trigger: &str, status: &str, output
     push_run(app, flow, trigger, status, output, &RunOptions::default());
 }
 
-pub fn stop_run(app: &AppHandle, run: u32) {
-    let tab = {
-        let mut runtime = runtime_lock();
-        runtime.stops.insert(run);
-        runtime.tabs.get(&run).copied()
-    };
-    if let Some(tab) = tab
-        && let Some(agent_run) = agent::run_for_tab(tab)
-    {
-        agent::stop(app, agent_run);
-    }
+pub fn stop_run(_app: &AppHandle, run: u32) {
+    runtime_lock().stops.insert(run);
     runtime().1.notify_all();
 }
 
@@ -1120,12 +1108,25 @@ fn sleep_checked(run: u32, duration: Duration) -> Result<(), String> {
 }
 
 /// Picks or opens the tab a run drives. The flag is true for a hidden tab the run should close.
+fn reject_retired(steps: &[FlowStep]) -> Result<(), String> {
+    if steps
+        .iter()
+        .any(|step| step.kind == "ai" || step.kind.starts_with("desktop"))
+    {
+        return Err(
+            "Unsupported flow step. Remove AI agent and desktop actions before running.".into(),
+        );
+    }
+    Ok(())
+}
+
 fn run_tab(
     app: &AppHandle,
     flow: &Flow,
     tab: Option<u32>,
     here: bool,
 ) -> Result<(u32, bool), String> {
+    reject_retired(&flow.steps)?;
     if let Some(tab) = tab.filter(|tab| tabs::tab_info(app, *tab).is_some()) {
         if !here && !flow.start_url.is_empty() {
             let url = tabs::resolve(app, &flow.start_url);
@@ -1715,7 +1716,6 @@ fn risk_name(risk: policy::Risk) -> &'static str {
         policy::Risk::Payment => "payment",
         policy::Risk::Upload => "upload",
         policy::Risk::Script => "script",
-        policy::Risk::Desktop => "desktop",
     }
 }
 
@@ -1747,31 +1747,6 @@ fn assess_target(
 fn assess_step(context: &Context, step: &FlowStep, flash: bool) -> StepAssessment {
     let app = context.app;
     let tab = context.tab;
-    let desktop = matches!(
-        step.kind.as_str(),
-        "desktopClick" | "desktopDrag" | "desktopType"
-    );
-    if desktop {
-        if !context.auto.desktop_control {
-            return StepAssessment {
-                risk: "desktop".into(),
-                reason: "Desktop control is off. Turn it on in Settings, under Automation.".into(),
-                blocked: true,
-                missing: false,
-                locator_by: String::new(),
-                dry_ok: false,
-            };
-        }
-        return StepAssessment {
-            risk: "desktop".into(),
-            reason: "Desktop input acts outside the browser.".into(),
-            blocked: false,
-            missing: false,
-            locator_by: String::new(),
-            dry_ok: true,
-        };
-    }
-
     let page_free = matches!(step.kind.as_str(), "navigate" | "wait" | "notify" | "back");
     if !page_free {
         let url = tabs::tab_info(app, tab)
@@ -2142,14 +2117,6 @@ fn assess_step(context: &Context, step: &FlowStep, flash: bool) -> StepAssessmen
                 dry_ok: !missing,
             }
         }
-        "ai" => StepAssessment {
-            risk: "ai".into(),
-            reason: format!("Runs AI sub-agent: {}", clip(&step.prompt, 80)),
-            blocked: false,
-            missing: step.prompt.trim().is_empty(),
-            locator_by: String::new(),
-            dry_ok: !step.prompt.trim().is_empty(),
-        },
         _ => StepAssessment {
             risk: String::new(),
             reason: "Ready.".into(),
@@ -2487,16 +2454,9 @@ fn drag_label(step: &FlowStep) -> String {
 fn run_step(context: &mut Context, step: &FlowStep) -> Result<StepOutcome, String> {
     let app = context.app;
     let tab = context.tab;
+    reject_retired(std::slice::from_ref(step))?;
     let label = step_label(step, &context.vars);
-    let desktop = matches!(
-        step.kind.as_str(),
-        "desktopClick" | "desktopDrag" | "desktopType"
-    );
-    if desktop && !context.auto.desktop_control {
-        return Err("Desktop control is off. Turn it on in Settings, under Automation.".into());
-    }
-    let page_free =
-        desktop || matches!(step.kind.as_str(), "navigate" | "wait" | "notify" | "back");
+    let page_free = matches!(step.kind.as_str(), "navigate" | "wait" | "notify" | "back");
     if !page_free {
         let url = tabs::tab_info(app, tab)
             .map(|info| info.url)
@@ -2556,33 +2516,6 @@ fn run_step(context: &mut Context, step: &FlowStep) -> Result<StepOutcome, Strin
             let text = fill_vars(&step.text, &context.vars);
             super::dialog::answer(app, tab, accept, &text)?;
             ok(label, "Answered.")
-        }
-        "desktopClick" => {
-            let (x, y) = point_of(step.x, step.y, "Choose a point on the screen.")?;
-            let button = if step.clicks >= 2 {
-                "double"
-            } else if step.keys == "right" {
-                "right"
-            } else {
-                "left"
-            };
-            super::desktop::click_button(x, y, button)?;
-            ok(label, "Clicked.")
-        }
-        "desktopDrag" => {
-            let from = point_of(step.x, step.y, "Choose where the drag starts.")?;
-            let to = point_of(step.to_x, step.to_y, "Choose where the drag ends.")?;
-            super::desktop::drag(from.0, from.1, to.0, to.1)?;
-            ok(label, "Dragged.")
-        }
-        "desktopType" => {
-            let raw = fill_vars(&step.text, &context.vars);
-            let (text, _) = fill_secrets(app, &raw)?;
-            if text.is_empty() {
-                return Err("Enter the text to type.".into());
-            }
-            super::desktop::type_text(&text)?;
-            ok(label, "Typed.")
         }
         "type" => {
             let raw = fill_vars(&step.text, &context.vars);
@@ -2704,16 +2637,6 @@ fn run_step(context: &mut Context, step: &FlowStep) -> Result<StepOutcome, Strin
             context.output.push(format!("Extracted {count} rows."));
             ok(format!("Extract {count} rows"), format!("{count} rows."))
         }
-        "ai" => {
-            let prompt = fill_vars(&step.prompt, &context.vars);
-            if prompt.trim().is_empty() {
-                return Err("Describe what the AI should do.".into());
-            }
-            let result = run_agent(context, &prompt, step)?;
-            context.vars.insert("output".into(), result.clone());
-            context.output.push(result.clone());
-            ok(label, clip(&result, 600))
-        }
         "assert" => {
             if let Some(spec) = &step.assertion {
                 let filled = fill_assertion_vars(spec, &context.vars);
@@ -2782,9 +2705,7 @@ fn run_step(context: &mut Context, step: &FlowStep) -> Result<StepOutcome, Strin
             };
             let element = located.map(|(elem, _)| elem);
             let healed = located.is_some_and(|(_, healed)| healed);
-            let result = crate::automation::agent::tools::browser::trigger_password_autofill(
-                app, tab, element,
-            )?;
+            let result = trigger_password_autofill(app, tab, element)?;
             if result.filled {
                 outcome(healed, label, result.detail)
             } else if result.menu_open {
@@ -2938,9 +2859,7 @@ fn find_at(
             target.describe()
         ));
     }
-    let element = heal_with_ai(context, target)?;
-    remember(context, step, target, element);
-    Ok((element, true))
+    Err(format!("Could not find {} on the page.", target.describe()))
 }
 
 fn remember(context: &mut Context, step: &FlowStep, old: &FlowTarget, element: u32) {
@@ -2955,85 +2874,184 @@ fn remember(context: &mut Context, step: &FlowStep, old: &FlowTarget, element: u
     context.healed.push((step.id.clone(), target));
 }
 
-fn heal_with_ai(context: &Context, target: &FlowTarget) -> Result<u32, String> {
-    let missing = format!("Couldn't find {} on the page.", target.describe());
-    let current = settings::get(context.app);
-    if !ai::available(context.app, &current) {
-        return Err(missing);
+fn password_manager_extensions(app: &tauri::AppHandle) -> (Vec<String>, Vec<String>) {
+    const KNOWN_IDS: &[(&str, &str)] = &[
+        ("nngceckbapebfimnlniiiahkandclblb", "Bitwarden"),
+        ("jbkfoedolllekgbhcbcoahefnbanhhlh", "Bitwarden"),
+        ("aeblfdkhhhdcdjpifhhbdiojplfjncoa", "1Password"),
+        ("ghmbeldphafepmbegfdlkpapadhbakde", "Proton Pass"),
+        ("fdjamakpfbbddfjaooikfcpapjohcfmg", "Dashlane"),
+        ("hdokiejnpimakedhajhdlcegeplioahd", "LastPass"),
+        ("oboonakemofpalcgghocfoadofidjkkk", "KeePassXC"),
+        ("fooolghllnmhmmndgjiamiiodkpenpbb", "NordPass"),
+        ("bfogiafebfohielmmehodmfbbebbbpei", "Keeper"),
+        ("pnlccmojcmeohlpggmfnbbiapkmbliob", "RoboForm"),
+    ];
+    let mut enabled = Vec::new();
+    let mut disabled = Vec::new();
+    for ext in crate::extensions::list(app).unwrap_or_default() {
+        let lower_name = ext.name.to_ascii_lowercase();
+        let lower_desc = ext.description.to_ascii_lowercase();
+        let known = KNOWN_IDS
+            .iter()
+            .find(|(id, _)| *id == ext.id)
+            .map(|(_, label)| (*label).to_string());
+        let matches = known.is_some()
+            || lower_name.contains("bitwarden")
+            || lower_name.contains("1password")
+            || lower_name.contains("proton pass")
+            || lower_name.contains("dashlane")
+            || lower_name.contains("lastpass")
+            || lower_name.contains("keepass")
+            || lower_name.contains("nordpass")
+            || lower_name.contains("roboform")
+            || lower_name.contains("password")
+            || lower_desc.contains("password manager");
+        if !matches {
+            continue;
+        }
+        let label = known.unwrap_or_else(|| ext.name.clone());
+        if ext.enabled {
+            if !enabled.contains(&label) {
+                enabled.push(label);
+            }
+        } else if !disabled.contains(&label) {
+            disabled.push(label);
+        }
     }
-    let snap = driver::snapshot(context.app, context.tab)?;
-    let prompt = format!(
-        "A saved browser automation step needs this element:\n{}\nIt was recorded as role \"{}\", name \"{}\", text \"{}\", tag <{}>.\n\nThe page now has these elements:\n{}\n\nReply with JSON {{\"ref\": <number>}} for the element that does the same job, or {{\"ref\": null}} if none does.",
-        target.describe(),
-        target.role,
-        target.name,
-        clip(&target.text, 80),
-        target.tag,
-        snap.render(),
-    );
-    let reply = ai::complete(
-        context.app,
-        &current,
-        &context.auto.agent_model,
-        "You match elements between two versions of a web page. Answer with JSON only.",
-        &prompt,
-        true,
-        Duration::from_secs(60),
-    )
-    .map_err(|_| missing.clone())?;
-    let parsed: Value =
-        serde_json::from_str(extract::json_block(&reply)).map_err(|_| missing.clone())?;
-    let element = parsed
-        .get("ref")
-        .and_then(Value::as_u64)
-        .ok_or(missing.clone())? as u32;
-    driver::element_info(context.app, context.tab, element).map_err(|_| missing)?;
-    Ok(element)
+    (enabled, disabled)
+}
+fn extension_display_name(app: &tauri::AppHandle, host: &str) -> String {
+    if host == "nngceckbapebfimnlniiiahkandclblb" || host == "jbkfoedolllekgbhcbcoahefnbanhhlh" {
+        return "Bitwarden".into();
+    }
+    crate::extensions::list(app)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|ext| ext.id == host)
+        .map(|ext| ext.name)
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| host.to_string())
 }
 
-/// Hands one step to the agent in the run's tab and waits for its answer. The step's own
-/// autonomy, model, token budget and access override the defaults.
-fn run_agent(context: &Context, prompt: &str, step: &FlowStep) -> Result<String, String> {
-    let id = agent::start_with(
-        context.app,
-        context.tab,
-        prompt,
-        agent::StartOptions {
-            autonomy: step.autonomy.clone(),
-            model: step.model.trim().to_string(),
-            budget: step.budget,
-            access: step.access.clone(),
-            background: context.flow.background,
-            ..agent::StartOptions::default()
-        },
-    )?;
-    let start = Instant::now();
-    loop {
-        if stopped(context.run) {
-            agent::stop(context.app, id);
-            return Err("Stopped.".into());
-        }
-        let run = agent::runs()
-            .into_iter()
-            .find(|run| run.id == id)
-            .ok_or("The agent run was removed.")?;
-        match run.status.as_str() {
-            "done" => return Ok(run.result),
-            "failed" | "stopped" => {
-                return Err(if run.result.is_empty() {
-                    "The agent stopped.".into()
-                } else {
-                    run.result
+pub(crate) struct AutofillOutcome {
+    pub filled: bool,
+    pub menu_open: bool,
+    pub label: String,
+    pub target_ref: u32,
+    pub point: Option<(f64, f64)>,
+    pub detail: String,
+}
+
+pub(crate) fn trigger_password_autofill(
+    app: &tauri::AppHandle,
+    tab: u32,
+    element: Option<u32>,
+) -> Result<AutofillOutcome, String> {
+    let before = driver::password_status(app, tab)?;
+    let target = driver::login_target(app, tab, element)?
+        .ok_or("No login or password field found on this page.")?;
+    let shown = format!("login field {}", target.r#ref);
+    let at = driver::element_point(app, tab, target.r#ref).ok();
+
+    if driver::click(app, tab, target.r#ref, "left", false).is_err() {
+        driver::focus(app, tab, target.r#ref)?;
+    }
+    std::thread::sleep(Duration::from_millis(280));
+
+    let mut after = driver::password_status(app, tab)?;
+    if after.filled > before.filled
+        || (before.total > 0 && before.filled == 0 && after.filled == before.total)
+    {
+        return Ok(AutofillOutcome {
+            filled: true,
+            menu_open: false,
+            label: shown,
+            target_ref: target.r#ref,
+            point: at,
+            detail: "Password manager filled the login field(s). Password value is hidden.".into(),
+        });
+    }
+
+    let mut triggers = driver::autofill_triggers(app, tab)?;
+    let has_menu_frame = triggers
+        .frames
+        .iter()
+        .any(|frame| frame.width > 48.0 && frame.height > 48.0);
+    if !has_menu_frame {
+        let small_icon = triggers
+            .frames
+            .iter()
+            .find(|frame| frame.width <= 48.0 && frame.height <= 48.0)
+            .map(|frame| (frame.x + frame.width / 2.0, frame.y + frame.height / 2.0))
+            .or_else(|| triggers.buttons.first().map(|btn| (btn.x, btn.y)));
+        if let Some((tx, ty)) = small_icon {
+            let _ = driver::click_at(app, tab, tx, ty, "left", false);
+            std::thread::sleep(Duration::from_millis(280));
+            after = driver::password_status(app, tab)?;
+            if after.filled > before.filled {
+                return Ok(AutofillOutcome {
+                    filled: true,
+                    menu_open: false,
+                    label: shown,
+                    target_ref: target.r#ref,
+                    point: at,
+                    detail: "Password manager filled the login field(s). Password value is hidden."
+                        .into(),
                 });
             }
-            _ => {}
+            triggers = driver::autofill_triggers(app, tab)?;
         }
-        if start.elapsed() > AI_STEP_TIMEOUT {
-            agent::stop(context.app, id);
-            return Err("The agent took too long.".into());
-        }
-        thread::sleep(Duration::from_millis(500));
     }
+
+    if let Some(menu) = triggers.frames.iter().max_by(|a, b| {
+        (a.width * a.height)
+            .partial_cmp(&(b.width * b.height))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    }) {
+        let ext_name = extension_display_name(app, &menu.host);
+        return Ok(AutofillOutcome {
+            filled: false,
+            menu_open: true,
+            label: shown,
+            target_ref: target.r#ref,
+            point: at,
+            detail: format!(
+                "{ext_name} autofill overlay is open (iframe {} box {},{} {}x{}). Call look to inspect the matching accounts and click_xy inside that box to autofill one, or ask the user if the vault needs to be unlocked. Password values remain hidden.",
+                menu.host,
+                menu.x.round(),
+                menu.y.round(),
+                menu.width.round(),
+                menu.height.round()
+            ),
+        });
+    }
+
+    let (enabled, disabled) = password_manager_extensions(app);
+    let detail = if !enabled.is_empty() {
+        format!(
+            "Focused {shown}, but {} did not autofill or open an inline menu. Its vault may be locked, have no saved login for this site, or inline autofill may be disabled. Ask the user to unlock or autofill from {}, then continue.",
+            enabled.join(", "),
+            enabled.join(", ")
+        )
+    } else if !disabled.is_empty() {
+        format!(
+            "Focused {shown}, and {} is installed but disabled in Extensions. Ask the user to enable it or fill the password.",
+            disabled.join(", ")
+        )
+    } else {
+        format!(
+            "Focused {shown}, but no password manager extension responded or filled it. Ask the user to unlock their password manager or enter the password."
+        )
+    };
+    Ok(AutofillOutcome {
+        filled: false,
+        menu_open: false,
+        label: shown,
+        target_ref: target.r#ref,
+        point: at,
+        detail,
+    })
 }
 
 // Playwright export.
@@ -3579,128 +3597,25 @@ pub fn playwright_script(flow: &Flow) -> String {
     lines.join("\n")
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct SchedulePromotionRequest {
-    pub name: String,
-    pub mode: String,
-    pub trigger_kind: String,
-    pub minutes: u32,
-    pub time: String,
-    pub days: Vec<u8>,
-    pub cron: String,
-    pub notify_mode: String,
-    pub monitor_prompt: String,
-    pub background: bool,
-}
-
-/// Promotes an agent run's goal, steps, and verification assertions into a saved scheduled Flow.
-pub fn promote_schedule_from_parts(
-    app: &AppHandle,
-    goal: &str,
-    start_url: &str,
-    steps: Vec<FlowStep>,
-    assertions: Vec<crate::automation::assert::AssertionSpec>,
-    model: String,
-    budget: u64,
-    access: Option<crate::automation::agent::AgentAccess>,
-    request: SchedulePromotionRequest,
-) -> Result<Flow, String> {
-    let trigger_kind = match request.trigger_kind.trim() {
-        "" => "daily",
-        kind @ ("interval" | "daily" | "weekly" | "cron" | "pageChange") => kind,
-        other => return Err(format!("Unsupported schedule trigger \"{other}\".")),
-    };
-    if trigger_kind == "cron" {
-        scheduler::CronSchedule::parse(&request.cron)?;
-    }
-    let trigger = FlowTrigger {
-        kind: trigger_kind.to_string(),
-        enabled: true,
-        minutes: if request.minutes == 0 {
-            60
-        } else {
-            request.minutes
-        },
-        time: if request.time.trim().is_empty() {
-            "09:00".into()
-        } else {
-            request.time.clone()
-        },
-        days: request.days.clone(),
-        cron: request.cron.clone(),
-        ..FlowTrigger::default()
-    };
-    let notify_mode = match request.notify_mode.trim() {
-        "" => "onChange".to_string(),
-        mode @ ("always" | "onChange" | "onFail") => mode.to_string(),
-        _ => "onChange".to_string(),
-    };
-
-    let use_steps = request.mode.trim() != "ai" && !steps.is_empty();
-    let mut flow = if use_steps {
-        let draft =
-            crate::automation::playbook::build_draft(0, goal, start_url, &steps, &assertions);
-        Flow {
-            name: draft.name,
-            description: draft.description,
-            start_url: draft.start_url,
-            steps: draft.steps,
-            variables: draft.variables,
-            variable_specs: draft.variable_specs,
-            assertions: draft.assertions,
-            allow_password_autofill: draft.allow_password_autofill,
-            ..Flow::default()
-        }
-    } else {
-        let prompt = goal.trim();
-        if prompt.is_empty() {
-            return Err("Describe what the scheduled agent should do.".into());
-        }
-        let allow_password_autofill = access.as_ref().is_some_and(|a| a.password_autofill);
-        let ai_step = FlowStep {
-            kind: "ai".into(),
-            prompt: prompt.to_string(),
-            autonomy: "auto".into(),
-            model: clip(model.trim(), 120),
-            budget,
-            access,
-            ..new_step()
-        };
-        Flow {
-            name: clip(
-                prompt
-                    .lines()
-                    .map(str::trim)
-                    .find(|l| !l.is_empty())
-                    .unwrap_or("Scheduled task"),
-                80,
-            ),
-            description: clip(prompt, 500),
-            start_url: start_url.trim().to_string(),
-            steps: vec![ai_step],
-            assertions,
-            allow_password_autofill,
-            ..Flow::default()
-        }
-    };
-
-    if !request.name.trim().is_empty() {
-        flow.name = request.name.trim().to_string();
-    }
-    flow.triggers = vec![trigger];
-    flow.notify = true;
-    flow.notify_mode = notify_mode;
-    flow.monitor_prompt = clip(request.monitor_prompt.trim(), 1000);
-    flow.background = request.background;
-    flow.paused = false;
-
-    save(app, flow)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retired_actions_are_rejected() {
+        for kind in ["ai", "desktopClick", "desktopDrag", "desktopType"] {
+            let step: FlowStep =
+                serde_json::from_value(json!({"kind":kind,"access":{"desktop":true}})).unwrap();
+            assert!(reject_retired(&[step]).is_err());
+        }
+        assert!(
+            reject_retired(&[FlowStep {
+                kind: "click".into(),
+                ..Default::default()
+            }])
+            .is_ok()
+        );
+    }
 
     #[test]
     fn old_and_new_fields_survive() {
@@ -4027,7 +3942,6 @@ mod tests {
         let legacy_step: FlowStep = serde_json::from_str(r#"{"kind":"ai"}"#).unwrap();
         assert!(legacy_step.model.is_empty());
         assert_eq!(legacy_step.budget, 0);
-        assert!(legacy_step.access.is_none());
 
         let legacy_flow: Flow = serde_json::from_str(r#"{"id":"f1","steps":[]}"#).unwrap();
         assert!(legacy_flow.notify_mode.is_empty());
@@ -4039,16 +3953,11 @@ mod tests {
             prompt: "Summarize".into(),
             model: "gpt-4o".into(),
             budget: 12_000,
-            access: Some(crate::automation::agent::AgentAccess {
-                read_only: true,
-                ..Default::default()
-            }),
             ..FlowStep::default()
         };
         let step_json = serde_json::to_value(&rich_step).unwrap();
         assert_eq!(step_json["model"], "gpt-4o");
         assert_eq!(step_json["budget"], 12_000);
-        assert_eq!(step_json["access"]["readOnly"], true);
         let step_back: FlowStep = serde_json::from_value(step_json).unwrap();
         assert_eq!(step_back, rich_step);
 

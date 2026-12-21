@@ -496,7 +496,7 @@ pub fn http_error(status: u16, endpoint: &str, body: &str) -> String {
     }
 }
 
-/// Text from a provider error body, short enough to show in the agent panel.
+/// Text from a provider error body, short enough to display inline.
 fn provider_error_detail(body: &str) -> Option<String> {
     let trimmed = body.trim();
     if trimmed.is_empty() || looks_like_html(trimmed) {
@@ -606,7 +606,7 @@ fn token_budget(value: u32, min: u32, max: u32, fallback: u32) -> u32 {
     }
 }
 
-fn input_budget(settings: &settings::BrowserSettings) -> u32 {
+pub(crate) fn input_budget(settings: &settings::BrowserSettings) -> u32 {
     token_budget(
         settings.ai_max_input_tokens,
         settings::AI_INPUT_TOKENS_MIN,

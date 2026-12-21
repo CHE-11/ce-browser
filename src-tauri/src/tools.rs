@@ -10,7 +10,7 @@ use tauri::AppHandle;
 use crate::{settings, tabs, webview2};
 
 pub use crate::prices::{
-    ProductPrice, check_prices, list_prices, parse_price, read_page_price, track_price,
+    ProductPrice, check_prices, list_prices, read_page_price, track_price,
 };
 
 pub const DEFAULT_TRANSLATE_URL: &str =
@@ -426,9 +426,8 @@ pub(crate) fn chat(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        chat_url, fill_translate_url, parse_price, password, read_translation, reading_stats,
-    };
+    use super::{chat_url, fill_translate_url, password, read_translation, reading_stats};
+    use crate::prices::parse_price;
 
     #[test]
     fn a_google_translate_response_keeps_only_the_translated_sentences() {

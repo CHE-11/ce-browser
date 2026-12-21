@@ -1,7 +1,6 @@
-import type { AgentAutonomy, FlowStep } from "@type/browser";
-import { AUTONOMY_LEVELS } from "@/lib/agent-autonomy";
+import type { FlowStep } from "@type/browser";
 import { cn } from "@/lib/cn";
-import { inputClassName } from "@/built_in_extensions/agent/agent-styles";
+import { inputClassName } from "@/built_in_extensions/automation/styles";
 import { TARGET_KINDS } from "./flow-model";
 import { SpecPicker } from "./SpecPicker";
 import { Field } from "./StepField";
@@ -101,20 +100,6 @@ export function StepFields({ id, step, tabId, set }: StepFieldsProps) {
         </div>
       ) : null}
 
-      {step.kind === "desktopClick" ? <PointFields id={id} x={step.x} y={step.y} placeholder="Screen px" onChange={(x, y) => set({ x, y })} /> : null}
-
-      {step.kind === "desktopDrag" ? (
-        <div id={`${id}-desktop-drag`} className="flex flex-col gap-3">
-          <PointFields id={`${id}-desktop-from`} x={step.x} y={step.y} placeholder="Screen px" onChange={(x, y) => set({ x, y })} />
-          <PointFields id={`${id}-desktop-to`} x={step.toX} y={step.toY} placeholder="Screen px" onChange={(toX, toY) => set({ toX, toY })} />
-        </div>
-      ) : null}
-
-      {step.kind === "desktopType" ? (
-        <Field id={`${id}-desktop-text`} label="Text">
-          <textarea id={`${id}-desktop-text-input`} rows={2} className={inputClassName} value={step.text} onChange={(event) => set({ text: event.target.value })} />
-        </Field>
-      ) : null}
 
       {step.kind === "type" ? (
         <Field id={`${id}-text`} label="Text">
@@ -278,38 +263,6 @@ export function StepFields({ id, step, tabId, set }: StepFieldsProps) {
         </div>
       ) : null}
 
-      {step.kind === "ai" ? (
-        <div id={`${id}-ai`} className="flex flex-col gap-3">
-          <Field id={`${id}-prompt`} label="What the agent should do here">
-            <textarea
-              id={`${id}-prompt-input`}
-              rows={3}
-              className={inputClassName}
-              value={step.prompt}
-              placeholder="Find the cheapest shipping option and choose it"
-              onChange={(event) => set({ prompt: event.target.value })}
-            />
-          </Field>
-          <Field id={`${id}-autonomy`} label="How much it may do without asking" className="w-56">
-            <select
-              id={`${id}-autonomy-input`}
-              className={inputClassName}
-              value={step.autonomy ?? ""}
-              title={AUTONOMY_LEVELS.find((level) => level.value === step.autonomy)?.hint ?? "Uses the default from Settings."}
-              onChange={(event) => set({ autonomy: event.target.value as AgentAutonomy | "" })}
-            >
-              <option id={`${id}-autonomy-default`} value="">
-                Default from Settings
-              </option>
-              {AUTONOMY_LEVELS.map((level) => (
-                <option id={`${id}-autonomy-${level.value}`} key={level.value} value={level.value}>
-                  {level.label}
-                </option>
-              ))}
-            </select>
-          </Field>
-        </div>
-      ) : null}
 
       {step.kind === "notify" ? (
         <Field id={`${id}-message`} label="Message. {{output}} is the last AI answer, {{rows}} the rows extracted.">

@@ -55,7 +55,7 @@ fn kind_name(kind: COREWEBVIEW2_SCRIPT_DIALOG_KIND) -> &'static str {
 }
 
 /// Called on the WebView2 thread. Defers the dialog when automation is driving the tab.
-pub fn handle(app: &AppHandle, tab: u32, args: ICoreWebView2ScriptDialogOpeningEventArgs) {
+pub fn handle(_app: &AppHandle, tab: u32, args: ICoreWebView2ScriptDialogOpeningEventArgs) {
     if !crate::automation::driving(tab) {
         return;
     }
@@ -80,11 +80,8 @@ pub fn handle(app: &AppHandle, tab: u32, args: ICoreWebView2ScriptDialogOpeningE
         args: MainThread::new(args),
         deferral: MainThread::new(deferral),
     }) {
-        let previous_tab = previous.info.tab;
         complete(previous, false, "");
-        crate::automation::agent::clear_dialog(app, previous_tab);
     }
-    crate::automation::agent::note_dialog(app, tab, &info.kind, &info.message, &info.default_text);
 }
 
 /// Accepts or dismisses the dialog open on `tab`.
@@ -103,7 +100,6 @@ pub fn answer(app: &AppHandle, tab: u32, accept: bool, text: &str) -> Result<(),
 }
 
 fn finish(app: &AppHandle, pending: Held, accept: bool, text: &str) -> Result<(), String> {
-    let tab = pending.info.tab;
     let (tx, rx) = mpsc::channel();
     let text = text.to_string();
     app.run_on_main_thread(move || {
@@ -113,7 +109,6 @@ fn finish(app: &AppHandle, pending: Held, accept: bool, text: &str) -> Result<()
     .map_err(|error| error.to_string())?;
     rx.recv_timeout(Duration::from_secs(2))
         .map_err(|_| "The dialog did not close.".to_string())?;
-    crate::automation::agent::clear_dialog(app, tab);
     Ok(())
 }
 

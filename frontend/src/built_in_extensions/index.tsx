@@ -14,7 +14,6 @@ import { RewriteButton } from "./rewrite/RewriteButton";
 import { ShoppingButton } from "./shopping/ShoppingButton";
 import { TranslateButton } from "./translate/Translate";
 import { WhatRunsButton } from "./what-runs/WhatRunsButton";
-import { AgentButton } from "./automation/AgentButton";
 import { AutomationsButton } from "./automation/AutomationsButton";
 import { ExtractButton } from "./automation/ExtractButton";
 import { RecordFlowButton } from "./automation/RecordFlowButton";
@@ -83,8 +82,6 @@ export function ToolbarIcon({ id, activeTab, settings }: { id: string; activeTab
       return <RewriteButton activeTab={activeTab} />;
     case "reading":
       return <ReadingButton activeTab={activeTab} />;
-    case "agent":
-      return <AgentButton />;
     case "automations":
       return <AutomationsButton />;
     case "record-flow":
