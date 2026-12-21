@@ -1328,20 +1328,6 @@ pub fn emit_tabs(app: &AppHandle) {
     let snapshot = snapshot(app);
     #[cfg(debug_assertions)]
     crate::debug::performance::mark("snapshot");
-    for chrome in &snapshot.windows {
-        let Some(window) = app.get_window(&chrome.label) else {
-            continue;
-        };
-        let mut title = chrome
-            .active_id
-            .and_then(|id| snapshot.tabs.iter().find(|tab| tab.id == id))
-            .map(|tab| format!("{} - ce-browser", tab.title))
-            .unwrap_or_else(|| "ce-browser".to_string());
-        if crate::guest::active() {
-            title = format!("{title} — Guest");
-        }
-        let _ = window.set_title(&crate::profiles::dev_window_title(&title));
-    }
     let _ = app.emit("tabs-changed", &snapshot);
     session::schedule(app);
     crate::host_extensions::note_tabs(app, &snapshot);
@@ -3070,18 +3056,14 @@ pub fn open_beside(
     )
 }
 
-/// Opens another browser window in this process. Page views share the profile folder.
-/// A window of its own for an installed site, then one tab at that address.
-pub fn open_site_window(app: &AppHandle, title: &str, url: &str) -> Result<String, String> {
+/// Opens another browser window in this process with one tab at the given address.
+pub fn open_site_window(app: &AppHandle, url: &str) -> Result<String, String> {
     let label = allocate_window(app);
     if let Err(error) = create_browser_window(app, &label) {
         with_state(app, |state| {
             state.windows.retain(|window| window.label != label);
         });
         return Err(error);
-    }
-    if let Some(window) = app.get_window(&label) {
-        let _ = window.set_title(&crate::profiles::dev_window_title(title));
     }
     let _ = create_tab_on(app, &label, Some(url.to_string()), false, None);
     let _ = ensure_bookmarks_host(app, &label);
@@ -3091,7 +3073,7 @@ pub fn open_site_window(app: &AppHandle, title: &str, url: &str) -> Result<Strin
 /// Opens `url` in a new browser window, offset from the window in front.
 pub fn open_url_window(app: &AppHandle, url: &str) -> Result<(), String> {
     let source = focused_window(app);
-    let label = open_site_window(app, "ce-browser", url)?;
+    let label = open_site_window(app, url)?;
     if let (Some(source_window), Some(created)) = (app.get_window(&source), app.get_window(&label))
         && let Ok(position) = source_window.outer_position()
     {

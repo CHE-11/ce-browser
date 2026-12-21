@@ -333,7 +333,7 @@ fn open_launch(app: &AppHandle, launch: Launch) {
         Launch::Url(_) => {}
         Launch::App(id) => {
             if let Some(site) = find_app(app, &id) {
-                let _ = tabs::open_site_window(app, &site.name, &site.url);
+                let _ = tabs::open_site_window(app, &site.url);
                 mark_open_site(app, &site);
             }
         }

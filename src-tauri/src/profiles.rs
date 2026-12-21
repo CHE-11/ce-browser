@@ -202,23 +202,22 @@ pub fn init(app: &AppHandle) {
 }
 
 pub fn window_title(app: &AppHandle) -> String {
-    dev_window_title(profile_window_title(app))
-}
-
-fn profile_window_title(app: &AppHandle) -> String {
     let id = active_id();
     if id == crate::guest::ID {
-        return "Guest — ce-browser".into();
+        return dev_window_title("ce-browser (Guest)");
     }
-    if id == DEFAULT_ID {
-        return "ce-browser".into();
-    }
-    load(app)
+    dev_window_title(profile_window_title(&load(app), &id))
+}
+
+fn profile_window_title(file: &ProfilesFile, id: &str) -> String {
+    let name = file
         .profiles
-        .into_iter()
+        .iter()
         .find(|profile| profile.id == id)
-        .map(|profile| format!("{} — ce-browser", profile.name))
-        .unwrap_or_else(|| "ce-browser".into())
+        .map(|profile| profile.name.trim())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(if id == DEFAULT_ID { DEFAULT_FOLDER } else { id });
+    format!("ce-browser ({name})")
 }
 
 /// Debug windows carry `(dev)` so they are not the installed app's window.
@@ -2668,6 +2667,19 @@ mod tests {
         purge_profile_storage, read_profiles_file, remove_profile_dir, safe_profile_id,
         selected_parts, stale_exe,
     };
+
+    #[test]
+    fn browser_title_uses_the_profile_display_name() {
+        let mut file = ProfilesFile::default();
+        file.profiles.push(super::ProfileRecord::default());
+        file.profiles.push(super::ProfileRecord {
+            id: "profile-1".into(),
+            name: "Connor".into(),
+            ..Default::default()
+        });
+        assert_eq!(super::profile_window_title(&file, super::DEFAULT_ID), "ce-browser (Default)");
+        assert_eq!(super::profile_window_title(&file, "profile-1"), "ce-browser (Connor)");
+    }
 
     #[test]
     fn shortcuts_to_a_dev_build_are_stale() {
