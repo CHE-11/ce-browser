@@ -1,11 +1,11 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "ce-browser",
-  "version": "0.1.221",
+  "version": "0.1.222",
   "identifier": "com.ce.browser",
   "build": {
     "beforeDevCommand": "pnpm dev",
-    "devUrl": "http://localhost:1422",
+    "devUrl": "http://localhost:1423",
     "beforeBuildCommand": "pnpm build",
     "frontendDist": "../frontend/dist"
   },

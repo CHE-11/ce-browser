@@ -415,7 +415,7 @@ fn page_host(url: &str) -> Option<String> {
     (!host.is_empty()).then_some(host)
 }
 
-/// Vite in dev (`localhost:1422`) and `tauri.localhost` in a build. Either scheme is the
+/// Vite in dev (`localhost:1423`) and `tauri.localhost` in a build. Either scheme is the
 /// same origin: HTTPS-only mode used to upgrade the build host.
 fn is_app_origin(url: &url::Url) -> bool {
     let Some(host) = url.host_str() else {
@@ -6006,7 +6006,7 @@ mod tests {
         assert!(!wants_light_scheme(
             true,
             None,
-            "http://localhost:1422/#/settings"
+            "http://localhost:1423/#/settings"
         ));
         assert!(!wants_light_scheme(
             true,
@@ -6182,7 +6182,7 @@ mod tests {
 
     #[test]
     fn an_extension_error_page_is_not_the_toast_document() {
-        let home = "http://localhost:1422/#/popup/toast?id=1&message=Saved";
+        let home = "http://localhost:1423/#/popup/toast?id=1&message=Saved";
         assert!(super::foreign_document(
             "chrome-error://chromewebdata/",
             home
@@ -6194,7 +6194,7 @@ mod tests {
         assert!(!super::foreign_document(home, home));
         assert!(!super::foreign_document("about:blank", home));
         assert!(!super::foreign_document(
-            "http://localhost:1422/#/bookmarks",
+            "http://localhost:1423/#/bookmarks",
             home
         ));
     }

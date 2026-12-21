@@ -1,7 +1,7 @@
 // Bridge an MCP stdio client to the running ce-browser development server.
 import { createInterface } from "node:readline";
 
-const port = process.env.CE_PASSAGE_PORT || "1427";
+const port = process.env.CE_PASSAGE_PORT || "1424";
 const url = `http://127.0.0.1:${port}/mcp`;
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
 

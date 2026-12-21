@@ -6,7 +6,7 @@ import { test } from "node:test";
 const resource = name => readFileSync(new URL("../src-tauri/resources/adblock/" + name, import.meta.url), "utf8");
 const elements = resource("elements.js");
 const picker = resource("pick-element.js");
-const port = process.env.CE_PASSAGE_PORT || 1427;
+const port = process.env.CE_PASSAGE_PORT || 1424;
 
 async function fixture(scenario) {
   const expression = `(async () => {

@@ -614,8 +614,8 @@ mod tests {
             Some("https://example.com".to_string())
         );
         assert_eq!(
-            http_origin("http://localhost:1422/app"),
-            Some("http://localhost:1422".to_string())
+            http_origin("http://localhost:1423/app"),
+            Some("http://localhost:1423".to_string())
         );
         assert_eq!(http_origin("ce://newtab"), None);
         assert_eq!(http_origin("file:///C:/page.html"), None);

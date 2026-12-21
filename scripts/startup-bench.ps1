@@ -10,7 +10,7 @@ param(
     [switch]$ObservePixels
 )
 $ErrorActionPreference = "Stop"
-$devPort = if ($env:CE_PASSAGE_PORT) { [int]$env:CE_PASSAGE_PORT } else { 1427 }
+$devPort = if ($env:CE_PASSAGE_PORT) { [int]$env:CE_PASSAGE_PORT } else { 1424 }
 if ($devPort -eq $Port) { throw "Choose a different port from the dev process" }
 $dev = "http://127.0.0.1:$devPort/health"
 $devStart = (Invoke-RestMethod $dev -TimeoutSec 5).startedAt

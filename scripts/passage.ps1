@@ -13,7 +13,7 @@ param(
   [Parameter(Position = 1)][string]$Json = "{}"
 )
 
-$port = if ($env:CE_PASSAGE_PORT) { $env:CE_PASSAGE_PORT } else { 1427 }
+$port = if ($env:CE_PASSAGE_PORT) { $env:CE_PASSAGE_PORT } else { 1424 }
 $base = "http://127.0.0.1:$port"
 
 try {

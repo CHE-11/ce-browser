@@ -5,7 +5,7 @@ alwaysApply: true
 
 # Passage
 
-A dev build (`pnpm tauri dev`) runs passage, an MCP and HTTP server on `http://127.0.0.1:1427` (`CE_PASSAGE_PORT` overrides the port). Release builds never start it. Code: `src-tauri/src/debug/passage.rs`.
+A dev build (`pnpm tauri dev`) runs passage, an MCP and HTTP server on `http://127.0.0.1:1424` (`CE_PASSAGE_PORT` overrides the port). Release builds never start it. Code: `src-tauri/src/debug/passage.rs`.
 
 - Use the `ce-passage` MCP server from `.cursor/mcp.json`. When it is not connected, call the same tools from the shell: `./scripts/passage.ps1 <tool> '<json args>'`.
 - Reuse either dev task or start **Run Dev Hidden** through Tasks MCP. Wait for `passage: listening` or `./scripts/passage.ps1 health`.

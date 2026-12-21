@@ -406,7 +406,7 @@ mod tests {
     #[test]
     fn tracked_skips_internal_pages() {
         assert!(tracked("https://example.com/a"));
-        assert!(tracked("http://localhost:1422/"));
+        assert!(tracked("http://localhost:1423/"));
         assert!(tracked("file:///C:/notes.txt"));
         assert!(!tracked("ce://history"));
         assert!(!tracked("ce://newtab"));

@@ -4500,7 +4500,7 @@ fn content_script(app: &AppHandle) -> String {
     format!("{CONTENT_JS_START}{payload}; var appOrigin = {origin};\n{CONTENT_JS_END}")
 }
 
-/// `http://localhost:1422` with no path or fragment, so a document can be compared to the app.
+/// `http://localhost:1423` with no path or fragment, so a document can be compared to the app.
 fn origin_prefix(url: &Url) -> String {
     let host = url.host_str().unwrap_or("");
     match url.port() {

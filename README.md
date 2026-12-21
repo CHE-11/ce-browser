@@ -41,9 +41,9 @@ Only recognized crate directories in `debug/incremental` qualify. The script kee
 
 ## MCP and Developer Tools
 
-A dev build (`pnpm tauri dev`) starts Passage, a local MCP server that lets a coding agent inspect and drive the running app. Release builds never start it. It listens on `http://127.0.0.1:1427` (`CE_PASSAGE_PORT` overrides the port) and is ready when the app prints `passage: listening`. `GET /health` returns the process id, version, port and `startedAt`.
+A dev build (`pnpm tauri dev`) starts Passage, a local MCP server that lets a coding agent inspect and drive the running app. Release builds never start it. It listens on `http://127.0.0.1:1424` (`CE_PASSAGE_PORT` overrides the port) and is ready when the app prints `passage: listening`. `GET /health` returns the process id, version, port and `startedAt`.
 
-Cursor connects through `.cursor/mcp.json`, which points the `ce-passage` server at `http://127.0.0.1:1427/mcp`. The same tools are available from the shell when that server is not connected:
+Cursor connects through `.cursor/mcp.json`, which points the `ce-passage` server at `http://127.0.0.1:1424/mcp`. The same tools are available from the shell when that server is not connected:
 
 For MCP clients using a stdio command, use the adapter below (replace the path with the absolute path to this checkout). The dev build must be running; set `CE_PASSAGE_PORT` in the adapter's environment if the server uses a custom port.
 

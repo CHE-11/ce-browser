@@ -4,7 +4,7 @@ ce-browser has two local MCP servers. **Passage** is a developer server for insp
 
 ## Passage (development)
 
-Start the app with `pnpm tauri dev` and wait for `passage: listening`. Passage listens at `http://127.0.0.1:1427/mcp` by default; set `CE_PASSAGE_PORT` to change the port. `GET /health` reports the process ID, version, port, and `startedAt`. After a Rust rebuild, check that `startedAt` changes before calling tools again.
+Start the app with `pnpm tauri dev` and wait for `passage: listening`. Passage listens at `http://127.0.0.1:1424/mcp` by default; set `CE_PASSAGE_PORT` to change the port. `GET /health` reports the process ID, version, port, and `startedAt`. After a Rust rebuild, check that `startedAt` changes before calling tools again.
 
 An MCP client can connect directly to that HTTP URL. A client that needs a stdio command can use the adapter in this directory (replace the path with the absolute path to your checkout):
 

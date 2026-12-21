@@ -1,5 +1,8 @@
 import { useState } from "react";
-import { Bot, LoaderCircle, Send, X } from "lucide-react";
+import { Bot, LoaderCircle, MoveDiagonal2, Send, X } from "lucide-react";
+import { Markdown } from "@/components/Markdown";
+import { useChatResize } from "@/lib/useChatResize";
+import { cn } from "@/lib/cn";
 import { Button } from "@/components/Button";
 import { ModelPicker } from "@/components/ModelPicker";
 import { askAi, askBookmarks } from "@/lib/browser-client";
@@ -12,6 +15,7 @@ type CollectionChatProps =
 
 export function CollectionChat(props: CollectionChatProps) {
   const { kind } = props;
+  const resize = useChatResize();
   const [open, setOpen] = useState(false);
   const [model, setModel] = useState("");
   const [draft, setDraft] = useState("");
@@ -54,9 +58,27 @@ export function CollectionChat(props: CollectionChatProps) {
         <Bot aria-hidden className="size-4" /> Ask about {kind}
       </Button>
       {open ? (
-        <section id={`${kind.toLowerCase()}-chat`} aria-label={`Chat about ${kind}`} className="fixed bottom-16 right-4 z-30 flex h-[min(32rem,75vh)] w-[min(24rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl border border-zinc-700 bg-zinc-950 shadow-2xl">
-          <header className="flex items-center justify-between border-b border-zinc-800 px-3 py-2">
-            <h2 className="text-sm font-medium">Ask about {kind}</h2>
+        <section
+          id={`${kind.toLowerCase()}-chat`}
+          ref={resize.panel}
+          aria-label={`Chat about ${kind}`}
+          style={resize.size}
+          className="fixed bottom-16 right-4 z-30 flex h-[min(32rem,75vh)] max-h-[calc(100vh-5rem)] w-96 max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-xl border border-zinc-700 bg-zinc-950 shadow-2xl"
+        >
+          <header id={`${kind.toLowerCase()}-chat-header`} className="flex items-center gap-2 border-b border-zinc-800 px-3 py-2">
+            {kind === "Bookmarks" && (
+              <button
+                id="bookmarks-chat-resize"
+                type="button"
+                aria-label="Resize bookmark chat with arrow keys"
+                title="Drag to resize · Double-click to reset"
+                className="-ml-2 grid size-7 touch-none cursor-nwse-resize place-items-center rounded text-zinc-400 hover:bg-zinc-800 hover:text-sky-300"
+                {...resize.handle}
+              >
+                <MoveDiagonal2 aria-hidden className="size-4" />
+              </button>
+            )}
+            <h2 id={`${kind.toLowerCase()}-chat-title`} className="flex-1 text-sm font-medium">Ask about {kind}</h2>
             <button aria-label="Close chat" className="rounded p-1 text-zinc-400 hover:bg-zinc-800" onClick={() => setOpen(false)}><X className="size-4" /></button>
           </header>
           {props.kind === "Bookmarks" && (
@@ -72,7 +94,18 @@ export function CollectionChat(props: CollectionChatProps) {
           )}
           <div className="flex-1 space-y-3 overflow-y-auto p-3" aria-live="polite">
             {messages.length === 0 ? <p className="text-xs text-zinc-500">Ask a question about your saved {kind.toLowerCase()}.</p> : null}
-            {messages.map((message, index) => <p key={index} className={`whitespace-pre-wrap rounded-lg p-2 text-sm ${message.role === "user" ? "ml-6 bg-sky-950 text-sky-100" : "mr-6 bg-zinc-900 text-zinc-200"}`}>{message.text}</p>)}
+            {messages.map((message, index) => {
+              const id = `${kind.toLowerCase()}-chat-message-${index}`;
+              if (kind === "Bookmarks" && message.role === "assistant") {
+                return <Markdown key={index} id={id} text={message.text} className="rounded-lg bg-zinc-900 p-3 text-zinc-200" />;
+              }
+              return (
+                <p id={id} key={index} className={cn("whitespace-pre-wrap rounded-lg p-2 text-sm [overflow-wrap:anywhere]",
+                  message.role === "user" ? "ml-6 bg-sky-950 text-sky-100" : "mr-6 bg-zinc-900 text-zinc-200")}>
+                  {message.text}
+                </p>
+              );
+            })}
             {busy ? <p className="flex items-center gap-2 text-xs text-zinc-400"><LoaderCircle className="size-4 animate-spin" /> Thinking…</p> : null}
             {error ? <p role="alert" className="text-xs text-amber-300">{error}</p> : null}
           </div>

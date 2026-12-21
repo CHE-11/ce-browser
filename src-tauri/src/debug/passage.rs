@@ -21,7 +21,7 @@ use crate::automation::driver;
 use crate::automation::mcp::{header, origin_allowed, reply, rpc_error, rpc_result};
 use crate::{capture, profiles, settings, tabs, webview2};
 
-const DEFAULT_PORT: u16 = 1427;
+const DEFAULT_PORT: u16 = 1424;
 const PORT_ENV: &str = "CE_PASSAGE_PORT";
 const PROTOCOL_VERSION: &str = "2025-06-18";
 const BODY_LIMIT: u64 = 4_000_000;
@@ -1057,7 +1057,7 @@ mod tests {
     #[test]
     fn web_pages_are_refused() {
         assert!(origin_allowed(None));
-        assert!(origin_allowed(Some("http://127.0.0.1:1427")));
+        assert!(origin_allowed(Some("http://127.0.0.1:1424")));
         assert!(!origin_allowed(Some("https://example.com")));
         assert!(!origin_allowed(Some("http://tauri.localhost")));
     }

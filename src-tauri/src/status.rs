@@ -747,14 +747,14 @@ mod tests {
             &["https://www.example.com/a".to_string()],
         ));
         assert!(source_matches(
-            "http://localhost:1422/#/newtab",
+            "http://localhost:1423/#/newtab",
             &["#/newtab".to_string()]
         ));
         assert!(!source_matches(
-            "http://localhost:1422/#/settings",
+            "http://localhost:1423/#/settings",
             &["#/newtab".to_string()]
         ));
-        assert!(!fragment_matches("http://localhost:1422/#/newtab", "new"));
+        assert!(!fragment_matches("http://localhost:1423/#/newtab", "new"));
     }
 
     #[test]

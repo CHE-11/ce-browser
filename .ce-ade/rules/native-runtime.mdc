@@ -5,7 +5,7 @@ alwaysApply: true
 
 # Native runtime
 
-ce-browser is a Tauri 2 + Vite desktop app. The webviews load `http://localhost:1422`, but that URL is not a usable app. `@tauri-apps/api` (`invoke`, events, dialog) only exists inside the native window.
+ce-browser is a Tauri 2 + Vite desktop app. The webviews load `http://localhost:1423`, but that URL is not a usable app. `@tauri-apps/api` (`invoke`, events, dialog) only exists inside the native window.
 
 - Check both dev tasks first. Reuse an active or starting run and leave it running.
 - Default to **Run Dev Hidden** for agent checks. Use **Run Dev** for interactive testing that needs a visible window.

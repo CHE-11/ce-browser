@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 const script = readFileSync(new URL("../src-tauri/resources/adblock/sponsored.js", import.meta.url), "utf8");
-const port = process.env.CE_PASSAGE_PORT || 1427;
+const port = process.env.CE_PASSAGE_PORT || 1424;
 
 async function fixture(site, html, scenario, hostname = "www." + site, hideListings = true) {
   const expression = `(async () => {
