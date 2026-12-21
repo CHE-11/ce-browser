@@ -1,3 +1,4 @@
+import { releaseNotes } from "./release-notes.mjs";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
@@ -56,10 +57,12 @@ if (remote.status !== 0) {
 }
 
 const repository = gh(["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"]);
-run(["release", "create", tag, installer, signature, "--title", tag, "--target", sha, "--generate-notes", "--latest"]);
+const notes = releaseNotes(repository, tag);
+const notesPath = join(bundleDir, "release-notes.md");
+writeFileSync(notesPath, notes);
+run(["release", "create", tag, installer, signature, "--title", tag, "--target", sha, "--notes-file", notesPath, "--latest"]);
 
 // The updater reads latest.json from the newest release. Its notes also fill ce://whats-new.
-const notes = gh(["release", "view", tag, "--json", "body", "-q", ".body"]);
 const update = {
   version,
   notes,
