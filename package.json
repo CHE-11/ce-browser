@@ -1,7 +1,7 @@
 {
   "name": "ce-browser",
   "private": true,
-  "version": "0.1.224",
+  "version": "0.1.225",
   "scripts": {
     "dev": "pnpm --dir frontend dev",
     "build": "pnpm --dir frontend build",
