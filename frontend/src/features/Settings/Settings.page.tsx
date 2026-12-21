@@ -132,6 +132,7 @@ export function SettingsPage() {
             <EmptyState id="settings-page-empty" icon={SearchX} title="No settings match that search" hint="Try a shorter word, such as zoom, tabs or privacy." />
 
           ) : null}
+          <UpdateSection settings={settings} query={query} onUpdate={update} onError={onError} onMatch={onMatch} />
           <ProfilesSection settings={settings} query={query} onUpdate={update} onError={onError} onMatch={onMatch} revision={profileRevision} />
 
           <AppearanceSection settings={settings} query={query} onUpdate={update} onError={onError} onMatch={onMatch} />
@@ -151,7 +152,6 @@ export function SettingsPage() {
           />
           <SystemSection settings={settings} query={query} onUpdate={update} onError={onError} onMatch={onMatch} />
           <TabsSection settings={settings} query={query} onUpdate={update} onError={onError} onMatch={onMatch} />
-          <UpdateSection settings={settings} query={query} onUpdate={update} onError={onError} onMatch={onMatch} />
           <ToolsSection settings={settings} query={query} onUpdate={update} onError={onError} onMatch={onMatch} />
   
         </div>
