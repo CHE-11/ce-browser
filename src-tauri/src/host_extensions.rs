@@ -2680,12 +2680,12 @@ fn dispatch(app: &AppHandle, id: &str, method: &str, params: &Value) -> Result<V
             let tab = tab_field(params)?;
             let x = float_field(params, "x")?;
             let y = float_field(params, "y")?;
-            crate::automation::driver::click_at(app, tab, x, y, "left", false)?;
+            crate::page_interaction::click_at(app, tab, x, y, "left", false)?;
             Ok(Value::Null)
         }
         "page.type" => {
             need("page")?;
-            crate::automation::driver::type_text(
+            crate::page_interaction::type_text(
                 app,
                 tab_field(params)?,
                 None,
@@ -2698,7 +2698,7 @@ fn dispatch(app: &AppHandle, id: &str, method: &str, params: &Value) -> Result<V
         "page.scroll" => {
             need("page")?;
             let dy = float_field(params, "dy").unwrap_or(1.0);
-            crate::automation::driver::scroll(app, tab_field(params)?, None, dy, false)?;
+            crate::page_interaction::scroll(app, tab_field(params)?, None, dy, false)?;
             Ok(Value::Null)
         }
         "bookmarks.list" => {
@@ -3415,10 +3415,10 @@ fn resize_store_panel(app: &AppHandle, window: &str, id: &str) {
     if showing_store_panel(app, window, id).is_empty() || !store_panel_resizable(app, id) {
         return;
     }
-    let Ok(width) = crate::automation::panel::track_column(
+    let Ok(width) = crate::panels::track_column(
         app,
         window,
-        crate::automation::panel::ColumnDrag {
+        crate::panels::ColumnDrag {
             id: tabs::extension_panel_id(id),
             edge: store_panel_edge(app, id),
             min: f64::from(PANEL_MIN),
@@ -3817,10 +3817,10 @@ fn resize_open_panel(app: &AppHandle, loaded: &Loaded) -> Result<Value, String> 
     let edge = tabs::dock_entry(app, &window, &tabs::extension_panel_id(&loaded.record.id))
         .map(|entry| entry.edge)
         .unwrap_or(layout.edge);
-    let width = crate::automation::panel::track_column(
+    let width = crate::panels::track_column(
         app,
         &window,
-        crate::automation::panel::ColumnDrag {
+        crate::panels::ColumnDrag {
             id: tabs::extension_panel_id(&loaded.record.id),
             edge,
             min: f64::from(layout.min_width),

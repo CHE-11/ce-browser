@@ -12,8 +12,7 @@ import { PanelSurface } from "./components/PanelDock";
 import { BrowserPage } from "./features/Browser/Browser.page";
 import "./index.css";
 
-const AutomationsPage = lazy(() => import("./built_in_extensions/automation/Automations.page").then((module) => ({ default: module.AutomationsPage })));
-const AutomationsPanelPage = lazy(() => import("./built_in_extensions/automation/AutomationsPanel.page").then((module) => ({ default: module.AutomationsPanelPage })));
+const DatasetsPage = lazy(() => import("./features/Datasets/Datasets.page").then((module) => ({ default: module.DatasetsPage })));
 const CaptureEditorPage = lazy(() => import("./built_in_extensions/capture-editor/CaptureEditor.page").then((module) => ({ default: module.CaptureEditorPage })));
 const DownloadsPage = lazy(() => import("./features/Downloads/Downloads.page").then((module) => ({ default: module.DownloadsPage })));
 const FilesPage = lazy(() => import("./built_in_extensions/files/Files.page").then((module) => ({ default: module.FilesPage })));
@@ -37,8 +36,6 @@ const ShoppingPanelPage = lazy(() => import("./built_in_extensions/shopping/Shop
 const WhatsNewPage = lazy(() => import("./features/WhatsNew/WhatsNew.page").then((module) => ({ default: module.WhatsNewPage })));
 const BookmarksPage = lazy(() => import("./features/Bookmarks/Bookmarks.page").then((module) => ({ default: module.BookmarksPage })));
 const BoardsPage = lazy(() => import("./built_in_extensions/boards/page/Boards.page").then((module) => ({ default: module.BoardsPage })));
-const DebugHudPage = lazy(() => import("./built_in_extensions/debug-hud/DebugHud.page").then((module) => ({ default: module.DebugHudPage })));
-const DebugOutlinePage = lazy(() => import("./built_in_extensions/debug-hud/DebugOutline.page").then((module) => ({ default: module.DebugOutlinePage })));
 const HistoryPage = lazy(() => import("./features/History/History.page").then((module) => ({ default: module.HistoryPage })));
 
 if (import.meta.env.DEV) startPerformanceTracking();
@@ -125,12 +122,6 @@ function App() {
       return <BoardsPage params={route.params} />;
     case "whats-new":
       return <WhatsNewPage params={route.params} />;
-    case "automations-panel":
-      return (
-        <PanelSurface>
-          <AutomationsPanelPage />
-        </PanelSurface>
-      );
     case "scripting-panel":
       return (
         <PanelSurface>
@@ -143,12 +134,8 @@ function App() {
           <ConsolePanelPage owner={route.params.get("owner") ?? ""} />
         </PanelSurface>
       );
-    case "automations":
-      return <AutomationsPage params={route.params} />;
-    case "debug-hud":
-      return <DebugHudPage />;
-    case "debug-outline":
-      return <DebugOutlinePage params={route.params} />;
+    case "datasets":
+      return <DatasetsPage params={route.params} />;
     default:
       return <BookmarksPage />;
   }

@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
-use crate::automation::driver;
+use crate::page_interaction as driver;
 use crate::{ai, files, paths, settings, tabs};
 
 const FILE: &str = "text-rewrite.json";

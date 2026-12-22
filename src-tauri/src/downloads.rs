@@ -590,7 +590,7 @@ fn track(
     app: &AppHandle,
     operation: &ICoreWebView2DownloadOperation,
     path: PathBuf,
-    tab: u32,
+    _tab: u32,
 ) -> windows::core::Result<()> {
     unsafe {
         let url = read_pwstr(|value| operation.Uri(value));
@@ -627,7 +627,6 @@ fn track(
             );
             id
         });
-        crate::automation::effects::note_download(tab, id, file_name, path_text);
         OPERATIONS.with(|operations| operations.borrow_mut().insert(id, operation.clone()));
 
         let mut token = 0i64;
@@ -726,9 +725,6 @@ fn state_changed(app: &AppHandle, id: u32, operation: &ICoreWebView2DownloadOper
         IN_PROGRESS
     };
     let finished = next == COMPLETED || next == CANCELLED || (next == INTERRUPTED && !can_resume);
-    if finished {
-        crate::automation::effects::finish_download(id, next == COMPLETED);
-    }
     with_state(app, |state| {
         if let Some(item) = state.items.iter_mut().find(|item| item.id == id) {
             item.state = next.into();
@@ -751,13 +747,6 @@ fn state_changed(app: &AppHandle, id: u32, operation: &ICoreWebView2DownloadOper
     });
     if finished {
         OPERATIONS.with(|operations| operations.borrow_mut().remove(&id));
-    }
-    if next == COMPLETED {
-        let name = Path::new(&path)
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or(path.clone());
-        crate::automation::scheduler::on_download(app, &name, &path);
     }
     changed(app, true);
 }
@@ -1544,9 +1533,6 @@ fn mark_completed(app: &AppHandle, id: u32) {
         state.last_emit.remove(&id);
     });
     jobs().remove(&id);
-    if let Ok(item) = item(app, id) {
-        crate::automation::scheduler::on_download(app, &item.file_name, &item.path);
-    }
     changed(app, true);
 }
 

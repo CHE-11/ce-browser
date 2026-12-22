@@ -111,21 +111,6 @@ pub fn duplicate_folder(app: &AppHandle, id: &str) -> Result<BoardFolder, String
     change(app, |boards| boards.duplicate_folder(id))
 }
 
-/// The folder with this name, made at the top level when there is none.
-pub fn folder_named(app: &AppHandle, name: &str) -> Result<String, String> {
-    change(app, |boards| {
-        let lower = name.trim().to_lowercase();
-        if let Some(folder) = boards
-            .folders
-            .iter()
-            .find(|folder| folder.name.to_lowercase() == lower)
-        {
-            return Ok(folder.id.clone());
-        }
-        Ok(boards.create_folder(name, None)?.id)
-    })
-}
-
 pub fn update_pin(app: &AppHandle, id: &str, patch: &PinPatch) -> Result<(), String> {
     change(app, |boards| boards.update_pin(id, patch))
 }

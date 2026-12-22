@@ -4,7 +4,7 @@ import { builtinTool } from "@/built_in_extensions/builtin";
 import { tabParams } from "@/built_in_extensions/shared";
 import {
   collapseSidePanel, openExtensionPanel, openHostPopout, openPopup, showNotice,
-  toggleAutomationPanel, toggleConsolePanel, toggleHostPanel,
+  toggleConsolePanel, toggleHostPanel,
   toggleScriptingPanel, toggleShoppingPanel,
 } from "@/lib/browser-client";
 import { extensionOpenAs } from "@/lib/extension-open";
@@ -22,7 +22,6 @@ type Props = {
 };
 
 const panelTools = new Map([
-  ["automations", toggleAutomationPanel],
   ["console", toggleConsolePanel],
   ["scripting", toggleScriptingPanel],
   ["shopping", toggleShoppingPanel],

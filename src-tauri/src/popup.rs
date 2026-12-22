@@ -1510,7 +1510,6 @@ struct DownloadsClick {
 pub fn dismiss_downloads_outside(app: &AppHandle, x: i32, y: i32) {
     if app.try_state::<Popups>().is_none()
         || crate::downloads::dragging_file()
-        || crate::debug::hud_contains_point(app, x, y)
     {
         return;
     }
@@ -1563,8 +1562,8 @@ pub fn dismiss_downloads_outside(app: &AppHandle, x: i32, y: i32) {
     }
 }
 
-/// A mouse button went down at screen px. A popup kept open while the debug HUD or DevTools
-/// had focus closes unless the click is in that popup, the HUD or DevTools.
+/// A mouse button went down at screen px. A popup kept open while DevTools
+/// had focus closes unless the click is in that popup or DevTools.
 pub fn dismiss_held_outside(app: &AppHandle, x: i32, y: i32) {
     if app.try_state::<Popups>().is_none() {
         return;
@@ -1635,20 +1634,8 @@ pub fn lost_focus(app: &AppHandle, label: &str) {
     close_unless_focused(app, window);
 }
 
-/// The dev debug HUD lost focus. A popup it kept open, because the HUD took focus from it,
-/// closes now unless focus went back into the popup.
-pub fn debug_hud_lost_focus(app: &AppHandle, window: &str) {
-    let watched = with(app, |state| {
-        let first = state.stacks.get(window)?.levels.first()?;
-        first.focus.then_some(())
-    });
-    if watched.is_some() {
-        close_unless_focused(app, window.to_string());
-    }
-}
-
 /// Closes `window`'s stack after focus settles, unless it landed in one of the stack's
-/// windows or in the debug HUD, which inspects popups without dismissing them.
+/// windows or in DevTools.
 fn close_unless_focused(app: &AppHandle, window: String) {
     let app = app.clone();
     std::thread::spawn(move || {

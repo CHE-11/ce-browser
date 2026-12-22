@@ -23,6 +23,7 @@ pub struct AiKeyStatus {
     pub from_env: bool,
     /// Ciphertext is present but DPAPI could not decrypt it.
     pub unreadable: bool,
+    pub approved_origin: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -38,32 +39,109 @@ struct SecretSlot {
     ciphertext: String,
 }
 
-pub fn status(app: &AppHandle, provider: &str) -> AiKeyStatus {
-    let provider = clean_provider(provider);
-    match read_plain(app, &provider) {
-        Ok(Some(plain)) => AiKeyStatus {
+// The destination and provider are protected together with the key. Old entries
+// contain only a key. Only fixed-origin providers can use those automatically.
+#[derive(Serialize, Deserialize)]
+struct Credential {
+    provider: String,
+    origin: Option<String>,
+    key: String,
+}
+
+const PREFIX: &str = "ce-key-v1\0";
+
+impl Credential {
+    fn decode(provider: &str, plain: String) -> Result<Self, ()> {
+        if let Some(payload) = plain.strip_prefix(PREFIX) {
+            let saved: Self = serde_json::from_str(payload).map_err(|_| ())?;
+            return (saved.provider == provider).then_some(saved).ok_or(());
+        }
+        Ok(Self {
+            provider: provider.into(),
+            origin: None,
+            key: plain,
+        })
+    }
+
+    fn for_origin(self, origin: &str) -> Result<String, String> {
+        if matches!(self.provider.as_str(), "custom" | "local")
+            && self.origin.as_deref() != Some(origin)
+        {
+            return Err(
+                "Approve this destination in AI settings before using the saved key.".into(),
+            );
+        }
+        Ok(self.key)
+    }
+}
+
+pub fn status(app: &AppHandle, provider: &str) -> Result<AiKeyStatus, String> {
+    let provider = clean_provider(provider)?;
+    Ok(match read_plain(app, &provider) {
+        Ok(Some(saved)) => AiKeyStatus {
             has_key: true,
-            hint: hint_of(&plain),
+            hint: hint_of(&saved.key),
+            approved_origin: saved.origin,
             from_env: false,
             unreadable: false,
         },
         Ok(None) => AiKeyStatus {
+            approved_origin: None,
             has_key: false,
             hint: String::new(),
             from_env: env_key(&provider).is_some(),
             unreadable: false,
         },
         Err(_) => AiKeyStatus {
+            approved_origin: None,
             has_key: false,
             hint: String::new(),
             from_env: false,
             unreadable: true,
         },
-    }
+    })
 }
 
+pub fn save(
+    app: &AppHandle,
+    provider: &str,
+    key: Option<String>,
+    endpoint: &str,
+) -> Result<AiKeyStatus, String> {
+    let provider = clean_provider(provider)?;
+    let origin = crate::ai::credential_origin(&provider, endpoint)?;
+    let key = match key {
+        Some(key) => key,
+        None if matches!(provider.as_str(), "local" | "custom") => {
+            read_plain(app, &provider)
+                .map_err(|_| UNREADABLE)?
+                .ok_or("No saved key to approve.")?
+                .key
+        }
+        None => return Err("Enter a key first.".into()),
+    };
+    persist(&secret_path(app), provider.clone(), &key, Some(origin))?;
+    status(app, &provider)
+}
+
+// Import from older settings without trusting a synced custom endpoint.
 pub fn store_key(app: &AppHandle, provider: &str, key: &str) -> Result<(), String> {
-    let provider = clean_provider(provider);
+    let provider = clean_provider(provider)?;
+    if read_plain(app, &provider)
+        .map_err(|_| UNREADABLE)?
+        .is_some()
+    {
+        return Err("A key is already saved.".into());
+    }
+    persist(&secret_path(app), provider, key, None)
+}
+
+fn persist(
+    path: &std::path::Path,
+    provider: String,
+    key: &str,
+    origin: Option<String>,
+) -> Result<(), String> {
     let key = key.trim();
     if key.is_empty() {
         return Err("Enter a key first.".into());
@@ -71,10 +149,19 @@ pub fn store_key(app: &AppHandle, provider: &str, key: &str) -> Result<(), Strin
     if key.chars().count() > 512 {
         return Err("That key is too long.".into());
     }
-    let ciphertext =
-        protect(key).map_err(|_| "Couldn't save the key on this computer.".to_string())?;
+    if key.chars().any(char::is_control) {
+        return Err("The key contains invalid characters.".into());
+    }
+    let payload = serde_json::to_string(&Credential {
+        provider: provider.clone(),
+        origin,
+        key: key.to_owned(),
+    })
+    .map_err(|_| "Unable to encode key.")?;
+    let ciphertext = protect(&format!("{PREFIX}{payload}"))
+        .map_err(|_| "Couldn't save the key on this computer.")?;
     let encoded = base64::engine::general_purpose::STANDARD.encode(ciphertext);
-    files::update_json(&secret_path(app), |file: &mut SecretFile| {
+    files::update_json(path, |file: &mut SecretFile| {
         file.keys.retain(|slot| slot.provider != provider);
         file.keys.push(SecretSlot {
             provider,
@@ -84,18 +171,22 @@ pub fn store_key(app: &AppHandle, provider: &str, key: &str) -> Result<(), Strin
 }
 
 pub fn clear_key(app: &AppHandle, provider: &str) -> Result<(), String> {
-    let provider = clean_provider(provider);
-    files::update_json(&secret_path(app), |file: &mut SecretFile| {
+    clear_at(&secret_path(app), provider)
+}
+
+fn clear_at(path: &std::path::Path, provider: &str) -> Result<(), String> {
+    let provider = clean_provider(provider)?;
+    files::update_json(path, |file: &mut SecretFile| {
         file.keys.retain(|slot| slot.provider != provider);
     })
 }
 
 /// Saved key, or the provider's environment variable when nothing is saved.
 /// The value is for the request only. Callers must not log it or return it.
-pub fn resolve(app: &AppHandle, provider: &str) -> Result<Option<String>, String> {
-    let provider = clean_provider(provider);
+pub fn resolve(app: &AppHandle, provider: &str, origin: &str) -> Result<Option<String>, String> {
+    let provider = clean_provider(provider)?;
     match read_plain(app, &provider) {
-        Ok(Some(key)) => Ok(Some(key)),
+        Ok(Some(saved)) => saved.for_origin(origin).map(Some),
         Ok(None) => Ok(env_key(&provider)),
         Err(_) => Err(UNREADABLE.to_string()),
     }
@@ -115,19 +206,24 @@ pub fn env_key(provider: &str) -> Option<String> {
     })
 }
 
-fn clean_provider(provider: &str) -> String {
-    match provider.trim() {
-        "openai" | "claude" | "custom" | "local" => provider.trim().to_string(),
-        _ => "local".into(),
+fn clean_provider(provider: &str) -> Result<String, String> {
+    match provider {
+        "openai" | "claude" | "custom" | "local" => Ok(provider.into()),
+        _ => Err("Unknown AI provider.".into()),
     }
 }
 
 fn hint_of(key: &str) -> String {
-    let chars: Vec<char> = key.chars().collect();
-    if chars.len() < 4 {
+    if key.chars().take(9).count() < 9 {
         return String::new();
     }
-    chars[chars.len() - 4..].iter().collect()
+    key.chars()
+        .rev()
+        .take(4)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect()
 }
 
 fn secret_path(app: &AppHandle) -> PathBuf {
@@ -147,79 +243,6 @@ fn profile_secret_file(app: &AppHandle, id: &str, file: &str) -> PathBuf {
     paths::root_local_dir(app).join("secrets").join(name)
 }
 
-/// Named values automations put into pages as `{{secret:name}}`. Same DPAPI protection as the
-/// API keys, in a file of its own so a provider key and a vault entry never share a name.
-fn vault_path(app: &AppHandle) -> PathBuf {
-    profile_secret_file(app, &profiles::active_id(), VAULT_FILE_NAME)
-}
-
-const VAULT_FILE_NAME: &str = "automation-secrets.json";
-
-/// Lowercase letters, digits, `.`, `-` and `_`, up to 64 characters.
-pub fn clean_secret_name(raw: &str) -> Option<String> {
-    let name = raw.trim().to_ascii_lowercase();
-    let valid = (1..=64).contains(&name.len())
-        && name.chars().all(|character| {
-            character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_')
-        });
-    valid.then_some(name)
-}
-
-pub fn vault_names(app: &AppHandle) -> Vec<String> {
-    let file: SecretFile = files::read_json(&vault_path(app));
-    let mut names: Vec<String> = file.keys.into_iter().map(|slot| slot.provider).collect();
-    names.sort();
-    names.dedup();
-    names
-}
-
-pub fn vault_store(app: &AppHandle, name: &str, value: &str) -> Result<(), String> {
-    let name = clean_secret_name(name)
-        .ok_or("Use letters, digits, dots, dashes or underscores for the name.")?;
-    if value.is_empty() {
-        return Err("Enter a value first.".into());
-    }
-    if value.chars().count() > 4096 {
-        return Err("That value is too long.".into());
-    }
-    let ciphertext =
-        protect(value).map_err(|_| "Couldn't save the secret on this computer.".to_string())?;
-    let encoded = base64::engine::general_purpose::STANDARD.encode(ciphertext);
-    files::update_json(&vault_path(app), |file: &mut SecretFile| {
-        file.keys.retain(|slot| slot.provider != name);
-        file.keys.push(SecretSlot {
-            provider: name,
-            ciphertext: encoded,
-        });
-    })
-}
-
-pub fn vault_clear(app: &AppHandle, name: &str) -> Result<(), String> {
-    let Some(name) = clean_secret_name(name) else {
-        return Ok(());
-    };
-    files::update_json(&vault_path(app), |file: &mut SecretFile| {
-        file.keys.retain(|slot| slot.provider != name);
-    })
-}
-
-/// The plain value of a vault entry. Callers must not log it, return it, or send it to a model.
-pub fn vault_resolve(app: &AppHandle, name: &str) -> Result<Option<String>, String> {
-    let Some(name) = clean_secret_name(name) else {
-        return Ok(None);
-    };
-    let file: SecretFile = files::read_json(&vault_path(app));
-    let Some(slot) = file.keys.iter().find(|slot| slot.provider == name) else {
-        return Ok(None);
-    };
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(slot.ciphertext.trim())
-        .map_err(|_| UNREADABLE.to_string())?;
-    let plain = unprotect(&bytes).map_err(|_| UNREADABLE.to_string())?;
-    Ok(Some(plain))
-}
-
-
 /// Copies this user's saved API keys from one profile to another. The ciphertext stays
 /// DPAPI-protected and is never written into the syncable profile folder.
 pub fn copy_keys(app: &AppHandle, from_id: &str, to_id: &str) -> Result<(), String> {
@@ -235,12 +258,14 @@ pub fn copy_keys(app: &AppHandle, from_id: &str, to_id: &str) -> Result<(), Stri
     Ok(())
 }
 
-fn read_file(app: &AppHandle) -> SecretFile {
-    files::read_json(&secret_path(app))
+fn read_plain(app: &AppHandle, provider: &str) -> Result<Option<Credential>, ()> {
+    read_at(&secret_path(app), provider)
 }
 
-fn read_plain(app: &AppHandle, provider: &str) -> Result<Option<String>, ()> {
-    let file = read_file(app);
+fn read_at(path: &std::path::Path, provider: &str) -> Result<Option<Credential>, ()> {
+    let file: SecretFile = files::read_json_checked(path)
+        .map_err(|_| ())?
+        .unwrap_or_default();
     let Some(slot) = file.keys.iter().find(|slot| slot.provider == provider) else {
         return Ok(None);
     };
@@ -251,7 +276,7 @@ fn read_plain(app: &AppHandle, provider: &str) -> Result<Option<String>, ()> {
     if plain.trim().is_empty() {
         return Ok(None);
     }
-    Ok(Some(plain))
+    Credential::decode(provider, plain).map(Some)
 }
 
 fn protect(plain: &str) -> Result<Vec<u8>, ()> {
@@ -293,6 +318,9 @@ fn protect_bytes(plain: &[u8]) -> Result<Vec<u8>, ()> {
             return Err(());
         }
         let bytes = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
+        for i in 0..output.cbData as usize {
+            output.pbData.add(i).write_volatile(0);
+        }
         let _ = LocalFree(Some(HLOCAL(output.pbData as *mut _)));
         if bytes.windows(plain.len()).any(|window| window == plain) {
             return Err(());
@@ -331,6 +359,9 @@ fn unprotect_bytes(ciphertext: &[u8]) -> Result<Vec<u8>, ()> {
             return Err(());
         }
         let bytes = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
+        for i in 0..output.cbData as usize {
+            output.pbData.add(i).write_volatile(0);
+        }
         let _ = LocalFree(Some(HLOCAL(output.pbData as *mut _)));
         Ok(bytes)
     }
@@ -363,5 +394,67 @@ mod tests {
         let opened = unprotect(&cipher).expect("decrypt");
         assert_eq!(opened, plain);
         assert_eq!(hint_of(plain), "alue");
+    }
+}
+
+#[cfg(test)]
+mod binding_tests {
+    use super::*;
+    #[test]
+    fn protected_store_round_trip_and_profile_isolation() {
+        let root = std::env::temp_dir().join(format!("ce-key-test-{}", rand::random::<u64>()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("keys.json");
+        let origin = "https://example.org";
+        for key in ["dummy-first-key", "dummy-replacement-key"] {
+            persist(&path, "custom".into(), key, Some(origin.into())).unwrap();
+            assert!(!fs::read_to_string(&path).unwrap().contains(key));
+            assert!(
+                read_at(&root.join("other-keys.json"), "custom")
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(read_at(&path, "local").unwrap().is_none());
+            let saved = read_at(&path, "custom").unwrap().unwrap();
+            assert_eq!(saved.for_origin(origin).unwrap(), key);
+        }
+        assert!(persist(&path, "custom".into(), "", None).is_err());
+        assert!(read_at(&path, "custom").unwrap().is_some());
+        clear_at(&path, "custom").unwrap();
+        assert!(read_at(&path, "custom").unwrap().is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn legacy_and_bound_keys_are_scoped() {
+        assert!(clean_provider("other").is_err());
+        assert_eq!(hint_of("abcd"), "");
+        let origin = "https://example.org";
+        assert!(
+            Credential::decode("custom", "legacy".into())
+                .unwrap()
+                .for_origin(origin)
+                .is_err()
+        );
+        let saved = Credential {
+            provider: "custom".into(),
+            origin: Some(origin.into()),
+            key: "sample".into(),
+        };
+        let payload = format!("{PREFIX}{}", serde_json::to_string(&saved).unwrap());
+        assert!(Credential::decode("local", payload.clone()).is_err());
+        assert!(
+            Credential::decode("custom", payload.clone())
+                .unwrap()
+                .for_origin("https://other.example")
+                .is_err()
+        );
+        assert_eq!(
+            Credential::decode("custom", payload)
+                .unwrap()
+                .for_origin(origin)
+                .unwrap(),
+            "sample"
+        );
     }
 }

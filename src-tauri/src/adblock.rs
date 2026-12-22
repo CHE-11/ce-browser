@@ -214,7 +214,7 @@ pub fn element_action(
         _ => return Err("Unknown element action.".into()),
     };
     let timeout = Duration::from_secs(if action == "pick" { 125 } else { 10 });
-    crate::automation::driver::evaluate_world(app, id, &expression, timeout)
+    crate::page_interaction::evaluate_world(app, id, &expression, timeout)
 }
 
 pub fn sponsored_site(host: &str) -> Option<&'static str> {

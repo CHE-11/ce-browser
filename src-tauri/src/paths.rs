@@ -190,6 +190,15 @@ pub fn resolve_input(app: &AppHandle, input: &str, search_url: &str) -> Url {
         return internal_url(app, "newtab");
     }
     if let Some(page) = text.strip_prefix(INTERNAL_SCHEME) {
+        match page.trim_start_matches('/').split(['?', '#', '/']).next() {
+            Some("automations") if page.contains("dataset=") || page.contains("tab=datasets") => {
+                return internal_url(app, &page.replacen("automations", "datasets", 1));
+            }
+            Some("automations" | "automations-panel" | "debug-hud" | "debug-outline") => {
+                return internal_url(app, "newtab");
+            }
+            _ => {}
+        }
         if crate::guest::minimal() {
             return internal_url(app, crate::guest::page(page));
         }

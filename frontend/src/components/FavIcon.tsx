@@ -17,7 +17,7 @@ const INTERNAL_ICONS: Record<string, typeof Globe> = {
   "ce://rewrites": Code,
   "ce://storage": Database,
   "ce://whats-new": PartyPopper,
-  "ce://automations": Workflow,
+  "ce://datasets": Workflow,
 };
 
 type FavIconProps = {

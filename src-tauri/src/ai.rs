@@ -14,9 +14,48 @@ pub const LOCAL_ENDPOINT: &str = "http://127.0.0.1:11434/v1";
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 const ANTHROPIC_MAX_TOKENS: u32 = 1024;
 
+fn loopback(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(name)) => name == "localhost",
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
+
 pub fn localhost_endpoint(endpoint: &str) -> bool {
-    let lower = endpoint.to_ascii_lowercase();
-    lower.contains("://127.0.0.1") || lower.contains("://localhost") || lower.contains("://[::1]")
+    url::Url::parse(endpoint).is_ok_and(|url| loopback(&url))
+}
+
+pub fn credential_origin(provider: &str, endpoint: &str) -> Result<String, String> {
+    let url = url::Url::parse(endpoint).map_err(|_| "Enter a valid AI endpoint.")?;
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !url.has_host()
+        || endpoint.contains('\\')
+        || endpoint.chars().any(char::is_control)
+    {
+        return Err("Use a base URL without credentials, query or fragment.".into());
+    }
+    let origin = url.origin().ascii_serialization();
+    let local = loopback(&url);
+    let allowed = match provider {
+        "openai" => origin == "https://api.openai.com",
+        "claude" => origin == "https://api.anthropic.com",
+        "custom" => url.scheme() == "https" || (local && url.scheme() == "http"),
+        "local" => local && matches!(url.scheme(), "http" | "https"),
+        _ => false,
+    };
+    if !allowed {
+        return Err("Blocked AI destination. Use the official provider URL, Custom with HTTPS, or a local loopback server.".into());
+    }
+    Ok(origin)
+}
+
+fn http_client() -> ureq::Agent {
+    ureq::AgentBuilder::new().redirects(0).build()
 }
 
 pub fn chat_url(endpoint: &str) -> String {
@@ -36,7 +75,8 @@ pub fn provider_id(settings: &settings::BrowserSettings) -> &'static str {
         "openai" => "openai",
         "claude" => "claude",
         "custom" => "custom",
-        _ => "local",
+        "local" => "local",
+        _ => "unknown",
     }
 }
 
@@ -84,16 +124,7 @@ pub fn model_of(settings: &settings::BrowserSettings, override_model: &str) -> S
 pub fn available(app: &AppHandle, settings: &settings::BrowserSettings) -> bool {
     let provider = provider_id(settings);
     let endpoint = endpoint_of(settings);
-    if endpoint.is_empty() {
-        return false;
-    }
-    if provider == "local" || (provider == "custom" && localhost_endpoint(&endpoint)) {
-        return true;
-    }
-    match secrets::resolve(app, provider) {
-        Ok(Some(key)) => !key.trim().is_empty(),
-        _ => false,
-    }
+    request_key(app, provider, &endpoint).is_ok()
 }
 
 pub fn openai_body(model: &str, system: &str, user: &str, json_only: bool) -> Value {
@@ -480,7 +511,7 @@ fn reasoning_model(id: &str) -> bool {
     after.is_empty() || after.starts_with('-')
 }
 
-pub fn http_error(status: u16, endpoint: &str, body: &str) -> String {
+pub fn http_error(status: u16, endpoint: &str, _body: &str) -> String {
     let summary = match status {
         401 | 403 => "The API key was rejected.".to_string(),
         429 => "The provider is rate limited. Try again in a minute.".to_string(),
@@ -490,13 +521,10 @@ pub fn http_error(status: u16, endpoint: &str, body: &str) -> String {
         }
         _ => format!("The provider returned an error ({status})."),
     };
-    match provider_error_detail(body) {
-        Some(detail) => format!("{summary}\n{detail}"),
-        None => summary,
-    }
+    summary
 }
 
-/// Text from a provider error body, short enough to display inline.
+/// Internal retry detection only. Never return provider text to the UI.
 fn provider_error_detail(body: &str) -> Option<String> {
     let trimmed = body.trim();
     if trimmed.is_empty() || looks_like_html(trimmed) {
@@ -1320,8 +1348,15 @@ pub fn complete_tools_stream(
         request.body["stream_options"] = json!({ "include_usage": true });
     }
     let Some(response) = post_chat(
-        request.provider, &request.url, &request.endpoint, &request.key, &request.body, timeout, true,
-    )? else {
+        request.provider,
+        &request.url,
+        &request.endpoint,
+        &request.key,
+        &request.body,
+        timeout,
+        true,
+    )?
+    else {
         if let Ok(mut skip) = no_stream().lock() {
             skip.insert(request.endpoint.clone());
         }
@@ -1378,12 +1413,8 @@ fn stream_events(
         let Ok(value) = serde_json::from_str::<Value>(data) else {
             continue;
         };
-        if let Some(error) = value.get("error") {
-            let message = error
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("The assistant returned an error.");
-            return Err(message.to_string());
+        if value.get("error").is_some() {
+            return Err("The assistant returned an error.".into());
         }
         if !each(value)? {
             break;
@@ -1754,8 +1785,9 @@ pub fn test_connection(app: &AppHandle) -> Result<(), String> {
 }
 
 fn request_key(app: &AppHandle, provider: &str, endpoint: &str) -> Result<String, String> {
+    let origin = credential_origin(provider, endpoint)?;
     let optional = provider == "local" || (provider == "custom" && localhost_endpoint(endpoint));
-    match secrets::resolve(app, provider) {
+    match secrets::resolve(app, provider, &origin) {
         Ok(Some(key)) => Ok(key),
         Ok(None) if optional => Ok(String::new()),
         Ok(None) => Err("This endpoint needs an API key. Add it in Settings, under AI.".into()),
@@ -1790,13 +1822,17 @@ fn post_chat(
     loop {
         let payload = serde_json::to_string(retry.as_ref().unwrap_or(body))
             .map_err(|_| "Couldn't reach the assistant.".to_string())?;
-        let mut http = ureq::post(url)
+        let mut http = http_client()
+            .post(url)
             .timeout(timeout)
             .set("Content-Type", "application/json");
         if stream {
             http = http.set("Accept", "text/event-stream");
         }
         match authorize(http, provider, key).send_string(&payload) {
+            Ok(response) if (300..400).contains(&response.status()) => {
+                return Err("AI redirects are blocked.".into());
+            }
             Ok(response) => return Ok(Some(response)),
             Err(ureq::Error::Status(status, response)) => {
                 let error = error_body(response);
@@ -1843,7 +1879,12 @@ fn retry_effort(body: &Value, error: &str) -> Option<Value> {
     if let Some((_, choices)) = message.split_once("supported values") {
         let effort = ["low", "medium", "high", "xhigh", "minimal", "none"]
             .into_iter()
-            .find(|&value| value != current && choices.split(|c: char| !c.is_alphabetic()).any(|word| word == value))?;
+            .find(|&value| {
+                value != current
+                    && choices
+                        .split(|c: char| !c.is_alphabetic())
+                        .any(|word| word == value)
+            })?;
         next["reasoning_effort"] = json!(effort);
     } else {
         next.as_object_mut()?.remove("reasoning_effort");
@@ -1858,9 +1899,12 @@ fn get_text(
     key: &str,
     timeout: Duration,
 ) -> Result<String, String> {
-    let mut request = ureq::get(url).timeout(timeout);
+    let mut request = http_client().get(url).timeout(timeout);
     request = authorize(request, provider, key);
     match request.call() {
+        Ok(response) if (300..400).contains(&response.status()) => {
+            Err("AI redirects are blocked.".into())
+        }
         Ok(response) => read_body(response),
         Err(ureq::Error::Status(status, response)) => {
             Err(http_error(status, endpoint, &error_body(response)))
@@ -2080,7 +2124,7 @@ mod tests {
                 "https://api.openai.com/v1",
                 r#"{"error":{"message":"max_tokens is too large","type":"invalid_request_error"}}"#
             ),
-            "The provider returned an error (400).\nmax_tokens is too large"
+            "The provider returned an error (400)."
         );
         assert_eq!(
             http_error(
@@ -2088,7 +2132,7 @@ mod tests {
                 "http://127.0.0.1:11434/v1",
                 r#"{"error":"model 'missing' not found"}"#
             ),
-            "The provider returned an error (400).\nmodel 'missing' not found"
+            "The provider returned an error (400)."
         );
         assert_eq!(
             http_error(
@@ -2101,9 +2145,7 @@ mod tests {
         let long = "x".repeat(2_000);
         let body = format!(r#"{{"message":"{long}"}}"#);
         let message = http_error(400, "https://api.openai.com/v1", &body);
-        assert!(message.starts_with("The provider returned an error (400).\n"));
-        assert!(message.ends_with('…'));
-        assert!(message.chars().count() < 1_400);
+        assert_eq!(message, "The provider returned an error (400).");
         assert_eq!(
             transport_error(
                 "http://127.0.0.1:11434/v1",
@@ -2238,7 +2280,8 @@ mod tests {
         assert_eq!(next["reasoning_effort"], "low");
         assert_eq!(next["stream"], true);
         assert_eq!(next["tools"], body["tools"]);
-        let default = super::retry_effort(&body, "Unsupported parameter: reasoning_effort").unwrap();
+        let default =
+            super::retry_effort(&body, "Unsupported parameter: reasoning_effort").unwrap();
         assert!(default.get("reasoning_effort").is_none());
         assert!(super::retry_effort(&body, "Invalid API key").is_none());
     }
@@ -2449,5 +2492,53 @@ data: {\"type\":\"message_stop\"}\n";
         let saved = serde_json::to_string(&messages).unwrap();
         let loaded: Vec<ChatMessage> = serde_json::from_str(&saved).unwrap();
         assert_eq!(loaded.len(), messages.len());
+    }
+}
+
+#[cfg(test)]
+mod destination_tests {
+    use super::*;
+    #[test]
+    fn origins_are_checked_before_key_lookup() {
+        for (provider, endpoint) in [
+            ("openai", OPENAI_ENDPOINT),
+            ("claude", CLAUDE_ENDPOINT),
+            ("local", LOCAL_ENDPOINT),
+            ("custom", "https://example.org:9443/v1"),
+            ("local", "http://[::1]:9000/v1"),
+        ] {
+            assert!(credential_origin(provider, endpoint).is_ok());
+        }
+        for (provider, endpoint) in [
+            ("openai", "https://api.openai.com.example.org"),
+            ("claude", OPENAI_ENDPOINT),
+            ("openai", "https://api.openai.com:444"),
+            ("openai", "http://api.openai.com"),
+            ("custom", "http://example.org"),
+            ("custom", "https://user@example.org"),
+            ("local", "https://localhost.example.org"),
+            ("local", "http://127.0.0.1.example.org"),
+            ("custom", "https://example.org/?key=private"),
+            ("invalid", LOCAL_ENDPOINT),
+        ] {
+            assert!(credential_origin(provider, endpoint).is_err());
+        }
+        assert!(!http_error(400, OPENAI_ENDPOINT, "sample-secret").contains("sample-secret"));
+    }
+
+    #[test]
+    fn redirects_stop_before_the_second_request() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
+        let worker = std::thread::spawn(move || {
+            use std::io::Write;
+            let (mut client, _) = server.accept().unwrap();
+            let mut request = [0; 4096];
+            client.read(&mut request).unwrap();
+            client.write_all(b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        });
+        let result = get_text("local", &url, &url, "sample", Duration::from_secs(3));
+        worker.join().unwrap();
+        assert_eq!(result.unwrap_err(), "AI redirects are blocked.");
     }
 }

@@ -17,8 +17,8 @@ use tauri::{AppHandle, Manager, Webview};
 use tiny_http::{Method, Request, Server};
 
 use super::{DebugIpcRecord, DebugLogLine, webviews};
-use crate::automation::driver;
-use crate::automation::mcp::{header, origin_allowed, reply, rpc_error, rpc_result};
+use crate::page_interaction as driver;
+use super::protocol::{header, origin_allowed, reply, rpc_error, rpc_result};
 use crate::{capture, profiles, settings, tabs, webview2};
 
 const DEFAULT_PORT: u16 = 1424;
@@ -291,7 +291,7 @@ fn tool_list() -> Vec<Value> {
         ),
         (
             "ipc",
-            "Commands and events recorded from the frontend webviews, oldest first. Returns nextId.",
+            "Command timing and outcome metadata, oldest first. Returns nextId.",
             schema(
                 json!({
                     "sinceId": { "type": "integer" },
@@ -823,20 +823,6 @@ fn invoke_script(command: &str, args: &Value) -> String {
     )
 }
 
-fn preview(value: &Value) -> (String, u64) {
-    const LIMIT: usize = 2048;
-    let text = value.to_string();
-    let bytes = text.len() as u64;
-    if text.len() <= LIMIT {
-        return (text, bytes);
-    }
-    let mut end = LIMIT;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    (format!("{}…", &text[..end]), bytes)
-}
-
 fn invoke(app: &AppHandle, args: &Value) -> Result<Value, String> {
     let command = arg_str(args, "command");
     if command.trim().is_empty() {
@@ -861,12 +847,6 @@ fn invoke(app: &AppHandle, args: &Value) -> Result<Value, String> {
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    let (args_preview, _) = preview(&call_args);
-    let (result_preview, bytes) = if ok {
-        preview(&value)
-    } else {
-        (String::new(), 0)
-    };
     super::push_ipc(vec![DebugIpcRecord {
         webview: format!("passage via {label}"),
         kind: "invoke".into(),
@@ -874,10 +854,6 @@ fn invoke(app: &AppHandle, args: &Value) -> Result<Value, String> {
         started_at,
         duration_ms: answer.get("ms").and_then(Value::as_f64),
         ok,
-        args_preview,
-        result_preview,
-        error: error.clone(),
-        bytes,
         ..DebugIpcRecord::default()
     }]);
     if ok { Ok(value) } else { Err(error) }
@@ -969,7 +945,7 @@ fn screenshot(app: &AppHandle, args: &Value) -> Result<Output, String> {
     let path = dir.join(shot_name(super::now_ms() as u64, &target));
     std::fs::write(&path, &png).map_err(|error| error.to_string())?;
     prune_shots(&dir);
-    let inline = driver::shrink_jpeg(&png, INLINE_WIDTH, 80)?;
+    let inline = shrink_jpeg(&png, INLINE_WIDTH, 80)?;
     let size = image::load_from_memory(&png)
         .map(|image| (image.width(), image.height()))
         .unwrap_or((inline.width, inline.height));
@@ -1199,9 +1175,43 @@ mod tests {
     }
 
     #[test]
-    fn previews_are_cut_on_a_character_boundary() {
-        let (text, bytes) = preview(&json!("é".repeat(2000)));
-        assert!(text.ends_with('…'));
-        assert_eq!(bytes, 4002);
+    fn diagnostic_history_omits_payloads() {
+        super::super::push_ipc(vec![DebugIpcRecord {
+            name: "set_ai_key".into(), args_preview: "sample".into(), result_preview: "sample".into(), error: "sample".into(), ..Default::default()
+        }]);
+        let record = super::super::ipc_records().into_iter().find(|r| r.name == "set_ai_key").unwrap();
+        assert!(record.args_preview.is_empty() && record.result_preview.is_empty() && record.error.is_empty());
     }
+}
+
+pub struct Shot {
+    pub bytes: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
+pub fn shrink_jpeg(bytes: &[u8], max_width: u32, quality: u8) -> Result<Shot, String> {
+    let image = image::load_from_memory(bytes).map_err(|error| error.to_string())?;
+    let image = if image.width() > max_width {
+        let height =
+            (image.height() as f64 * max_width as f64 / image.width() as f64).round() as u32;
+        image.resize(
+            max_width,
+            height.max(1),
+            image::imageops::FilterType::Triangle,
+        )
+    } else {
+        image
+    };
+    let mut out = Vec::new();
+    let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality);
+    image
+        .to_rgb8()
+        .write_with_encoder(encoder)
+        .map_err(|error| error.to_string())?;
+    Ok(Shot {
+        bytes: out,
+        width: image.width(),
+        height: image.height(),
+    })
 }

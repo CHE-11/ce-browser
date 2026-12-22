@@ -7,26 +7,13 @@ import type {
   AdblockStats,
   AdblockElementAction,
   AdblockElementResult,
-  PlaybookBundle,
-  PlaybookExportPreview,
-  PlaybookImportPreview,
   DebugConsoleEntry,
-  DebugFeed,
-  DebugFeedTarget,
-  DebugPaths,
-  DebugSnapshot,
-  DebugWebview,
-  AutomationsSnapshot,
   Dataset,
   DatasetFormat,
   DatasetInfo,
   ExtractOptions,
   ExtractPick,
   ExtractSpec,
-  Flow,
-  FlowRunOptions,
-  FlowTarget,
-  FlowTargetTest,
   ModelPrice,
   SniffedEndpoint,
   AiKeyStatus,
@@ -934,8 +921,8 @@ export function aiKeyStatus(provider: string) {
   return invoke<AiKeyStatus>("ai_key_status", { provider });
 }
 
-export function setAiKey(provider: string, key: string) {
-  return invoke<AiKeyStatus>("set_ai_key", { provider, key });
+export function setAiKey(provider: string, key: string | null, endpoint: string) {
+  return invoke<AiKeyStatus>("set_ai_key", { provider, key, endpoint });
 }
 
 export function clearAiKey(provider: string) {
@@ -2320,67 +2307,6 @@ export function onWindowResized(handler: () => void) {
   return getCurrentWindow().onResized(() => handler());
 }
 
-export function previewCronTimes(cron: string, count = 3) {
-  return invoke<number[]>("preview_cron_times", { cron, count });
-}
-
-export function playbookExportPreview(source: { flowId?: string; runId?: number }) {
-  return invoke<PlaybookExportPreview>("playbook_export_preview", {
-    flowId: source.flowId ?? null,
-    runId: source.runId ?? null,
-  });
-}
-
-export async function playbookExport(
-  source: { flowId?: string; runId?: number },
-  format: "ceplaybook" | "playwright",
-): Promise<string | null> {
-  const path = await save({
-    title: format === "playwright" ? "Export Playwright test" : "Export portable playbook",
-    defaultPath: format === "playwright" ? "playbook.spec.ts" : "playbook.ceplaybook.json",
-    filters: [
-      format === "playwright"
-        ? { name: "Playwright", extensions: ["ts"] }
-        : { name: "CE Playbook", extensions: ["json"] },
-    ],
-  });
-  if (typeof path !== "string") {
-    return null;
-  }
-  return invoke<string>("playbook_export", {
-    flowId: source.flowId ?? null,
-    runId: source.runId ?? null,
-    path,
-    format,
-  });
-}
-
-export async function playbookImportPreview(): Promise<PlaybookImportPreview | null> {
-  const path = await open({
-    title: "Import CE Playbook",
-    multiple: false,
-    directory: false,
-    filters: [{ name: "CE Playbook", extensions: ["json"] }],
-  });
-  if (typeof path !== "string") {
-    return null;
-  }
-  return invoke<PlaybookImportPreview>("playbook_import_preview", { path });
-}
-
-export function playbookImportCommit(
-  bundle: PlaybookBundle,
-  variableOverrides: Record<string, string> = {},
-  enableTriggers = false,
-) {
-  return invoke<Flow>("playbook_import_commit", { bundle, variableOverrides, enableTriggers });
-}
-
-/** Opens or closes the automations panel beside this window's pages. `open` forces a state. */
-export function toggleAutomationPanel(open?: boolean) {
-  return invoke<boolean>("toggle_automation_panel", { open: open ?? null });
-}
-
 /** Opens or closes the scripting panel beside this window's pages. `open` forces a state. */
 export function toggleScriptingPanel(open?: boolean) {
   return invoke<boolean>("toggle_scripting_panel", { open: open ?? null });
@@ -2513,130 +2439,16 @@ export function onSidePanelsLayout(handler: (layout: SidePanelsLayout) => void):
   return listen<SidePanelsLayout>("side-panels-layout", (event) => handler(event.payload));
 }
 
-// Automation secrets and MCP
-
-export function automationSecretNames() {
-  return invoke<string[]>("automation_secret_names");
+export function listDatasets() {
+  return invoke<DatasetInfo[]>("list_datasets");
 }
 
-export function setAutomationSecret(name: string, value: string) {
-  return invoke<string[]>("set_automation_secret", { name, value });
+export function onDatasetsChanged(handler: (snapshot: DatasetInfo[]) => void) {
+  return listen<DatasetInfo[]>("datasets-changed", (event) => handler(event.payload));
 }
 
-export function clearAutomationSecret(name: string) {
-  return invoke<string[]>("clear_automation_secret", { name });
-}
-
-// Flows
-
-export function automationsSnapshot() {
-  return invoke<AutomationsSnapshot>("automations_snapshot");
-}
-
-export function onAutomationsChanged(handler: (snapshot: AutomationsSnapshot) => void): Promise<UnlistenFn> {
-  return listen<AutomationsSnapshot>("automations-changed", (event) => handler(event.payload));
-}
-
-export function saveFlow(flow: Flow) {
-  return invoke<Flow>("save_flow", { flow });
-}
-
-export function deleteFlow(id: string) {
-  return invoke<void>("delete_flow", { id });
-}
-
-/** Starts a run and returns its id. `options` runs part of the flow or stays on the tab's page. */
-export function runFlow(id: string, tabId?: number, options?: FlowRunOptions) {
-  return invoke<number>("run_flow", { id, tabId: tabId ?? null, options: options ?? null });
-}
-
-export function stopFlowRun(runId: number) {
-  return invoke<void>("stop_flow_run", { runId });
-}
-
-export function clearFlowRuns() {
-  return invoke<void>("clear_flow_runs");
-}
-
-/** The screenshot saved when a run's step failed, as a `data:` URL. */
-export function flowRunShot(runId: number, index: number) {
-  return invoke<string | null>("flow_run_shot", { runId, index });
-}
-
-export function duplicateFlow(id: string) {
-  return invoke<Flow>("duplicate_flow", { id });
-}
-
-export function setFlowPaused(id: string, paused: boolean) {
-  return invoke<void>("set_flow_paused", { id, paused });
-}
-
-/** Asks where to save the flow and writes it there. Returns false when the dialog was closed. */
-export async function exportFlow(id: string, name: string) {
-  const path = await save({
-    title: "Export flow",
-    defaultPath: `${(name || "flow").replace(/[\\/:*?"<>|]+/g, " ").trim() || "flow"}.ceflow.json`,
-    filters: [{ name: "Flow", extensions: ["json"] }],
-  });
-  if (!path) {
-    return false;
-  }
-  await invoke<void>("export_flow", { id, path });
-  return true;
-}
-
-/** Asks for an exported flow file and saves it as a new flow. Returns null when the dialog was closed. */
-export async function importFlow() {
-  const path = await open({
-    title: "Import a flow",
-    multiple: false,
-    directory: false,
-    filters: [{ name: "Flow", extensions: ["json"] }],
-  });
-  if (typeof path !== "string") {
-    return null;
-  }
-  return invoke<Flow>("import_flow", { path });
-}
-
-/** Lets the user click the element a step should use in the tab. Null when cancelled. */
-export function flowPickTarget(tabId: number) {
-  return invoke<FlowTarget | null>("flow_pick_target", { tabId });
-}
-
-/** Looks for a step's element in the tab and outlines it when found. */
-export function flowTestTarget(tabId: number, target: FlowTarget) {
-  return invoke<FlowTargetTest>("flow_test_target", { tabId, target });
-}
-
-/** Records in the tab. With `flowId`, saving adds the steps to the end of that flow. */
-export function startFlowRecording(tabId: number, flowId?: string) {
-  return invoke<void>("start_flow_recording", { tabId, flowId: flowId ?? null });
-}
-
-/** Ends the flow recording. `save` stores the steps and returns the id of the flow that holds them. */
-export function stopFlowRecording(save: boolean) {
-  return invoke<string | null>("stop_flow_recording", { save });
-}
-
-export function removeRecordedStep(index: number) {
-  return invoke<void>("recording_remove_step", { index });
-}
-
-export function flowPlaywright(id: string) {
-  return invoke<string>("flow_playwright", { id });
-}
-
-export function flowStepControl(runId: number, action: "next" | "continue" | "skip" | "abort") {
-  return invoke<void>("flow_step_control", { runId, action });
-}
-
-export function flowSetBreakpoints(runId: number, indices: number[]) {
-  return invoke<void>("flow_set_breakpoints", { runId, indices });
-}
-
-export function openAutomations(section?: string) {
-  return invoke<void>("open_automations", { section: section ?? null });
+export function openDatasets(section?: string) {
+  return invoke<void>("open_datasets", { section: section ?? null });
 }
 
 // Extraction
@@ -2703,67 +2515,8 @@ export function datasetToBoard(id: string) {
   return invoke<number>("dataset_to_board", { id });
 }
 
-// Debug HUD. The backend refuses these while the Debug HUD extension is off.
-
-/** Shows or hides this window's debug HUD. Resolves to whether it is now shown. */
-export function debugToggleHud() {
-  return invoke<boolean>("debug_toggle_hud");
-}
-
-/** The IPC records and log lines the backend still holds. */
-export function debugSnapshot() {
-  return invoke<DebugSnapshot>("debug_snapshot");
-}
-
-export function debugClear(target: DebugFeedTarget) {
-  return invoke<void>("debug_clear", { target });
-}
-
-/** Logs this webview's console errors and warnings in the backend feed, under stream `console`. */
 export function debugRecordConsole(batch: DebugConsoleEntry[]) {
-  return invoke<void>("debug_record_console", { batch });
-}
-
-export function debugWebviews() {
-  return invoke<DebugWebview[]>("debug_webviews");
-}
-
-/** Draws a border around the webview `label` until it is cleared, or clears it when `label`
- * already has it. Resolves to whether `label` is outlined now. */
-export function debugOutline(label: string) {
-  return invoke<boolean>("debug_outline", { label });
-}
-
-export function debugClearOutline() {
-  return invoke<void>("debug_clear_outline");
-}
-
-/** Docked tools for a tab, the WebView2 inspector window for any other webview. */
-export function debugOpenDevtools(label: string) {
-  return invoke<void>("debug_open_devtools", { label });
-}
-
-export function debugReloadWebview(label: string) {
-  return invoke<void>("debug_reload_webview", { label });
-}
-
-export function debugPaths() {
-  return invoke<DebugPaths>("debug_paths");
-}
-
-/** Only paths that `debugPaths` reported can be shown. */
-export function debugRevealPath(path: string) {
-  return invoke<void>("debug_reveal_path", { path });
-}
-
-/** New IPC records and log lines, sent to this HUD in batches. */
-export function onDebugFeed(handler: (feed: DebugFeed) => void): Promise<UnlistenFn> {
-  return getCurrentWebview().listen<DebugFeed>("debug-feed", (event) => handler(event.payload));
-}
-
-/** The webview the outline window is drawn around now. */
-export function onDebugOutline(handler: (label: string) => void): Promise<UnlistenFn> {
-  return getCurrentWebview().listen<string>("debug-outline", (event) => handler(event.payload));
+  return invoke<void>("passage_record_console", { batch });
 }
 
 /** Moves this borderless window with the pointer until the button is released. */

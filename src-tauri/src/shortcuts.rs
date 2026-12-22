@@ -53,12 +53,6 @@ pub enum Action {
     TabSwitcher(isize),
     /// The first half of a two-key shortcut. The key is swallowed.
     ChordWait,
-    /// Starts recording a flow in the active tab, or stops and saves the recording.
-    RecordFlow,
-    /// Runs the flow bound to this hotkey slot, 1 to 9.
-    Flow(usize),
-    /// Dev builds only.
-    DebugHud,
     /// Opens or closes the page console beside the active tab.
     Console,
 }
@@ -274,21 +268,7 @@ pub fn run(app: &AppHandle, action: Action) -> Result<(), String> {
             None => Ok(()),
         },
         Action::ChordWait => Ok(()),
-        Action::RecordFlow => match active {
-            Some(id) => crate::automation::recorder::toggle(app, id),
-            None => Ok(()),
-        },
-        Action::Flow(slot) => {
-            crate::automation::scheduler::hotkey(app, slot);
-            Ok(())
-        }
-        Action::DebugHud => {
-            if !crate::debug::hud_enabled() {
-                return Ok(());
-            }
-            crate::debug::toggle_hud(app, &window).map(|_| ())
-        }
-        Action::Console => crate::automation::panel::toggle_console(app, &window, None).map(|_| ()),
+        Action::Console => crate::panels::toggle_console(app, &window, None).map(|_| ()),
     }
 }
 
@@ -326,9 +306,6 @@ fn category_of(action: &str) -> &'static str {
     if action.starts_with("workspace-") {
         return "Workspaces";
     }
-    if action.starts_with("flow-") || action == "record-flow" {
-        return "Automation";
-    }
     match action {
         "new-tab" | "new-window" | "close-tab" | "close-f4" | "reopen-tab" | "next-tab"
         | "previous-tab" | "next-page" | "previous-page" | "last-tab" | "tab-search"
@@ -341,7 +318,7 @@ fn category_of(action: &str) -> &'static str {
         | "toggle-bookmarks-bar"
         | "toggle-tools" => "Address bar and bookmarks",
         "reload" | "reload-key" | "back" | "forward" | "find" | "find-all" | "zoom-in"
-        | "zoom-in-shift" | "zoom-out" | "zoom-reset" | "devtools" | "inspect" | "debug-hud"
+        | "zoom-in-shift" | "zoom-out" | "zoom-reset" | "devtools" | "inspect"
         | "console" => "Page",
         _ => "Browser",
     }
@@ -600,13 +577,6 @@ fn action_from(action: &str) -> Option<Action> {
     if let Some(rest) = action.strip_prefix("workspace-") {
         return rest.parse().ok().map(Action::Workspace);
     }
-    if let Some(rest) = action.strip_prefix("flow-") {
-        return rest
-            .parse()
-            .ok()
-            .filter(|slot| (1..=9).contains(slot))
-            .map(Action::Flow);
-    }
     Some(match action {
         "new-tab" | "new-window" => Action::NewTab,
         "close-tab" | "close-f4" => Action::CloseTab,
@@ -636,8 +606,6 @@ fn action_from(action: &str) -> Option<Action> {
         "sleep-other-tabs" => Action::SleepOtherTabs,
         "tab-switcher" => Action::TabSwitcher(1),
         "tab-switcher-back" => Action::TabSwitcher(-1),
-        "record-flow" => Action::RecordFlow,
-        "debug-hud" => Action::DebugHud,
         "console" => Action::Console,
         _ => return None,
     })
@@ -735,15 +703,6 @@ pub fn defaults() -> Vec<ShortcutBinding> {
             &format!("ctrl+alt+{}", index + 1),
         ));
     }
-    rows.push(bind("record-flow", "Record a flow, or stop recording", ""));
-    for slot in 1..=9 {
-        rows.push(bind(
-            &format!("flow-{slot}"),
-            &format!("Run hotkey flow {slot}"),
-            "",
-        ));
-    }
-    rows.push(bind("debug-hud", "Toggle debug HUD", "ctrl+shift+f12"));
     rows
 }
 

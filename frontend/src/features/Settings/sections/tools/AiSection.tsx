@@ -9,7 +9,7 @@ import { SETTINGS_SECTIONS } from "../../settings-sections";
 import { errorText, inputClass, matchesQuery, Row, Section, useReportMatch, type SettingsSectionProps } from "../../SettingsControls";
 import { useAiModels } from "../../../../lib/ai/useAiModels";
 import { AiModelPicker } from "./AiModelPicker";
-import { SiteList } from "./AutomationSection";
+import { SiteList } from "./SiteList";
 
 const section = SETTINGS_SECTIONS.find((item) => item.id === "settings-ai")!;
 
@@ -40,7 +40,7 @@ const OUTPUT_TOKENS_DEFAULT = 4_096;
 const OUTPUT_TOKENS_LABEL = "Max output tokens";
 const OUTPUT_TOKENS_HINT = "How long a reply may be. On Claude, thinking raises a number under 8192. Higher costs more.";
 const BLOCKED_LABEL = "Blocked sites";
-const BLOCKED_HINT = "Block automation and scheduled AI actions on these sites.";
+const BLOCKED_HINT = "Block extraction and AI actions on these sites.";
 
 function keyLabel(provider: AiProviderId) {
   if (provider === "openai") {
@@ -62,6 +62,15 @@ export function AiSection({ settings, query, onUpdate, onError, onMatch }: Setti
   const slot = slotOf(settings, provider);
   const remote = remoteProvider(provider);
   const showEndpoint = provider === "custom" || provider === "local";
+  let destination = "";
+  try {
+    const url = new URL(slot.endpoint);
+    if (["https:", "http:"].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash) {
+      destination = url.origin;
+    }
+  } catch {
+    // Partial endpoint while typing.
+  }
   const fetched = useAiModels(provider, remote);
   const [localModels, setLocalModels] = useState<string[]>([]);
   const modelHint = !remote
@@ -109,6 +118,11 @@ export function AiSection({ settings, query, onUpdate, onError, onMatch }: Setti
 
   useEffect(() => {
     let active = true;
+    setStatus(null);
+    setDraftKey("");
+    setConfirmClear(false);
+    setTestMessage("");
+    if (!visible) return;
     void aiKeyStatus(provider)
       .then((next) => {
         if (active) {
@@ -123,7 +137,7 @@ export function AiSection({ settings, query, onUpdate, onError, onMatch }: Setti
     return () => {
       active = false;
     };
-  }, [provider]);
+  }, [provider, slot.endpoint, visible]);
 
   if (!visible) {
     return null;
@@ -144,12 +158,12 @@ export function AiSection({ settings, query, onUpdate, onError, onMatch }: Setti
       .catch(() => setLocalModels([]));
   };
 
-  const saveKey = () => {
+  const saveKey = (approveSaved = false) => {
     const key = draftKey.trim();
-    if (!key) {
+    if (!destination || (!key && !approveSaved)) {
       return;
     }
-    void setAiKey(provider, key)
+    void setAiKey(provider, approveSaved ? null : key, slot.endpoint)
       .then((next) => {
         setStatus(next);
         setDraftKey("");
@@ -288,6 +302,17 @@ export function AiSection({ settings, query, onUpdate, onError, onMatch }: Setti
       />
       <Row id="settings-ai-key" setting="aiProvider" label={keyLabel(provider)} hint={keyHint}>
         <div id="settings-ai-key-row" className="flex flex-col gap-2">
+          <p id="settings-ai-key-destination" className="break-all text-xs text-zinc-400">
+            {destination ? `Key destination · ${destination}` : "Enter a valid endpoint before saving a key."}
+          </p>
+          {showEndpoint && status?.hasKey && status.approvedOrigin !== destination && (
+            <div id="settings-ai-key-approval" className="flex flex-col items-start gap-2 text-sm text-amber-300">
+              {status.approvedOrigin ? `Currently approved for ${status.approvedOrigin}.` : "This older key has no approved destination."}
+              <Button id="settings-ai-key-approve" size="sm" variant="outline" disabled={!destination || !!draftKey} onClick={() => saveKey(true)}>
+                Approve saved key for {destination || "this endpoint"}
+              </Button>
+            </div>
+          )}
           <input
             id="settings-ai-key-input"
             className={inputClass}
@@ -298,8 +323,8 @@ export function AiSection({ settings, query, onUpdate, onError, onMatch }: Setti
             onChange={(event) => setDraftKey(event.target.value)}
           />
           <div id="settings-ai-key-actions" className="flex flex-wrap gap-2">
-            <Button id="settings-ai-key-set" size="sm" variant="primary" disabled={!draftKey.trim()} onClick={saveKey}>
-              Set
+            <Button id="settings-ai-key-set" size="sm" variant="primary" disabled={!draftKey.trim() || !destination} onClick={() => saveKey()}>
+              {showEndpoint ? "Save and approve destination" : "Set"}
             </Button>
             {confirmClear ? (
               <>

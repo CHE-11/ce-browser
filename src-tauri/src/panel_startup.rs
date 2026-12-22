@@ -123,9 +123,9 @@ pub fn resume(app: &AppHandle) {
     RESTORING.store(false, Ordering::Release);
     log(app, "resuming panel layout");
     for window in tabs::browser_labels(app) {
-        crate::automation::panel::prepare_active_panels(app, &window);
+        crate::panels::prepare_active_panels(app, &window);
         tabs::place_dock_views(app, &window);
-        crate::automation::panel::reveal_active_panels(app, &window);
+        crate::panels::reveal_active_panels(app, &window);
     }
     // Keep recovery active until a clean shutdown, even if a second failure
     // happens well after the UI has appeared.
@@ -154,7 +154,6 @@ mod tests {
     fn builtins_wait_for_expansion_even_on_a_clean_start() {
         let mut file = SessionFile::default();
         for id in [
-            tabs::AUTOMATIONS_PANEL_ID,
             tabs::SCRIPTING_PANEL_ID,
             tabs::CONSOLE_PANEL_ID,
             tabs::SHOPPING_PANEL_ID,
@@ -166,7 +165,7 @@ mod tests {
                 ..Default::default()
             });
         }
-        assert_eq!(collapse_panels(&mut file, |_| false), 4);
+        assert_eq!(collapse_panels(&mut file, |_| false), 3);
         assert_eq!(collapse_panels(&mut file, |_| false), 0);
         assert!(file.side_panels.iter().all(|panel| {
             panel.collapsed && panel.pinned && panel.width == 380.0

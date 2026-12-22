@@ -128,9 +128,9 @@ export const PROFILE_COPY_CHOICES: {
     hint: "Length and character choices.",
   },
   {
-    id: "automation",
-    label: "Automation",
-    hint: "Recorded flows, schedules, and datasets.",
+    id: "datasets",
+    label: "Datasets",
+    hint: "Extracted tables and saved rows.",
   },
   {
     id: "print",

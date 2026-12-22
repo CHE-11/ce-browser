@@ -1,6 +1,5 @@
 import {
   BookOpen,
-  CircleDot,
   Clapperboard,
   Cookie,
   Eraser,
@@ -23,11 +22,9 @@ import {
   Shield,
   ShoppingCart,
   SlidersHorizontal,
-  SquareTerminal,
   SunMoon,
   Terminal,
   TableProperties,
-  Workflow,
   type LucideIcon,
 } from "lucide-react";
 
@@ -205,29 +202,10 @@ export const BUILTIN_TOOLS: BuiltinTool[] = [
     icon: BookOpen,
   },
   {
-    id: "automations",
-    name: "Automations",
-    description: "View flows and watch steps as you record them, beside the page.",
-    icon: Workflow,
-  },
-  {
-    id: "record-flow",
-    name: "Record flow",
-    description: "Record what you do in a tab and replay it later or on a schedule.",
-    icon: CircleDot,
-  },
-  {
     id: "extract",
     name: "Extract data",
     description: "Turn lists and tables on a page into a dataset you can export.",
     icon: TableProperties,
-  },
-  {
-    id: "debug-hud",
-    name: "Debug HUD",
-    description: "IPC, logs, webviews and browser state in a window beside the page.",
-    icon: SquareTerminal,
-    dev: true,
   },
 ];
 

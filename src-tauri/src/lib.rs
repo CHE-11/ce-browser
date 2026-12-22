@@ -3,7 +3,9 @@ mod accent;
 mod adblock;
 mod ai;
 mod answer;
-mod automation;
+mod panels;
+mod page_interaction;
+mod extract;
 mod backdrop;
 mod boards;
 mod bookmark_health;
@@ -2182,7 +2184,7 @@ async fn detect_coupon_field(app: AppHandle, id: u32) -> Result<coupons::CouponF
 }
 
 #[tauri::command]
-fn ai_key_status(app: AppHandle, provider: String) -> secrets::AiKeyStatus {
+fn ai_key_status(app: AppHandle, provider: String) -> Result<secrets::AiKeyStatus, String> {
     secrets::status(&app, &provider)
 }
 
@@ -2190,16 +2192,16 @@ fn ai_key_status(app: AppHandle, provider: String) -> secrets::AiKeyStatus {
 fn set_ai_key(
     app: AppHandle,
     provider: String,
-    key: String,
+    key: Option<String>,
+    endpoint: String,
 ) -> Result<secrets::AiKeyStatus, String> {
-    secrets::store_key(&app, &provider, &key)?;
-    Ok(secrets::status(&app, &provider))
+    secrets::save(&app, &provider, key, &endpoint)
 }
 
 #[tauri::command]
 fn clear_ai_key(app: AppHandle, provider: String) -> Result<secrets::AiKeyStatus, String> {
     secrets::clear_key(&app, &provider)?;
-    Ok(secrets::status(&app, &provider))
+    secrets::status(&app, &provider)
 }
 
 #[tauri::command]
@@ -2443,9 +2445,7 @@ fn save_print_settings(
 /// Settings as a new profile gets them, so the settings page can mark changed values.
 #[tauri::command]
 fn default_settings() -> BrowserSettings {
-    let mut settings = BrowserSettings::default().normalize();
-    settings::settle_dev_tools(&mut settings, false, !tauri::is_dev());
-    settings
+    BrowserSettings::default().normalize()
 }
 
 #[tauri::command]
@@ -2745,93 +2745,18 @@ async fn list_ai_models_for_provider(app: AppHandle, provider: String) -> Result
     blocking(move || ai::list_models_for_provider(&app, &provider)).await
 }
 
-fn resolve_playbook_export_flow(
-    app: &AppHandle,
-    flow_id: Option<String>,
-    _run_id: Option<u32>,
-) -> Result<automation::flows::Flow, String> {
-    if let Some(id) = flow_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        automation::flows::flow(app, id).ok_or_else(|| "Flow not found.".to_string())
-    } else {
-        Err("Choose a flow or run to export.".into())
-    }
-}
-
-#[tauri::command]
-fn preview_cron_times(cron: String, count: Option<usize>) -> Result<Vec<u64>, String> {
-    automation::scheduler::preview_cron(&cron, count.unwrap_or(3))
-}
-
-#[tauri::command]
-async fn playbook_export_preview(
-    app: AppHandle,
-    flow_id: Option<String>,
-    run_id: Option<u32>,
-) -> Result<automation::playbook_io::PlaybookExportPreview, String> {
-    blocking(move || {
-        let flow = resolve_playbook_export_flow(&app, flow_id, run_id)?;
-        Ok(automation::playbook_io::export_preview(&app, &flow))
-    })
-    .await
-}
-
-#[tauri::command]
-async fn playbook_export(
-    app: AppHandle,
-    flow_id: Option<String>,
-    run_id: Option<u32>,
-    path: String,
-    format: String,
-) -> Result<String, String> {
-    blocking(move || {
-        let flow = resolve_playbook_export_flow(&app, flow_id, run_id)?;
-        automation::playbook_io::export_to_path(&app, &flow, &path, &format)
-    })
-    .await
-}
-
-#[tauri::command]
-async fn playbook_import_preview(
-    app: AppHandle,
-    path: String,
-) -> Result<automation::playbook_io::PlaybookImportPreview, String> {
-    blocking(move || automation::playbook_io::import_preview(&app, &path)).await
-}
-
-#[tauri::command]
-async fn playbook_import_commit(
-    app: AppHandle,
-    bundle: automation::playbook_io::PlaybookBundle,
-    variable_overrides: std::collections::BTreeMap<String, String>,
-    enable_triggers: bool,
-) -> Result<automation::flows::Flow, String> {
-    blocking(move || {
-        automation::playbook_io::import_commit(&app, bundle, variable_overrides, enable_triggers)
-    })
-    .await
-}
-
-#[tauri::command]
-async fn toggle_automation_panel(
-    app: AppHandle,
-    window: Window,
-    open: Option<bool>,
-) -> Result<bool, String> {
-    automation::panel::toggle_automations(&app, &browser_window(&window), open)
-}
-
 #[tauri::command]
 async fn toggle_scripting_panel(
     app: AppHandle,
     window: Window,
     open: Option<bool>,
 ) -> Result<bool, String> {
-    automation::panel::toggle_scripting(&app, &browser_window(&window), open)
+    panels::toggle_scripting(&app, &browser_window(&window), open)
 }
 
 #[tauri::command]
 async fn open_scripting_window(app: AppHandle, window: Window) -> Result<(), String> {
-    automation::panel::open_scripting_window(&app, &browser_window(&window))
+    panels::open_scripting_window(&app, &browser_window(&window))
 }
 
 #[tauri::command]
@@ -2840,7 +2765,7 @@ async fn toggle_console_panel(
     window: Window,
     open: Option<bool>,
 ) -> Result<bool, String> {
-    automation::panel::toggle_console(&app, &browser_window(&window), open)
+    panels::toggle_console(&app, &browser_window(&window), open)
 }
 
 #[tauri::command]
@@ -2849,12 +2774,12 @@ async fn toggle_shopping_panel(
     window: Window,
     open: Option<bool>,
 ) -> Result<bool, String> {
-    automation::panel::toggle_shopping(&app, &browser_window(&window), open)
+    panels::toggle_shopping(&app, &browser_window(&window), open)
 }
 
 #[tauri::command]
 async fn open_console_window(app: AppHandle, window: Window) -> Result<(), String> {
-    automation::panel::open_console_window(&app, &browser_window(&window))
+    panels::open_console_window(&app, &browser_window(&window))
 }
 
 #[tauri::command]
@@ -2964,13 +2889,13 @@ async fn set_side_panel_edge(
 #[tauri::command]
 async fn resize_side_panel(app: AppHandle, window: Window, id: String) -> Result<(), String> {
     let window = browser_window(&window);
-    blocking(move || automation::panel::track_panel_resize(&app, &window, &id)).await
+    blocking(move || panels::track_panel_resize(&app, &window, &id)).await
 }
 
 #[tauri::command]
 async fn reorder_side_panel(app: AppHandle, window: Window, id: String) -> Result<(), String> {
     let window = browser_window(&window);
-    blocking(move || automation::panel::track_reorder(&app, &window, &id)).await
+    blocking(move || panels::track_reorder(&app, &window, &id)).await
 }
 
 #[tauri::command]
@@ -2988,7 +2913,7 @@ async fn nudge_side_panel(
     if current <= 0.0 {
         return Ok(());
     }
-    automation::panel::set_width(&app, &window, &id, current + delta)
+    panels::set_width(&app, &window, &id, current + delta)
 }
 
 #[tauri::command]
@@ -2997,153 +2922,18 @@ fn panel_ready(app: AppHandle, webview: Webview) {
 }
 
 #[tauri::command]
-fn automation_secret_names(app: AppHandle) -> Vec<String> {
-    secrets::vault_names(&app)
+async fn list_datasets(app: AppHandle) -> Result<Vec<extract::DatasetInfo>, String> {
+    blocking(move || extract::list(&app)).await
 }
 
 #[tauri::command]
-fn set_automation_secret(
-    app: AppHandle,
-    name: String,
-    value: String,
-) -> Result<Vec<String>, String> {
-    secrets::vault_store(&app, &name, &value)?;
-    Ok(secrets::vault_names(&app))
-}
-
-#[tauri::command]
-fn clear_automation_secret(app: AppHandle, name: String) -> Result<Vec<String>, String> {
-    secrets::vault_clear(&app, &name)?;
-    Ok(secrets::vault_names(&app))
-}
-
-// MCP server.
-
-
-// Flows and the recorder. Runs work on their own threads.
-
-#[tauri::command]
-fn automations_snapshot(app: AppHandle) -> automation::flows::AutomationsSnapshot {
-    automation::flows::snapshot(&app)
-}
-
-#[tauri::command]
-fn save_flow(
-    app: AppHandle,
-    flow: automation::flows::Flow,
-) -> Result<automation::flows::Flow, String> {
-    automation::flows::save(&app, flow)
-}
-
-#[tauri::command]
-fn delete_flow(app: AppHandle, id: String) -> Result<(), String> {
-    automation::flows::delete(&app, &id)
-}
-
-#[tauri::command]
-fn run_flow(
-    app: AppHandle,
-    id: String,
-    tab_id: Option<u32>,
-    options: Option<automation::flows::RunOptions>,
-) -> Result<u32, String> {
-    automation::flows::run_part(&app, &id, tab_id, "manual", options.unwrap_or_default())
-}
-
-#[tauri::command]
-fn flow_run_shot(app: AppHandle, run_id: u32, index: usize) -> Option<String> {
-    automation::flows::run_shot(&app, run_id, index)
-}
-
-#[tauri::command]
-fn duplicate_flow(app: AppHandle, id: String) -> Result<automation::flows::Flow, String> {
-    automation::flows::duplicate(&app, &id)
-}
-
-#[tauri::command]
-fn export_flow(app: AppHandle, id: String, path: String) -> Result<(), String> {
-    automation::flows::export(&app, &id, &path)
-}
-
-#[tauri::command]
-fn import_flow(app: AppHandle, path: String) -> Result<automation::flows::Flow, String> {
-    automation::flows::import(&app, &path)
-}
-
-#[tauri::command]
-fn set_flow_paused(app: AppHandle, id: String, paused: bool) -> Result<(), String> {
-    automation::flows::set_paused(&app, &id, paused)
-}
-
-#[tauri::command]
-async fn flow_pick_target(
-    app: AppHandle,
-    tab_id: u32,
-) -> Result<Option<automation::flows::FlowTarget>, String> {
-    blocking(move || automation::flows::pick_target(&app, tab_id)).await
-}
-
-#[tauri::command]
-async fn flow_test_target(
-    app: AppHandle,
-    tab_id: u32,
-    target: automation::flows::FlowTarget,
-) -> Result<automation::flows::TargetTest, String> {
-    blocking(move || automation::flows::test_target(&app, tab_id, &target)).await
-}
-
-#[tauri::command]
-fn stop_flow_run(app: AppHandle, run_id: u32) {
-    automation::flows::stop_run(&app, run_id);
-}
-
-#[tauri::command]
-fn clear_flow_runs(app: AppHandle) {
-    automation::flows::clear_runs(&app);
-}
-
-#[tauri::command]
-async fn start_flow_recording(
-    app: AppHandle,
-    tab_id: u32,
-    flow_id: Option<String>,
-) -> Result<(), String> {
-    blocking(move || automation::recorder::start(&app, tab_id, flow_id.as_deref())).await
-}
-
-#[tauri::command]
-fn recording_remove_step(app: AppHandle, index: usize) -> Result<(), String> {
-    automation::recorder::remove_step(&app, index)
-}
-
-#[tauri::command]
-async fn stop_flow_recording(app: AppHandle, save: bool) -> Result<Option<String>, String> {
-    blocking(move || automation::recorder::stop(&app, save)).await
-}
-
-#[tauri::command]
-fn flow_playwright(app: AppHandle, id: String) -> Result<String, String> {
-    automation::flows::playwright(&app, &id)
-}
-
-#[tauri::command]
-fn flow_step_control(app: AppHandle, run_id: u32, action: String) -> Result<(), String> {
-    automation::flows::step_control(&app, run_id, &action)
-}
-
-#[tauri::command]
-fn flow_set_breakpoints(run_id: u32, indices: Vec<usize>) {
-    automation::flows::set_breakpoints(run_id, indices);
-}
-
-#[tauri::command]
-async fn open_automations(
+async fn open_datasets(
     app: AppHandle,
     window: Window,
     section: Option<String>,
 ) -> Result<(), String> {
     let label = browser_window(&window);
-    automation::flows::open_page(&app, &label, section.as_deref())
+    extract::open_page(&app, &label, section.as_deref())
 }
 
 // Extraction and datasets. Reading pages waits on the main thread, so these block off it.
@@ -3152,27 +2942,27 @@ async fn open_automations(
 async fn extract_pick(
     app: AppHandle,
     tab_id: u32,
-) -> Result<Option<automation::extract::ExtractPick>, String> {
-    blocking(move || automation::extract::pick(&app, tab_id)).await
+) -> Result<Option<extract::ExtractPick>, String> {
+    blocking(move || extract::pick(&app, tab_id)).await
 }
 
 #[tauri::command]
 async fn extract_pick_save(
     app: AppHandle,
     tab_id: u32,
-    options: automation::extract::ExtractOptions,
-) -> Result<Option<automation::extract::DatasetInfo>, String> {
-    blocking(move || automation::extract::pick_and_save(&app, tab_id, &options)).await
+    options: extract::ExtractOptions,
+) -> Result<Option<extract::DatasetInfo>, String> {
+    blocking(move || extract::pick_and_save(&app, tab_id, &options)).await
 }
 
 #[tauri::command]
 async fn extract_run(
     app: AppHandle,
     tab_id: u32,
-    spec: automation::extract::ExtractSpec,
-    options: automation::extract::ExtractOptions,
-) -> Result<automation::extract::DatasetInfo, String> {
-    blocking(move || automation::extract::run(&app, tab_id, &spec, &options)).await
+    spec: extract::ExtractSpec,
+    options: extract::ExtractOptions,
+) -> Result<extract::DatasetInfo, String> {
+    blocking(move || extract::run(&app, tab_id, &spec, &options)).await
 }
 
 #[tauri::command]
@@ -3180,20 +2970,20 @@ async fn extract_ai(
     app: AppHandle,
     tab_id: u32,
     instruction: String,
-    options: automation::extract::ExtractOptions,
-) -> Result<automation::extract::DatasetInfo, String> {
-    blocking(move || automation::extract::ai(&app, tab_id, &instruction, &options)).await
+    options: extract::ExtractOptions,
+) -> Result<extract::DatasetInfo, String> {
+    blocking(move || extract::ai(&app, tab_id, &instruction, &options)).await
 }
 
 #[tauri::command]
 async fn extract_crawl(
     app: AppHandle,
     urls: Vec<String>,
-    spec: Option<automation::extract::ExtractSpec>,
+    spec: Option<extract::ExtractSpec>,
     instruction: String,
     name: String,
-) -> Result<automation::extract::DatasetInfo, String> {
-    blocking(move || automation::extract::crawl(&app, &urls, spec.as_ref(), &instruction, &name))
+) -> Result<extract::DatasetInfo, String> {
+    blocking(move || extract::crawl(&app, &urls, spec.as_ref(), &instruction, &name))
         .await
 }
 
@@ -3201,8 +2991,8 @@ async fn extract_crawl(
 async fn extract_sniff(
     app: AppHandle,
     tab_id: u32,
-) -> Result<Vec<automation::extract::SniffedEndpoint>, String> {
-    blocking(move || automation::extract::sniff(&app, tab_id)).await
+) -> Result<Vec<extract::SniffedEndpoint>, String> {
+    blocking(move || extract::sniff(&app, tab_id)).await
 }
 
 #[tauri::command]
@@ -3211,28 +3001,28 @@ async fn extract_endpoint(
     tab_id: u32,
     url: String,
     name: String,
-) -> Result<automation::extract::DatasetInfo, String> {
-    blocking(move || automation::extract::endpoint(&app, tab_id, &url, &name)).await
+) -> Result<extract::DatasetInfo, String> {
+    blocking(move || extract::endpoint(&app, tab_id, &url, &name)).await
 }
 
 #[tauri::command]
-fn get_dataset(app: AppHandle, id: String) -> Result<automation::extract::Dataset, String> {
-    automation::extract::get(&app, &id)
+fn get_dataset(app: AppHandle, id: String) -> Result<extract::Dataset, String> {
+    extract::get(&app, &id)
 }
 
 #[tauri::command]
 fn delete_dataset(app: AppHandle, id: String) -> Result<(), String> {
-    automation::extract::delete(&app, &id)
+    extract::delete(&app, &id)
 }
 
 #[tauri::command]
 fn rename_dataset(app: AppHandle, id: String, name: String) -> Result<(), String> {
-    automation::extract::rename(&app, &id, &name)
+    extract::rename(&app, &id, &name)
 }
 
 #[tauri::command]
 fn copy_dataset(app: AppHandle, id: String, format: String) -> Result<(), String> {
-    automation::extract::copy(&app, &id, &format)
+    extract::copy(&app, &id, &format)
 }
 
 #[tauri::command]
@@ -3242,12 +3032,12 @@ async fn export_dataset(
     format: String,
     path: String,
 ) -> Result<(), String> {
-    blocking(move || automation::extract::export(&app, &id, &format, &PathBuf::from(path))).await
+    blocking(move || extract::export(&app, &id, &format, &PathBuf::from(path))).await
 }
 
 #[tauri::command]
 async fn dataset_to_board(app: AppHandle, id: String) -> Result<usize, String> {
-    blocking(move || automation::extract::to_board(&app, &id)).await
+    blocking(move || extract::to_board(&app, &id)).await
 }
 
 fn build_window(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
@@ -3260,6 +3050,7 @@ pub fn run() {
     #[cfg(debug_assertions)]
     crate::debug::performance::mark("launch");
     engine::bootstrap();
+    #[cfg(debug_assertions)]
     debug::stderr::capture();
     system::read_args();
     profiles::read_args();
@@ -3284,6 +3075,7 @@ pub fn run() {
             #[cfg(debug_assertions)]
             crate::debug::performance::mark("setup");
             let handle = app.handle().clone();
+            #[cfg(debug_assertions)]
             debug::init(&handle);
             hang_guard::init(&handle);
             if guest::requested() {
@@ -3359,9 +3151,6 @@ pub fn run() {
                     #[cfg(debug_assertions)]
                     crate::debug::performance::mark("extension_store");
                 }
-                automation::scheduler::init(&handle);
-                #[cfg(debug_assertions)]
-                crate::debug::performance::mark("automation::scheduler");
             }
 
             tauri::async_runtime::spawn(async move {
@@ -3450,10 +3239,6 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             let label = window.label().to_string();
-            if debug::is_debug_label(&label) {
-                debug::window_event(window, event);
-                return;
-            }
             if label.starts_with("script-") {
                 if matches!(event, WindowEvent::Destroyed)
                     && let Some(url) = extension_popouts::closed(&label)
@@ -3481,11 +3266,9 @@ pub fn run() {
                 WindowEvent::Moved(_) => {
                     popup::close_all(window.app_handle(), &label, false);
                     placement::note(window);
-                    debug::follow(window.app_handle(), &label);
                 }
                 WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                     placement::note(window);
-                    debug::follow(window.app_handle(), &label);
                     tabs::schedule_resize(
                         window.app_handle(),
                         &label,
@@ -3900,12 +3683,6 @@ pub fn run() {
             set_profile_icon_color,
             pin_profile_taskbar,
             unpin_profile_taskbar,
-            preview_cron_times,
-            playbook_export_preview,
-            playbook_export,
-            playbook_import_preview,
-            playbook_import_commit,
-            toggle_automation_panel,
             toggle_scripting_panel,
             open_scripting_window,
             toggle_console_panel,
@@ -3927,29 +3704,8 @@ pub fn run() {
             reorder_side_panel,
             nudge_side_panel,
             panel_ready,
-            automation_secret_names,
-            set_automation_secret,
-            clear_automation_secret,
-            automations_snapshot,
-            save_flow,
-            delete_flow,
-            run_flow,
-            flow_run_shot,
-            duplicate_flow,
-            export_flow,
-            import_flow,
-            set_flow_paused,
-            flow_pick_target,
-            flow_test_target,
-            stop_flow_run,
-            clear_flow_runs,
-            start_flow_recording,
-            recording_remove_step,
-            stop_flow_recording,
-            flow_playwright,
-            flow_step_control,
-            flow_set_breakpoints,
-            open_automations,
+            list_datasets,
+            open_datasets,
             extract_pick,
             extract_pick_save,
             extract_run,
@@ -3963,18 +3719,10 @@ pub fn run() {
             copy_dataset,
             export_dataset,
             dataset_to_board,
-            debug::debug_toggle_hud,
-            debug::debug_snapshot,
-            debug::debug_record_ipc,
-            debug::debug_record_console,
-            debug::debug_clear,
-            debug::debug_webviews,
-            debug::debug_outline,
-            debug::debug_clear_outline,
-            debug::debug_open_devtools,
-            debug::debug_reload_webview,
-            debug::debug_paths,
-            debug::debug_reveal_path
+            #[cfg(debug_assertions)]
+            debug::passage_record_ipc,
+            #[cfg(debug_assertions)]
+            debug::passage_record_console,
         ]))
         .build(context)
         .expect("error while running tauri application")

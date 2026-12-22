@@ -46,7 +46,7 @@ static STATE: Mutex<State> = Mutex::new(State {
 });
 
 fn now_ms() -> u64 {
-    crate::automation::now_ms()
+    crate::extract::now_ms()
 }
 
 /// Lowercase, dots as dashes, and without `-latest` or a date snapshot, so

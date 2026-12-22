@@ -856,10 +856,10 @@ const COPY_PARTS: &[PartSpec] = &[
         ..bare("passwords")
     },
     PartSpec {
-        files: &["automations.json"],
+        files: &["datasets.json"],
         dirs: &["datasets"],
-        settings: &["automation", "dockPanelWidth"],
-        ..bare("automation")
+        settings: &["dockPanelWidth"],
+        ..bare("datasets")
     },
     PartSpec {
         settings: &["printEditor", "pageCapture", "pageMarkdown"],
@@ -954,6 +954,9 @@ fn copy_part_files(from: &Path, to: &Path, parts: &[&PartSpec]) -> Result<(), St
     fs::create_dir_all(to).map_err(|error| error.to_string())?;
     write_settings_slice(from, to, parts)?;
     for part in parts {
+        if part.id == "datasets" && !from.join("datasets.json").exists() {
+            crate::extract::copy_legacy_index(from, to)?;
+        }
         for name in part.files {
             let source = from.join(name);
             if source.is_file() {

@@ -4,8 +4,8 @@ import type { BookmarkNode, BookmarkTree, BrowserSettings, ClosedEntry, PageRule
 import { applyFontPreview, applyThemePreview, publishAppearance, publishFont } from "./appearance";
 import { applyChromeMetrics } from "./chrome-metrics";
 import {
-  automationsSnapshot,
-  onAutomationsChanged,
+  listDatasets,
+  onDatasetsChanged,
   currentWindowLabel as browserWindowLabel,
   getPageRules,
   getScripting,
@@ -181,7 +181,6 @@ function windowSnapshot(snapshot: TabsSnapshot, label: string, loaded: boolean) 
     devtools: mine?.devtools ?? null,
     viewport: mine?.viewport ?? null,
     peekUrl: mine?.peekUrl ?? null,
-    automationPanel: mine?.automationPanel ?? false,
     scriptingPanel: mine?.scriptingPanel ?? false,
     consolePanel: mine?.consolePanel ?? false,
     shoppingPanel: mine?.shoppingPanel ?? false,
@@ -351,10 +350,10 @@ export function useHostExtensions() {
   return { extensions: value ?? [], error, loaded };
 }
 
-/** Flows, run history, the current recording, and datasets. */
-export function useAutomations() {
-  const { value, loaded } = useLiveValue("automations", automationsSnapshot, onAutomationsChanged);
-  return { snapshot: value, loaded };
+/** Saved datasets. */
+export function useDatasets() {
+  const { value, loaded, error } = useLiveValue("datasets", listDatasets, onDatasetsChanged);
+  return { snapshot: value, loaded, error };
 }
 
 export function useSettingsState() {

@@ -1,12 +1,5 @@
 import type { DebugConsoleEntry, DebugConsoleLevel } from "@type/browser";
 import { debugRecordConsole } from "./browser-client";
-import { debugCaptureEligible, debugCaptureOn } from "./debug-capture";
-
-/**
- * While the Debug HUD extension is on, copies this webview's console errors and warnings and its
- * uncaught errors into the backend log, where the HUD and passage read them. Imported for its side effect.
- */
-
 const FLUSH_MS = 250;
 /** Entries kept while the backend is slow to take them. Older ones are dropped. */
 const QUEUE_LIMIT = 200;
@@ -39,7 +32,7 @@ function describe(value: unknown): string {
 }
 
 function record(level: DebugConsoleLevel, parts: unknown[], source = "") {
-  if (!debugCaptureOn()) {
+  if (!import.meta.env.DEV) {
     return;
   }
   const text = parts.map(describe).join(" ");
@@ -77,6 +70,6 @@ function install() {
   });
 }
 
-if (debugCaptureEligible) {
+if (import.meta.env.DEV) {
   install();
 }

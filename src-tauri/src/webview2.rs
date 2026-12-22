@@ -746,26 +746,6 @@ fn hwnd_of(value: isize) -> HWND {
     HWND(value as *mut std::ffi::c_void)
 }
 
-/// The webview host window. Recording captures this, so the picture is the page itself.
-pub fn host_hwnd(webview: &Webview) -> std::result::Result<isize, String> {
-    let (tx, rx) = mpsc::channel();
-    let posted = webview.with_webview(move |platform| {
-        let mut hwnd = HWND(std::ptr::null_mut());
-        let ok =
-            unsafe { platform.controller().ParentWindow(&mut hwnd) }.is_ok() && !hwnd.0.is_null();
-        let _ = tx.send(if ok { hwnd.0 as isize } else { 0 });
-    });
-    if posted.is_err() {
-        return Err("This page is not loaded yet.".into());
-    }
-    let hwnd = rx.recv_timeout(Duration::from_secs(2)).unwrap_or(0);
-    if hwnd == 0 {
-        Err("This page is not loaded yet.".into())
-    } else {
-        Ok(hwnd)
-    }
-}
-
 fn attach_zoom_wheel(platform: &PlatformWebview, app: AppHandle, kind: ZoomKind) {
     let mut hwnd = HWND(std::ptr::null_mut());
     if unsafe { platform.controller().ParentWindow(&mut hwnd) }.is_err() || hwnd.0.is_null() {
@@ -1983,22 +1963,6 @@ pub fn attach_popup_blur(app: &AppHandle, webview: &Webview, label: &str) {
     });
 }
 
-/// The dev debug HUD of browser window `window` lost focus. A popup it kept open closes
-/// unless focus went back into that popup.
-pub fn attach_debug_hud_blur(app: &AppHandle, webview: &Webview, window: &str) {
-    let app = app.clone();
-    let window = window.to_string();
-    let _ = webview.with_webview(move |platform| {
-        let mut token = 0i64;
-        let handler = FocusChangedEventHandler::create(Box::new(move |_, _| {
-            let app = app.clone();
-            let window = window.clone();
-            tauri::async_runtime::spawn(async move { popup::debug_hud_lost_focus(&app, &window) });
-            Ok(())
-        }));
-        let _ = unsafe { platform.controller().add_LostFocus(&handler, &mut token) };
-    });
-}
 
 pub fn attach_page_hooks(app: &AppHandle, webview: &Webview, id: u32) {
     let app = app.clone();
@@ -2235,7 +2199,7 @@ fn page_hooks(app: &AppHandle, platform: &PlatformWebview, id: u32) -> windows::
                     }
                 }
                 match message.get("type").and_then(|kind| kind.as_str()) {
-                    Some("ce-peek" | "ce-inspect" | "ce-zap" | "ce-record" | "ce-speed"
+                    Some("ce-peek" | "ce-inspect" | "ce-zap" | "ce-speed"
                         | "ce-rpc" | "ce-content" | "ce-chrome") if crate::guest::minimal() => {}
                     Some("ce-peek") => {
                         if let Some(url) = message.get("url").and_then(|url| url.as_str()) {
@@ -2381,9 +2345,6 @@ fn page_hooks(app: &AppHandle, platform: &PlatformWebview, id: u32) -> windows::
                             on_protocol(&app, id, &source, &scheme);
                         });
                     }
-                    Some("ce-record") => {
-                        crate::automation::recorder::on_message(&message_app, id, &message);
-                    }
                     Some("ce-rpc") | Some("ce-content") | Some("ce-chrome") => {
                         let source = if message.get("type").and_then(|kind| kind.as_str())
                             == Some("ce-chrome")
@@ -2498,18 +2459,6 @@ fn page_hooks(app: &AppHandle, platform: &PlatformWebview, id: u32) -> windows::
         eprintln!("WebView2 load and crash events for tab {id}: {error}");
     }
     attach_downloads(app, &core, id)?;
-    let dialog_app = app.clone();
-    unsafe {
-        core.add_ScriptDialogOpening(
-            &ScriptDialogOpeningEventHandler::create(Box::new(move |_, args| {
-                if let Some(args) = args {
-                    crate::automation::dialog::handle(&dialog_app, id, args);
-                }
-                Ok(())
-            })),
-            &mut token,
-        )?;
-    }
     Ok(())
 }
 

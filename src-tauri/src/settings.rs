@@ -60,7 +60,7 @@ const OPTIONAL_HEIGHT_REM: (f32, f32) = (0.0, 4.0);
 const MENU_WIDTH_PX: (u32, u32) = (160, 480);
 const PANEL_WIDTH_PX: (u32, u32) = (240, 720);
 /// Docked side column, in CSS pixels.
-/// The automations panel may use a larger saved width; the window still caps it at half the page.
+/// A docked panel may use a larger saved width; the window still caps it at half the page.
 pub const DOCK_WIDTH_PX: (u32, u32) = (280, 8192);
 pub const PANEL_DEFAULT_WIDTH: u32 = 380;
 /// Height of the bookmark editor's place list, in rem.
@@ -641,10 +641,6 @@ pub struct BrowserSettings {
     /// Built-in tool ids the user turned off. An older file omits this, so every built-in tool stays on.
     #[serde(default)]
     pub disabled_builtin_tools: Vec<String>,
-    /// True after dev-tool defaults have been applied. An older file omits this.
-    /// A dev build leaves Debug HUD on. A release build turns it off until the user enables it.
-    #[serde(default)]
-    pub dev_tools_settled: bool,
     /// Host extension that replaces the bookmarks bar. Empty keeps the built-in bar.
     #[serde(default)]
     pub host_bookmarks_bar: String,
@@ -901,7 +897,10 @@ pub struct BrowserSettings {
     /// Shared width of built-in panels, in CSS pixels. An older file omits this and opens at 380.
     #[serde(default = "default_dock_panel_width", alias = "agentPanelWidth")]
     pub dock_panel_width: u32,
-    /// Hosts blocked for AI and automation.
+    // Migrate only legacy site restrictions. Ignore obsolete jobs, tokens and permissions.
+    #[serde(default, rename = "automation", skip_serializing)]
+    pub(crate) legacy_blocks: Option<LegacyBlocks>,
+    /// Hosts blocked for AI and extraction.
     #[serde(default)]
     pub ai_blocked_sites: Vec<String>,
     /// Tokens of prompt text sent to the model. Older text is shortened to fit.
@@ -912,64 +911,16 @@ pub struct BrowserSettings {
     /// An older file omits this and gets `AI_OUTPUT_TOKENS_DEFAULT`.
     #[serde(default = "default_ai_max_output_tokens")]
     pub ai_max_output_tokens: u32,
-    /// Agent, recorded flows, schedules and the MCP server. An older file omits this.
-    #[serde(default)]
-    pub automation: AutomationSettings,
 }
 
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
-pub struct AutomationSettings {
-    pub enabled: bool,
-    /// Model for the agent. Blank uses the AI provider's model.
-    pub agent_model: String,
-    /// Actions one agent run may take before it stops.
-    pub max_steps: u32,
-    /// Ask before purchases, sends, deletes, uploads and similar actions.
-    pub confirm_sensitive: bool,
-    /// When not empty, automation may only act on these hosts without asking.
-    pub allowed_sites: Vec<String>,
-    /// Hosts automation never touches.
-    pub blocked_sites: Vec<String>,
-    /// Scheduled flows and monitors run.
-    pub scheduler_enabled: bool,
-    /// Scheduled runs wait while the PC is on battery.
-    pub pause_on_battery: bool,
-    /// Optional default automation profile id per domain host.
-    #[serde(default)]
-    pub domain_profiles: std::collections::BTreeMap<String, String>,
+pub(crate) struct LegacyBlocks {
+    blocked_sites: Vec<String>,
 }
 
-pub const MAX_AGENT_STEPS: u32 = 500;
-
-impl Default for AutomationSettings {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            agent_model: String::new(),
-            max_steps: 30,
-            confirm_sensitive: true,
-            allowed_sites: Vec::new(),
-            blocked_sites: Vec::new(),
-            scheduler_enabled: true,
-            pause_on_battery: true,
-            domain_profiles: std::collections::BTreeMap::new(),
-        }
-    }
-}
-
-impl AutomationSettings {
-    fn normalize(mut self) -> Self {
-        self.agent_model = self.agent_model.trim().chars().take(120).collect();
-        self.max_steps = self.max_steps.clamp(5, MAX_AGENT_STEPS);
-        self.allowed_sites = automation_hosts(&self.allowed_sites);
-        self.blocked_sites = automation_hosts(&self.blocked_sites);
-        self
-    }
-}
-
-fn automation_hosts(list: &[String]) -> Vec<String> {
+fn normalize_site_hosts(list: &[String]) -> Vec<String> {
     let mut sites: Vec<String> = Vec::new();
     for raw in list {
         let host = sleep_site_key(raw);
@@ -1102,7 +1053,7 @@ impl TabSleepSettings {
     }
 }
 
-/// What the agent says on a page blocked for AI, before it reads the page or takes a screenshot.
+/// Message shown before reading a restricted page.
 pub const AI_SITE_BLOCKED: &str = "Not allowed on this site.";
 
 /// Host of a URL or a bare host, as the never-sleep list stores it. Empty for pages without a host.
@@ -1132,16 +1083,6 @@ impl BrowserSettings {
                 .any(|site| host == *site || host.ends_with(&format!(".{site}")))
     }
 
-    /// Automation settings with every site blocked for AI included in the blocklist.
-    pub fn automation_with_blocks(&self) -> AutomationSettings {
-        let mut auto = self.automation.clone();
-        for site in &self.ai_blocked_sites {
-            if !auto.blocked_sites.iter().any(|item| item == site) {
-                auto.blocked_sites.push(site.clone());
-            }
-        }
-        auto
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1758,7 +1699,6 @@ impl Default for BrowserSettings {
             extension_panel_resizable: BTreeMap::new(),
             toolbar_order: Vec::new(),
             disabled_builtin_tools: Vec::new(),
-            dev_tools_settled: false,
             host_bookmarks_bar: String::new(),
             host_downloads: String::new(),
             vertical_toolbar: true,
@@ -1844,10 +1784,10 @@ impl Default for BrowserSettings {
             toast_position: default_toast_position(),
             file_handlers: default_file_handlers(),
             dock_panel_width: default_dock_panel_width(),
+            legacy_blocks: None,
             ai_blocked_sites: Vec::new(),
             ai_max_input_tokens: AI_INPUT_TOKENS_DEFAULT,
             ai_max_output_tokens: AI_OUTPUT_TOKENS_DEFAULT,
-            automation: AutomationSettings::default(),
         }
     }
 }
@@ -2232,7 +2172,10 @@ impl BrowserSettings {
         self.dock_panel_width = self
             .dock_panel_width
             .clamp(DOCK_WIDTH_PX.0, DOCK_WIDTH_PX.1);
-        self.ai_blocked_sites = automation_hosts(&self.ai_blocked_sites);
+        if let Some(old) = self.legacy_blocks.take() {
+            self.ai_blocked_sites.extend(old.blocked_sites);
+        }
+        self.ai_blocked_sites = normalize_site_hosts(&self.ai_blocked_sites);
         self.ai_max_input_tokens = clean_token_limit(
             self.ai_max_input_tokens,
             AI_INPUT_TOKENS_MIN,
@@ -2245,7 +2188,6 @@ impl BrowserSettings {
             AI_OUTPUT_TOKENS_MAX,
             AI_OUTPUT_TOKENS_DEFAULT,
         );
-        self.automation = self.automation.normalize();
         if !TAB_LAYOUTS.contains(&self.tab_layout.as_str()) {
             self.tab_layout = defaults.tab_layout.clone();
         }
@@ -2401,36 +2343,12 @@ impl BrowserSettings {
 
 pub struct SettingsState(Mutex<BrowserSettings>);
 
-/// First read of an older file applies dev-tool defaults. A file that already settled is left as it is,
-/// including when the client omits the flag and `previous_settled` is set.
-pub(crate) fn settle_dev_tools(
-    settings: &mut BrowserSettings,
-    previous_settled: bool,
-    release: bool,
-) {
-    if settings.dev_tools_settled || previous_settled {
-        settings.dev_tools_settled = true;
-        return;
-    }
-    if release
-        && !settings
-            .disabled_builtin_tools
-            .iter()
-            .any(|id| id == crate::debug::DEBUG_HUD_ID)
-    {
-        settings
-            .disabled_builtin_tools
-            .push(crate::debug::DEBUG_HUD_ID.to_string());
-    }
-    settings.dev_tools_settled = true;
-}
 
 pub fn init(app: &AppHandle) {
     if crate::guest::active() {
         let mut loaded = BrowserSettings::default().normalize();
         crate::guest::initial(&mut loaded);
         crate::adblock::configure(&loaded.adblock);
-        crate::debug::apply_tool(app, &loaded.disabled_builtin_tools);
         app.manage(SettingsState(Mutex::new(loaded)));
         return;
     }
@@ -2442,7 +2360,6 @@ pub fn init(app: &AppHandle) {
         .map(|key| key.trim().to_string())
         .filter(|key| !key.is_empty());
     loaded = loaded.normalize();
-    settle_dev_tools(&mut loaded, false, !tauri::is_dev());
     if let Some(key) = legacy_key {
         let provider = loaded.ai_provider.clone();
         if crate::secrets::store_key(app, &provider, &key).is_ok() {
@@ -2452,7 +2369,6 @@ pub fn init(app: &AppHandle) {
     loaded.pinned_tabs = canonicalize_pins(app, &loaded);
     apply_shared_sync_folder(&mut loaded);
     crate::adblock::configure(&loaded.adblock);
-    crate::debug::apply_tool(app, &loaded.disabled_builtin_tools);
     app.manage(SettingsState(Mutex::new(loaded)));
     crate::sync_conflicts::note(app, &paths::data_file(app, FILE));
 }
@@ -2762,7 +2678,6 @@ pub fn reload(app: &AppHandle) {
     let (previous_page_zoom, previous_ui_zoom) = {
         let state = app.state::<SettingsState>();
         let mut guard = state.0.lock().expect("settings lock");
-        settle_dev_tools(&mut loaded, guard.dev_tools_settled, !tauri::is_dev());
         keep_this_computer(&mut loaded, &guard);
         apply_shared_sync_folder(&mut loaded);
         let previous_page_zoom = guard.page_zoom;
@@ -2770,7 +2685,6 @@ pub fn reload(app: &AppHandle) {
         *guard = loaded.clone();
         (previous_page_zoom, previous_ui_zoom)
     };
-    crate::debug::apply_tool(app, &loaded.disabled_builtin_tools);
     if loaded.page_zoom != previous_page_zoom {
         crate::tabs::apply_default_page_zoom(app, previous_page_zoom, loaded.page_zoom);
     }
@@ -2810,7 +2724,6 @@ fn store_guest(app: &AppHandle, settings: BrowserSettings) -> Result<BrowserSett
         (settings, previous_page_zoom, previous_ui_zoom)
     };
     crate::adblock::configure(&saved.adblock);
-    crate::debug::apply_tool(app, &saved.disabled_builtin_tools);
     if saved.page_zoom != previous_page_zoom {
         crate::tabs::apply_default_page_zoom(app, previous_page_zoom, saved.page_zoom);
     }
@@ -2863,13 +2776,11 @@ pub fn store(
         }
         let previous_page_zoom = guard.page_zoom;
         let previous_ui_zoom = guard.ui_zoom;
-        settle_dev_tools(&mut settings, guard.dev_tools_settled, !tauri::is_dev());
         let path = paths::data_file(app, FILE);
         crate::sync_conflicts::store(app, &path, &settings)?;
         if paths::storage_root().is_some() {
             let mut loaded: BrowserSettings = crate::sync_conflicts::read_json(app, &path);
             loaded = loaded.normalize();
-            settle_dev_tools(&mut loaded, settings.dev_tools_settled, !tauri::is_dev());
             keep_this_computer(&mut loaded, &settings);
             apply_shared_sync_folder(&mut loaded);
             loaded.pinned_tabs = canonicalize_pins(app, &loaded);
@@ -2879,7 +2790,6 @@ pub fn store(
         *guard = settings.clone();
         (settings, previous_page_zoom, previous_ui_zoom)
     };
-    crate::debug::apply_tool(app, &saved.disabled_builtin_tools);
     if saved.page_zoom != previous_page_zoom {
         crate::tabs::apply_default_page_zoom(app, previous_page_zoom, saved.page_zoom);
     }
@@ -3303,12 +3213,13 @@ pub fn toolbar_order(saved: &[String], available: &[String]) -> Vec<String> {
 fn map_retired_tools(ids: &[String]) -> Vec<String> {
     ids.iter()
         .filter_map(|id| {
-            if id == "present" || id == "recording" {
+            let id = id.trim();
+            if matches!(id, "present" | "recording" | "automations" | "record-flow" | "debug-hud") {
                 None
             } else if id == "price" {
                 Some("shopping".to_string())
             } else {
-                Some(id.clone())
+                Some(id.to_owned())
             }
         })
         .collect()
@@ -3397,7 +3308,7 @@ fn normalize_toolbar_placements(
         if id.is_empty() || id.len() > 128 || id.chars().any(char::is_whitespace) {
             continue;
         }
-        if id == "present" || id == "recording" {
+        if matches!(id, "present" | "recording" | "automations" | "record-flow" | "debug-hud") {
             continue;
         }
         let id = if id == "price" { "shopping" } else { id };
@@ -3872,40 +3783,12 @@ mod tests {
         assert!(loaded.disabled_builtin_tools.is_empty());
     }
 
-    #[test]
-    fn an_older_release_file_turns_debug_hud_off_once() {
-        let mut older = super::BrowserSettings::default();
-        assert!(!older.dev_tools_settled);
-        super::settle_dev_tools(&mut older, false, true);
-        assert!(older.dev_tools_settled);
-        assert_eq!(older.disabled_builtin_tools, vec!["debug-hud".to_string()]);
 
-        older.disabled_builtin_tools.clear();
-        let enabled = older.clone();
-        super::settle_dev_tools(&mut older, true, true);
-        assert_eq!(older, enabled);
-
-        let mut current = enabled.clone();
-        super::settle_dev_tools(&mut current, false, true);
-        assert_eq!(current, enabled);
-    }
-
-    #[test]
-    fn a_dev_build_leaves_debug_hud_on() {
-        let mut older = super::BrowserSettings::default();
-        super::settle_dev_tools(&mut older, false, false);
-        assert!(older.dev_tools_settled);
-        assert!(older.disabled_builtin_tools.is_empty());
-        let again = older.clone();
-        let mut older = older;
-        super::settle_dev_tools(&mut older, false, false);
-        assert_eq!(older, again);
-    }
 
     #[test]
     fn disabled_built_in_tools_keep_saved_ids() {
         let loaded: super::BrowserSettings = serde_json::from_str(
-            r#"{"disabledBuiltinTools":[" price ","print-pdf","print-pdf"," "]}"#,
+            r#"{"disabledBuiltinTools":[" price ","print-pdf","print-pdf"," "," debug-hud ","automations","record-flow"]}"#,
         )
         .expect("settings parse");
         assert_eq!(
@@ -4155,7 +4038,7 @@ mod tests {
     }
 
     #[test]
-    fn ai_blocked_sites_default_when_missing_and_join_the_automation_blocklist() {
+    fn ai_blocked_sites_default_when_missing_with_legacy_settings() {
         let missing: super::BrowserSettings = serde_json::from_str("{}").expect("settings parse");
         assert!(missing.normalize().ai_blocked_sites.is_empty());
         let saved: super::BrowserSettings = serde_json::from_str(
@@ -4163,17 +4046,9 @@ mod tests {
         )
         .expect("settings parse");
         let saved = saved.normalize();
-        assert_eq!(saved.ai_blocked_sites, vec!["bank.com".to_string()]);
+        assert!(saved.ai_blocked("https://shop.example"));
         assert!(saved.ai_blocked("https://accounts.bank.com/a"));
         assert!(!saved.ai_blocked("https://example.com"));
-        let guard = saved.automation_with_blocks();
-        assert!(guard.blocked_sites.iter().any(|site| site == "bank.com"));
-        assert!(
-            guard
-                .blocked_sites
-                .iter()
-                .any(|site| site == "shop.example")
-        );
     }
 
     #[test]
@@ -4756,20 +4631,4 @@ mod tests {
         );
     }
 
-    #[test]
-    fn automation_domain_profiles_uses_camel_case_and_defaults() {
-        let mut auto = super::AutomationSettings::default();
-        assert!(auto.domain_profiles.is_empty());
-        auto.domain_profiles
-            .insert("github.com".into(), "work".into());
-        let json = serde_json::to_value(&auto).unwrap();
-        assert_eq!(json["domainProfiles"]["github.com"], "work");
-        let parsed: super::AutomationSettings = serde_json::from_value(json).unwrap();
-        assert_eq!(
-            parsed.domain_profiles.get("github.com").map(String::as_str),
-            Some("work")
-        );
-        let legacy: super::AutomationSettings = serde_json::from_str("{}").unwrap();
-        assert!(legacy.domain_profiles.is_empty());
-    }
 }

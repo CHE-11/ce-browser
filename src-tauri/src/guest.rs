@@ -189,7 +189,7 @@ pub fn allows_command(command: &str) -> bool {
         | "resume_download" | "cancel_download" | "open_download" | "print_download"
         | "show_download_in_folder" | "rename_download" | "drag_download" | "remove_download"
         | "clear_downloads" | "open_downloads_folder" | "default_download_dir"
-    ) || (cfg!(debug_assertions) && command.starts_with("debug_"))
+    ) || (cfg!(debug_assertions) && matches!(command, "passage_record_ipc" | "passage_record_console"))
 }
 
 pub fn page(requested: &str) -> &str {

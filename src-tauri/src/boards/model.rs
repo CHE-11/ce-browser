@@ -433,13 +433,6 @@ impl BoardsSnapshot {
             .ok_or_else(|| "That folder no longer exists.".to_string())
     }
 
-    pub fn folder_name(&self, id: &str) -> Option<&str> {
-        self.folders
-            .iter()
-            .find(|folder| folder.id == id)
-            .map(|folder| folder.name.as_str())
-    }
-
     /// "Folder / Sub folder".
     pub fn folder_label(&self, id: &str) -> Option<String> {
         let mut names = Vec::new();

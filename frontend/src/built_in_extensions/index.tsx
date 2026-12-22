@@ -14,11 +14,8 @@ import { RewriteButton } from "./rewrite/RewriteButton";
 import { ShoppingButton } from "./shopping/ShoppingButton";
 import { TranslateButton } from "./translate/Translate";
 import { WhatRunsButton } from "./what-runs/WhatRunsButton";
-import { AutomationsButton } from "./automation/AutomationsButton";
-import { ExtractButton } from "./automation/ExtractButton";
-import { RecordFlowButton } from "./automation/RecordFlowButton";
+import { ExtractButton } from "./extract/ExtractButton";
 import { BoardsButton } from "./boards/popover/BoardsButton";
-import { DebugHudButton } from "./debug-hud/DebugHudButton";
 import { FontPickerButton } from "./font-picker/FontPickerButton";
 import { NetworkButton } from "./network/NetworkButton";
 import { NetworkSpeedButton } from "./network-speed/NetworkSpeedButton";
@@ -82,14 +79,8 @@ export function ToolbarIcon({ id, activeTab, settings }: { id: string; activeTab
       return <RewriteButton activeTab={activeTab} />;
     case "reading":
       return <ReadingButton activeTab={activeTab} />;
-    case "automations":
-      return <AutomationsButton />;
-    case "record-flow":
-      return <RecordFlowButton activeTab={activeTab} />;
     case "extract":
       return <ExtractButton activeTab={activeTab} />;
-    case "debug-hud":
-      return <DebugHudButton />;
     default:
       return null;
   }

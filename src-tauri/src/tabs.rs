@@ -115,8 +115,6 @@ pub struct TabInfo {
     pub failure: Option<TabFailure>,
     /// Bytes the page used just before it went to sleep. Zero while awake or when unknown.
     pub sleep_saved: u64,
-    /// An automation run is driving this page. Not written into the session.
-    pub automated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -222,8 +220,6 @@ pub struct WindowTabs {
     pub peek_url: Option<String>,
     /// Set while the page view is a fixed CSS size. Empty uses the whole page area.
     pub viewport: Option<PageViewport>,
-    /// The automations panel is in the dock, including while its rail is collapsed.
-    pub automation_panel: bool,
     /// The scripting panel is in the dock, including while its rail is collapsed.
     pub scripting_panel: bool,
     /// The console panel is in the dock, including while its rail is collapsed.
@@ -475,7 +471,6 @@ impl DevtoolsState {
 pub enum SidePanel {
     #[allow(dead_code)]
     None,
-    Automations,
     Scripting,
     Console,
     Shopping,
@@ -484,7 +479,6 @@ pub enum SidePanel {
     Host,
 }
 
-pub const AUTOMATIONS_PANEL_ID: &str = "automations";
 pub const SCRIPTING_PANEL_ID: &str = "scripting";
 pub const CONSOLE_PANEL_ID: &str = "console";
 pub const SHOPPING_PANEL_ID: &str = "shopping";
@@ -500,7 +494,6 @@ pub const PANEL_PAGE_MIN: f64 = 320.0;
 impl SidePanel {
     pub fn dock_id(self) -> &'static str {
         match self {
-            Self::Automations => AUTOMATIONS_PANEL_ID,
             Self::Scripting => SCRIPTING_PANEL_ID,
             Self::Console => CONSOLE_PANEL_ID,
             Self::Shopping => SHOPPING_PANEL_ID,
@@ -510,7 +503,6 @@ impl SidePanel {
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::Automations => "Automations",
             Self::Scripting => "Scripting",
             Self::Console => "Console",
             Self::Shopping => "Shopping",
@@ -1084,7 +1076,6 @@ impl TabsState {
                         devtools: published_devtools(chrome),
                         peek_url: None,
                         viewport: published_viewport(chrome),
-                        automation_panel: dock_contains_id(&panels, AUTOMATIONS_PANEL_ID),
                         scripting_panel: dock_contains_id(&panels, SCRIPTING_PANEL_ID),
                         console_panel: dock_contains_id(&panels, CONSOLE_PANEL_ID),
                         shopping_panel: dock_contains_id(&panels, SHOPPING_PANEL_ID),
@@ -1730,7 +1721,6 @@ fn open_inner(app: &AppHandle, tab: OpenTab, preload: bool) -> Result<u32, Strin
                     progress: 0,
                     failure: None,
                     sleep_saved: 0,
-                    automated: false,
                 },
                 pending_url: Some(tab.url.clone()),
                 webview: None,
@@ -2594,7 +2584,6 @@ pub fn open_form_post(
         let Ok(id) = open_beside(&app, opener, blank, false) else {
             return;
         };
-        crate::automation::effects::remember_tab(opener, id);
         if let Some(webview) = page_view(&app, id) {
             webview2::navigate_post(&webview, url.as_str(), &headers, body);
         }
@@ -2841,9 +2830,6 @@ fn script_window(
     }
     match builder.build() {
         Ok(window) => {
-            if let Some(opener) = opener {
-                crate::automation::effects::remember_window(opener, window.label().to_string());
-            }
             webview2::close_window_when_requested(app, window.label());
             if extension {
                 // `chrome.windows.create` often resolves with no window after this view exists.
@@ -3002,7 +2988,7 @@ fn blank_tab(
                 None,
             ),
         };
-        if let Ok(id) = open(
+        let _ = open(
             &app,
             OpenTab {
                 index,
@@ -3012,10 +2998,7 @@ fn blank_tab(
                 background,
                 ..OpenTab::new(url)
             },
-        ) && let Some(opener) = opener
-        {
-            crate::automation::effects::remember_tab(opener, id);
-        }
+        );
     });
     NewWindowResponse::Deny
 }
@@ -5516,7 +5499,6 @@ fn remember_visit(app: &AppHandle, id: u32) {
     };
     history::visit(app, &url, &title);
     crate::history_index::queue(app, id, &url);
-    crate::automation::scheduler::on_visit(app, id, &url);
 }
 
 /// The address bar or a bookmark moved this tab. The next load counts, even on a pinned tab.
@@ -6101,9 +6083,9 @@ fn place_pages(app: &AppHandle, window: &str, resize: bool) {
             let _ = webview.set_position(parked_position());
         }
     }
-    crate::automation::panel::prepare_active_panels(app, window);
+    crate::panels::prepare_active_panels(app, window);
     place_side_panel(app, window, position, page_size, scale);
-    crate::automation::panel::reveal_active_panels(app, window);
+    crate::panels::reveal_active_panels(app, window);
     apply_audio(app, window);
     if !wake.is_empty() || dock_clamped {
         emit_tabs(app);
@@ -6326,7 +6308,7 @@ pub fn close_many(
 /// Closes one tab without adding it to the recently closed list. Returns what to remember.
 fn close_tab_inner(app: &AppHandle, id: u32) -> Result<Option<ClosedTab>, String> {
     crate::notify::dismiss_tab(app, id);
-    crate::automation::tab_closed(app, id);
+    crate::page_interaction::forget(id);
     let plan = with_state(app, |state| {
         let window = state.tab_window(id)?;
         let resident = state.resident_bookmarks(&window) == Some(id);
@@ -7115,7 +7097,6 @@ fn navigate_resolved(app: &AppHandle, id: u32, url: Url, allow_http: bool) -> Re
     if with_state(app, |state| state.is_resident_bookmarks(id)) {
         return leave_bookmarks(app, id, url);
     }
-    crate::automation::recorder::note_navigate(app, id, &display);
     // ce:// pages share one document and differ only in the hash. WebView2 reports no load for
     // a hash change, so marking one as loading would leave the tab parked and spinning.
     let opening_zoom = page_zoom_for(app, &display);
@@ -8764,11 +8745,6 @@ fn page_rect(app: &AppHandle, window_label: &str) -> (PhysicalPosition<i32>, Phy
     )
 }
 
-pub const AUTOMATION_PANEL_PREFIX: &str = "automations-";
-
-pub fn automation_panel_label(window: &str) -> String {
-    format!("{AUTOMATION_PANEL_PREFIX}{window}")
-}
 
 pub const SCRIPTING_PANEL_PREFIX: &str = "scripting-";
 
@@ -8831,7 +8807,6 @@ fn dock_contains_id(panels: &[DockEntry], id: &str) -> bool {
 
 fn fallback_title(id: &str) -> String {
     match id {
-        AUTOMATIONS_PANEL_ID => "Automations".to_string(),
         SCRIPTING_PANEL_ID => "Scripting".to_string(),
         CONSOLE_PANEL_ID => "Console".to_string(),
         SHOPPING_PANEL_ID => "Shopping".to_string(),
@@ -9342,7 +9317,6 @@ pub fn open_host_panel(
 
 fn panel_view_label(window: &str, id: &str) -> Option<String> {
     match id {
-        AUTOMATIONS_PANEL_ID => Some(automation_panel_label(window)),
         SCRIPTING_PANEL_ID => Some(scripting_panel_label(window)),
         CONSOLE_PANEL_ID => Some(console_panel_label(window)),
         SHOPPING_PANEL_ID => Some(shopping_panel_label(window)),
@@ -9434,7 +9408,6 @@ fn split_panel_view_label(label: &str) -> Option<(String, String)> {
         return Some((window, extension_panel_id(&extension)));
     }
     for (prefix, id) in [
-        (AUTOMATION_PANEL_PREFIX, AUTOMATIONS_PANEL_ID),
         (SCRIPTING_PANEL_PREFIX, SCRIPTING_PANEL_ID),
         (CONSOLE_PANEL_PREFIX, CONSOLE_PANEL_ID),
         (SHOPPING_PANEL_PREFIX, SHOPPING_PANEL_ID),
@@ -9569,7 +9542,6 @@ fn place_panel_view(
 
 fn park_closed_panels(app: &AppHandle, window: &str, placed: &HashSet<String>) {
     for label in [
-        automation_panel_label(window),
         scripting_panel_label(window),
         console_panel_label(window),
         shopping_panel_label(window),
@@ -9688,20 +9660,6 @@ pub fn emit_dock_layout(app: &AppHandle, window: &str) {
     );
 }
 
-/// Marks a tab as driven by automation. Automated tabs never sleep.
-pub fn set_automated(app: &AppHandle, id: u32, automated: bool) {
-    let changed = with_state(app, |state| {
-        let tab = state.tab_mut(id)?;
-        if tab.info.automated == automated {
-            return None;
-        }
-        tab.info.automated = automated;
-        Some(())
-    });
-    if changed.is_some() {
-        emit_tabs(app);
-    }
-}
 
 /// Creates the page view for a tab that has not loaded yet, such as a restored tab.
 pub fn ensure_page_view(app: &AppHandle, id: u32) -> Result<(), String> {
@@ -9716,29 +9674,6 @@ pub fn tab_info(app: &AppHandle, id: u32) -> Option<TabInfo> {
         info.site = paths::site_of(&info.url);
         Some(info)
     })
-}
-
-/// Moves a hidden background tab onto its window's strip and selects it.
-pub fn unshelve(app: &AppHandle, id: u32) -> Result<(), String> {
-    let moved = with_state(app, |state| {
-        let index = state.index_of(id)?;
-        if !state.tabs[index].shelf {
-            return Some(false);
-        }
-        let window = state.tabs[index].info.window.clone();
-        let workspace = state.workspace_of(&window);
-        let tab = state.tab_mut(id)?;
-        tab.shelf = false;
-        tab.info.workspace = workspace;
-        Some(true)
-    })
-    .ok_or("That tab is closed.")?;
-    if moved {
-        with_state(app, |state| {
-            state.relocate(id, usize::MAX);
-        });
-    }
-    activate(app, id)
 }
 
 /// The page area of a window in physical pixels, for views drawn over the pages.
@@ -10226,7 +10161,7 @@ fn restore_metadata(app: &AppHandle, restored: RestoreState) -> Result<(Option<u
             entry.hold_download = recorded;
         });
         if !tab.side_panels.is_empty() {
-            crate::automation::panel::install_tab_dock(app, id, &tab.side_panels);
+            crate::panels::install_tab_dock(app, id, &tab.side_panels);
         }
         memberships.push((id, tab.group_id));
         ids.push(id);
@@ -10472,7 +10407,6 @@ pub fn sleep_candidates(app: &AppHandle) -> Vec<u32> {
                     && !tab.preloaded_new_tab
                     && !tab.info.loading
                     && !tab.info.pinned
-                    && !tab.info.automated
                     && tab.last_shown.elapsed() >= after
                     && tab.last_heard.elapsed() >= after
                     && !sleep.never_sleeps(&tab.info.url)
@@ -11803,7 +11737,6 @@ mod tests {
                 progress: 0,
                 failure: None,
                 sleep_saved: 0,
-                automated: false,
             },
             pending_url: None,
             webview: None,
@@ -12129,8 +12062,8 @@ mod tests {
             pinned: false,
         });
         state.tabs[1].panels.push(DockEntry {
-            id: AUTOMATIONS_PANEL_ID.into(),
-            title: "Automations".into(),
+            id: CONSOLE_PANEL_ID.into(),
+            title: "Console".into(),
             edge: PanelEdge::Right,
             width: 360.0,
             collapsed: true,
@@ -12142,12 +12075,10 @@ mod tests {
         let showing = state.snapshot();
         assert_eq!(showing.windows[0].side_panels[0].id, SCRIPTING_PANEL_ID);
         assert!(showing.windows[0].scripting_panel);
-        assert!(!showing.windows[0].automation_panel);
 
         state.windows[0].active = Some(2);
         let showing = state.snapshot();
-        assert_eq!(showing.windows[0].side_panels[0].id, AUTOMATIONS_PANEL_ID);
-        assert!(showing.windows[0].automation_panel);
+        assert_eq!(showing.windows[0].side_panels[0].id, CONSOLE_PANEL_ID);
         assert!(showing.windows[0].side_panels[0].collapsed);
         assert!(!showing.windows[0].scripting_panel);
         assert_eq!(state.tabs[0].panels[0].id, SCRIPTING_PANEL_ID);

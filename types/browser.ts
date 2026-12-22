@@ -47,8 +47,6 @@ export type TabInfo = {
   failure: TabFailure | null;
   /** Bytes the page used just before it went to sleep. Zero while awake or when unknown. */
   sleepSaved: number;
-  /** An agent, flow, or MCP client is driving this page. */
-  automated: boolean;
 };
 
 /** One tab's place in a strip, in screen CSS pixels along the strip axis. */
@@ -158,8 +156,6 @@ export type WindowTabs = {
   peekUrl: string | null;
   /** Fixed CSS size of the tab that has DevTools open. Null on every other tab. */
   viewport: PageViewport | null;
-  /** The automations panel is in the dock, including while its rail is collapsed. */
-  automationPanel: boolean;
   /** The scripting panel is in the dock, including while its rail is collapsed. */
   scriptingPanel: boolean;
   /** The console panel is in the dock, including while its rail is collapsed. */
@@ -276,6 +272,7 @@ export type AiProviders = {
 
 /** Whether a provider key is saved. The key itself never crosses the bridge. */
 export type AiKeyStatus = {
+  approvedOrigin: string | null;
   hasKey: boolean;
   /** Last four characters, when a saved key could be read. */
   hint: string;
@@ -1395,11 +1392,6 @@ export type BrowserSettings = {
   toolbarOrder: string[];
   /** Built-in tool ids the user turned off. Empty means every built-in tool stays on. */
   disabledBuiltinTools: string[];
-  /**
-   * True after dev-tool defaults have been applied.
-   * An older file omits this. A dev build leaves Debug HUD on. A release build turns it off until it is enabled.
-   */
-  devToolsSettled: boolean;
   /** Host extension id that replaces the bookmarks bar. Empty keeps the built-in bar. */
   hostBookmarksBar: string;
   /** Host extension id that replaces downloads. Empty keeps the built-in downloads UI. */
@@ -1563,35 +1555,14 @@ export type BrowserSettings = {
   fileHandlers: FileHandler[];
   /** Width of the docked side column, in CSS pixels. Shared by built-in panels. */
   dockPanelWidth: number;
-  /** Hosts blocked for AI and automation. */
+  /** Hosts blocked for AI and extraction. */
   aiBlockedSites: string[];
   /** Tokens of prompt text sent to the model. Older text is shortened to fit. 256 to 1,000,000. Default 32768. */
   aiMaxInputTokens: number;
   /** Tokens a reply may use. 64 to 128,000. Default 4096. On Claude, thinking raises a number under 8192. */
   aiMaxOutputTokens: number;
-  /** Agent, recorded flows, schedules, and the MCP server. */
-  automation: AutomationSettings;
 };
 
-export type AutomationSettings = {
-  enabled: boolean;
-  /** Model for the agent. Blank uses the AI provider's model. */
-  agentModel: string;
-  /** Actions one agent run may take before it stops. */
-  maxSteps: number;
-  /** Ask before purchases, sends, deletes, uploads, and similar actions. */
-  confirmSensitive: boolean;
-  /** When not empty, automation may only open these hosts without asking. */
-  allowedSites: string[];
-  /** Hosts automation never touches. */
-  blockedSites: string[];
-  /** Scheduled flows and monitors run. */
-  schedulerEnabled: boolean;
-  /** Scheduled runs wait while the PC is on battery. */
-  pauseOnBattery: boolean;
-  /** Guardrail profile id pinned per host (without leading `www.`). */
-  domainProfiles?: Record<string, string>;
-};
 
 export type ToastPosition = "top-left" | "top-center" | "top-right" | "bottom-left" | "bottom-center" | "bottom-right";
 
@@ -2368,7 +2339,7 @@ export type ProfileCopyPart =
   | "rewrites"
   | "boards"
   | "passwords"
-  | "automation"
+  | "datasets"
   | "print"
   | "window"
   | "icon";
@@ -2508,339 +2479,7 @@ export type OmniboxState = {
   selected: number;
 };
 
-// Automation
-
-/** `ask` waits for approval on sensitive actions. `auto` lets sends and new sites go ahead. `full` asks only before payments and uploads. */
-export type AgentAutonomy = "ask" | "auto" | "full";
-
-export type AssertionKind =
-  | "urlMatch"
-  | "textPresent"
-  | "textAbsent"
-  | "selectorCount"
-  | "elementState"
-  | "datasetSchema"
-  | "outputJsonSchema"
-  | "aiCheck";
-
-export type AssertionSpec = {
-  id: string;
-  label: string;
-  kind: AssertionKind;
-  soft?: boolean;
-  onFail?: "fail" | "retry";
-  pattern?: string;
-  mode?: string;
-  text?: string;
-  selector?: string;
-  min?: number | null;
-  max?: number | null;
-  target?: FlowTarget | null;
-  attr?: string;
-  expected?: string;
-  timeoutSecs?: number;
-  minRows?: number;
-  maxRows?: number | null;
-  requiredColumns?: string[];
-  nonEmptyColumns?: string[];
-  requiredKeys?: string[];
-  condition?: string;
-};
-
-export type AssertionResult = {
-  id: string;
-  label: string;
-  kind: string;
-  passed: boolean;
-  soft: boolean;
-  detail: string;
-  actual: string;
-  evaluatedAt: number;
-};
-
-export type VariableSpec = {
-  name: string;
-  label: string;
-  kind: "text" | "url" | "number" | "date" | "secret" | "file";
-  defaultValue: string;
-  required: boolean;
-  description: string;
-};
-
-export type PlaybookDraft = {
-  runId: number;
-  name: string;
-  description: string;
-  startUrl: string;
-  steps: FlowStep[];
-  variableSpecs: VariableSpec[];
-  variables: Record<string, string>;
-  assertions: AssertionSpec[];
-  allowPasswordAutofill: boolean;
-};
-
-export type FlowBreakpoint = {
-  index: number;
-  kind: string;
-  label: string;
-  reason: string;
-  risk: string;
-  locatorBy: string;
-  dryOk: boolean;
-};
-
-export type AuditEntry = {
-  at: number;
-  source: string;
-  tab: number;
-  url: string;
-  action: string;
-  detail: string;
-};
-
-export type ModelTarget = {
-  provider: string;
-  model: string;
-  thinking?: string;
-};
-
-export type SanitizeFinding = {
-  category: string;
-  location: string;
-  detail: string;
-};
-
-export type PlaybookBundle = {
-  cePlaybook: number;
-  exportedAt: number;
-  minAppVersion: string;
-  kind: "flow" | "agent-recipe" | "hybrid";
-  metadata: {
-    name: string;
-    description: string;
-    sourceHost: string;
-    tags: string[];
-  };
-  recipe: Record<string, unknown>;
-  baseline?: {
-    stepCount: number;
-    assertionCount: number;
-    expectedColumns: string[];
-  } | null;
-  integrity: {
-    sha256: string;
-  };
-};
-
-export type PlaybookExportPreview = {
-  bundle: PlaybookBundle;
-  findings: SanitizeFinding[];
-  playwrightPreview: string;
-};
-
-export type PlaybookImportPreview = {
-  bundle: PlaybookBundle;
-  validIntegrity: boolean;
-  missingSecrets: string[];
-  capabilityWarnings: string[];
-  variableSpecs: VariableSpec[];
-};
-
-export type ModelPrice = {
-  input: number;
-  output: number;
-  /** Runs on this computer, so it costs nothing per token. */
-  local: boolean;
-};
-
-/** A file or image the user attaches to an agent message. */
-export type FlowTarget = {
-  role: string;
-  name: string;
-  text: string;
-  testId: string;
-  css: string;
-  xpath: string;
-  tag: string;
-  /** Plain description for AI healing, such as `the Add to cart button`. */
-  description: string;
-  /** Origin of the frame that holds the element. Empty is the top page. */
-  frame: string;
-};
-
-export type FlowStepKind =
-  | "navigate"
-  | "click"
-  | "type"
-  | "press"
-  | "select"
-  | "scroll"
-  | "hover"
-  | "wait"
-  | "waitFor"
-  | "back"
-  | "extract"
-  | "ai"
-  | "assert"
-  | "notify"
-  | "upload"
-  | "drag"
-  | "dialog"
-  | "desktopClick"
-  | "desktopDrag"
-  | "desktopType";
-
-export type FlowStep = {
-  id: string;
-  /** Unknown kinds from newer builds are kept and skipped. */
-  kind: FlowStepKind | (string & {});
-  target: FlowTarget | null;
-  url: string;
-  /** Text to type, text to wait for, or the notification body. `{{var}}` and `{{secret:name}}` are filled in. */
-  text: string;
-  keys: string;
-  values: string[];
-  seconds: number;
-  /** Instruction for `ai` and `extract` steps. */
-  prompt: string;
-  /** Saved selector for `extract` steps. */
-  spec: ExtractSpec | null;
-  /** Pages an `extract` step follows through the list's Next link. */
-  pages: number;
-  /** Keep going when this step fails. */
-  optional: boolean;
-  /** Skipped by runs and left out of exports, without deleting the step. */
-  disabled: boolean;
-  note: string;
-  /** How much an `ai` step's agent may do without asking. Blank uses the default from Settings. */
-  autonomy?: AgentAutonomy | "";
-  /** 2 is a double-click. 0 and 1 are one click. */
-  clicks: number;
-  /** CSS pixels for a click or drag that has no element. Screen pixels for a desktop step. */
-  x: number | null;
-  y: number | null;
-  /** Where a drag ends, when it ends on an element. */
-  to: FlowTarget | null;
-  toX: number | null;
-  toY: number | null;
-  /** After this click, continue the flow in the tab it opened. */
-  follow: boolean;
-  healMode?: "" | "auto" | "strict" | "ask";
-  assertion?: AssertionSpec | null;
-  model?: string;
-  budget?: number;
-};
-
-export type FlowTriggerKind = "interval" | "daily" | "weekly" | "cron" | "startup" | "visit" | "pageChange" | "download" | "hotkey";
-
-export type FlowTrigger = {
-  kind: FlowTriggerKind | (string & {});
-  enabled: boolean;
-  /** Minutes between runs for `interval` and `pageChange`. */
-  minutes: number;
-  /** Local time `HH:MM` for `daily` and `weekly`. */
-  time: string;
-  /** Days for `weekly`, 0 is Sunday. */
-  days: number[];
-  /** Address pattern for `visit` and file pattern for `download`. `*` matches anything. */
-  pattern: string;
-  /** Shortcut slot 1 to 9 for `hotkey`. */
-  slot: number;
-  cron?: string;
-};
-
-export type Flow = {
-  id: string;
-  name: string;
-  description: string;
-  startUrl: string;
-  steps: FlowStep[];
-  triggers: FlowTrigger[];
-  /** Variables available as `{{name}}` in step text. */
-  variables: Record<string, string>;
-  /** Run in a hidden tab instead of the active tab. */
-  background: boolean;
-  /** Show a Windows notification with the result. */
-  notify: boolean;
-  /** For monitors: notify when the AI says this is true of the page. Blank notifies on any change. */
-  monitorPrompt: string;
-  /** Triggers don't fire while paused. Starting it by hand still works. */
-  paused: boolean;
-  allowPasswordAutofill?: boolean;
-  variableSpecs?: VariableSpec[];
-  assertions?: AssertionSpec[];
-  notifyMode?: "" | "always" | "onChange" | "onFail";
-  lastRun: number;
-  lastStatus: string;
-  created: number;
-  updated: number;
-};
-
-export type FlowRunStepStatus = "ok" | "healed" | "failed" | "skipped";
-
-export type FlowRunStep = {
-  index: number;
-  kind: string;
-  label: string;
-  status: FlowRunStepStatus;
-  detail: string;
-  /** A screenshot was saved when this step failed. Read it with `flowRunShot`. */
-  shot: boolean;
-};
-
-export type FlowRunOptions = {
-  /** First step to run. 0 runs the whole flow. */
-  fromStep?: number;
-  /** Last step to run. Leave out to run to the end. */
-  toStep?: number | null;
-  /** Stay on the page open in the chosen tab instead of loading the start address. */
-  here?: boolean;
-  vars?: Record<string, string>;
-  mode?: "run" | "step" | "dryRun";
-  breakpoints?: number[];
-  breakOnRisk?: boolean;
-};
-
-export type FlowTargetTest = {
-  found: boolean;
-  /** The locator that matched: `testId`, `role`, `css`, `text` or `xpath`. */
-  by: string;
-};
-
-export type FlowRun = {
-  id: number;
-  flowId: string;
-  flowName: string;
-  /** What started the run, such as `manual`, `daily` or `visit`. */
-  trigger: string;
-  status: "running" | "paused" | "done" | "failed" | "stopped";
-  started: number;
-  finished: number;
-  steps: FlowRunStep[];
-  output: string;
-  /** Dataset written by the run's extract steps. */
-  datasetId: string;
-  /** Index of the step running now. */
-  current: number | null;
-  currentLabel: string;
-  /** First step the run started at. 0 is the whole flow. */
-  fromStep: number;
-  /** Last step the run stops after. `null` runs to the end. */
-  toStep: number | null;
-  mode?: string;
-  pendingBreakpoint?: FlowBreakpoint | null;
-  verifications?: AssertionResult[];
-  changed?: boolean;
-  diffSummary?: string;
-};
-
-export type FlowRecording = {
-  tabId: number;
-  steps: FlowStep[];
-  started: number;
-  /** Flow the steps are added to when saved. Empty saves a new flow. */
-  flowId: string;
-};
+export type ModelPrice = { input: number; output: number; local: boolean };
 
 export type DatasetInfo = {
   id: string;
@@ -2855,17 +2494,6 @@ export type DatasetInfo = {
 
 export type Dataset = DatasetInfo & {
   data: Record<string, string>[];
-};
-
-export type AutomationsSnapshot = {
-  flows: Flow[];
-  runs: FlowRun[];
-  recording: FlowRecording | null;
-  datasets: DatasetInfo[];
-  /** When each flow's triggers next fire, by flow id. Missing for paused and unscheduled flows. */
-  nextRuns: Record<string, number>;
-  /** Why no trigger fires right now. Empty while the scheduler runs. */
-  schedulerPaused: string;
 };
 
 export type ExtractField = {
@@ -2903,33 +2531,6 @@ export type SniffedEndpoint = {
 
 export type DatasetFormat = "csv" | "json" | "tsv";
 
-// Debug HUD (dev builds only)
-
-export type DebugIpcKind = "invoke" | "event";
-
-export type DebugIpcRecord = {
-  /** Given by the backend. 0 until it is recorded. */
-  id: number;
-  /** Label of the webview that made the call or received the event. */
-  webview: string;
-  kind: DebugIpcKind;
-  /** Command or event name. */
-  name: string;
-  /** Unix ms. */
-  startedAt: number;
-  /** `null` for events. */
-  durationMs: number | null;
-  ok: boolean;
-  argsPreview: string;
-  resultPreview: string;
-  error: string;
-  /** Size of the result or event payload as JSON. */
-  bytes: number;
-};
-
-/** `console` lines are console errors and warnings from frontend webviews. */
-export type DebugLogStream = "stdout" | "stderr" | "console";
-
 export type DebugConsoleLevel = "error" | "warn" | "uncaught" | "rejection";
 
 /** A console message or uncaught error from a frontend webview, before the backend logs it. */
@@ -2940,68 +2541,4 @@ export type DebugConsoleEntry = {
   at: number;
   /** `file:line:column` when the browser gave one. Empty otherwise. */
   source: string;
-};
-
-export type DebugLogLine = {
-  id: number;
-  /** Unix ms. */
-  at: number;
-  stream: DebugLogStream;
-  /** The `area` in `eprintln!("area: message")`. Empty when the line has none. */
-  area: string;
-  text: string;
-};
-
-export type DebugSnapshot = {
-  ipc: DebugIpcRecord[];
-  logs: DebugLogLine[];
-};
-
-export type DebugFeedTarget = "ipc" | "logs";
-
-export type DebugFeed =
-  | { kind: "ipc"; records: DebugIpcRecord[] }
-  | { kind: "log"; lines: DebugLogLine[] }
-  | { kind: "cleared"; target: DebugFeedTarget };
-
-export type DebugWebviewKind = "ui" | "tab" | "popup" | "extpopup" | "devtools" | "peek" | "script" | "debug" | "other";
-
-export type DebugWebview = {
-  label: string;
-  /** Label of the native window that hosts it. */
-  window: string;
-  kind: DebugWebviewKind;
-  tabId: number | null;
-  url: string;
-  /** Physical px inside the host window. */
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  /** Physical px on the virtual screen. */
-  screenX: number;
-  screenY: number;
-  /** Moved off screen or outside its window, such as a background tab or an idle popup. */
-  parked: boolean;
-  windowVisible: boolean;
-  /** The debug outline is drawn around it now. */
-  outlined: boolean;
-};
-
-export type DebugStoreFile = {
-  name: string;
-  path: string;
-  bytes: number;
-  /** Unix ms. 0 when the file system does not say. */
-  modified: number;
-};
-
-export type DebugPaths = {
-  profile: string;
-  rootDataDir: string;
-  dataRoot: string;
-  dataDir: string;
-  profileDir: string;
-  /** Files directly inside `dataDir`, such as `settings.json` and `session.json`. */
-  files: DebugStoreFile[];
 };

@@ -22,10 +22,8 @@ const MAX_AREA: usize = 40;
 
 static STARTED: AtomicBool = AtomicBool::new(false);
 
-/// Call before anything prints. A dev build always captures. A release build captures once the
-/// Debug HUD extension is on. A second call does nothing.
 pub fn capture() {
-    if !(super::hud_enabled() || tauri::is_dev()) {
+    if !tauri::is_dev() {
         return;
     }
     if STARTED.swap(true, Ordering::SeqCst) {
@@ -150,7 +148,7 @@ mod tests {
             area_of("docked devtools: the port closed"),
             "docked devtools"
         );
-        assert_eq!(area_of("shortcut DebugHud: failed"), "shortcut DebugHud");
+        assert_eq!(area_of("shortcut Console: failed"), "shortcut Console");
         assert_eq!(area_of("no area here"), "");
         assert_eq!(
             area_of("thread 'main' panicked at src\\lib.rs:1:1: boom"),

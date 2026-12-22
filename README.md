@@ -82,7 +82,7 @@ Webviews are addressed by label. `ui` is the React browser chrome. `tab-<id>` is
 | `tabs` | Tabs, groups, windows and workspaces |
 | `settings` | The active profile's settings |
 | `logs` | Backend stdout and stderr, and frontend console errors and warnings. `sinceId` from the last result reads only newer lines. `stream` is `stdout`, `stderr` or `console` |
-| `ipc` | Commands and events from the frontend. `failedOnly` keeps the ones that failed |
+| `ipc` | Command names, timing and outcomes. `failedOnly` keeps failed commands. Arguments, responses and error messages are omitted. |
 | `eval` | Run a JavaScript expression in a webview. Promises are awaited |
 | `query` | Elements matching a CSS selector, with their box and optional computed styles |
 | `click`, `type`, `press` | Real mouse and keyboard input. `type` can click a field first and press Enter |
@@ -94,10 +94,15 @@ Webviews are addressed by label. `ui` is the React browser chrome. `tab-<id>` is
 
 Passage binds to `127.0.0.1` only. It has no token, so any local process can use it while a dev build is running. Requests that carry a browser `Origin` are refused, so a page loaded in the browser cannot call it.
 
-Ctrl+Shift+F12, or **Toggle Debug HUD** in the browser menu, opens a window beside the browser. It shows the same IPC feed, logs, webview list and browser state that Passage reads. The menu item and the shortcut exist only in a dev build.
+## Extract data
 
-The MCP server in Settings is a different server. It ships in release builds, drives the user's tabs, and requires the bearer token shown on that page. Passage is only for working on ce-browser itself.
+Open **Extract data** on a web page to pick a list or table. **Datasets and crawls** opens `ce://datasets` for previews, exports and user-initiated crawls. The first load imports dataset metadata from older profiles. Original files are preserved.
 
+## AI credentials
+
+Open **Settings ? AI** to save or replace a key. Windows DPAPI protects the key in local profile storage. OpenAI and Claude credentials are restricted to their official HTTPS origins. For a compatible server, select **Custom** and review the destination before approving the key. Remote destinations require HTTPS. **Local** accepts loopback addresses.
+
+A change of scheme, host or port requires a new approval for a custom or local key. Review the destination carefully before approving a key from an older version. Clearing a saved provider key can restore the environment-variable fallback.
 
 ## Tabs
 

@@ -169,8 +169,8 @@ fn save_session(app: &AppHandle, allow_empty: bool) -> Result<(), String> {
 /// Stops the debounced writer so a late save cannot run after the window is gone.
 pub fn shutdown(app: &AppHandle) {
     crate::privacy::close_windows(app);
-    crate::automation::panel::close_scripting_window(app);
-    crate::automation::panel::close_console_window(app);
+    crate::panels::close_scripting_window(app);
+    crate::panels::close_console_window(app);
     crate::page_errors::note_exiting();
     crate::undo::finish_all(app);
     if !crate::guest::active() {
@@ -249,7 +249,7 @@ fn restore_file(app: &AppHandle, mut file: SessionFile, restore_all: bool) -> Re
     if saved.is_empty() {
         let url = (!restore_all).then(|| tabs::home_url(app).to_string());
         tabs::create_tab(app, url, false, None)?;
-        crate::automation::panel::restore_dock(app, &side_panels);
+        crate::panels::restore_dock(app, &side_panels);
         return tabs::ensure_bookmarks_host(app, tabs::WINDOW);
     }
     saved.sort_by_key(|tab| !tab.pinned);
@@ -317,7 +317,7 @@ fn restore_file(app: &AppHandle, mut file: SessionFile, restore_all: bool) -> Re
     }
     // A file from before panels belonged to tabs keeps that dock on the tab that is showing.
     if !per_tab {
-        crate::automation::panel::restore_dock(app, &side_panels);
+        crate::panels::restore_dock(app, &side_panels);
     }
     tabs::ensure_bookmarks_host(app, tabs::WINDOW)
 }

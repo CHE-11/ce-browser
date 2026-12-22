@@ -2,7 +2,6 @@ import { useMemo, type RefObject } from "react";
 import {
   activateTab,
   clearSiteCache,
-  debugToggleHud,
   createEphemeralTab,
   createTab,
   groupBySite,
@@ -15,8 +14,6 @@ import {
   saveSettings,
   sendUiCommand,
   sleepOtherTabs,
-  startFlowRecording,
-  toggleAutomationPanel,
   toggleScriptingPanel,
   toggleConsolePanel,
   toggleShoppingPanel,
@@ -49,7 +46,6 @@ function closedLabel(entry: ClosedEntry) {
 /** Tools whose action opens a popup over the palette. The rest run and the palette closes. */
 function toolReplacesPalette(id: string, hasTab: boolean) {
   switch (id) {
-    case "debug-hud":
     case "rewrites":
     case "clear-cache":
     case "wayback":
@@ -112,11 +108,10 @@ export function usePaletteCommands(
       { id: "storage", title: "Site storage", hint: "ce://storage", group: "Action", run: () => createTab("ce://storage") },
       { id: "find", title: "Find in page", hint: "Ctrl+F", group: "Action", run: () => sendUiCommand("find") },
       { id: "find-all", title: "Find in all tabs", hint: "Ctrl+Shift+F", group: "Action", run: () => sendUiCommand("find-all") },
-      { id: "automations-panel", title: "Automations panel", hint: "Beside the page", group: "Action", keywords: "flows record macros", run: () => toggleAutomationPanel(true) },
       { id: "scripting-panel", title: "Scripting", hint: "Beside the page", group: "Action", keywords: "javascript typescript python css console editor", run: () => toggleScriptingPanel(true) },
       { id: "console-panel", title: "Console", hint: "Ctrl+Shift+J", group: "Action", keywords: "javascript repl devtools evaluate log", run: () => toggleConsolePanel(true) },
       { id: "shopping-panel", title: "Shopping panel", hint: "Beside the page", group: "Action", keywords: "prices coupons deals track", run: () => toggleShoppingPanel(true) },
-      { id: "automations", title: "Automations", hint: "ce://automations", group: "Action", keywords: "flows macros schedule datasets rpa", run: () => createTab("ce://automations") },
+      { id: "datasets", title: "Datasets", hint: "ce://datasets", group: "Action", keywords: "extract tables datasets", run: () => createTab("ce://datasets") },
       {
         id: "vertical",
         title: settings?.tabLayout === "vertical" ? "Horizontal tabs" : "Vertical tabs",
@@ -137,7 +132,6 @@ export function usePaletteCommands(
         { id: "zoom-out", title: "Zoom out", hint: "Ctrl+-", group: "Action", run: () => zoomTab(active.id, "out") },
         { id: "zoom-reset", title: "Reset zoom", hint: "Ctrl+0", group: "Action", run: () => zoomTab(active.id, "reset") },
         { id: "sleep-others", title: "Sleep other tabs", hint: "Free memory", group: "Action", keywords: "suspend", run: () => sleepOtherTabs(active.id) },
-        { id: "record-flow", title: "Record a flow", hint: "Opens beside the page", group: "Action", keywords: "macro automation rpa", run: () => startFlowRecording(active.id) },
       );
     }
     const tabs: Hit[] = snapshot.windowTabs.map((tab) => {
@@ -189,9 +183,6 @@ export function usePaletteCommands(
       group: "Tool" as const,
       replacesPopup: toolReplacesPalette(tool.id, !!active),
       run: () => {
-        if (tool.id === "debug-hud") {
-          return debugToggleHud();
-        }
         if (tool.id === "light-dark") {
           return toggleSystemColorScheme();
         }

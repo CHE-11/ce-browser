@@ -27,12 +27,10 @@ pub struct DebugWebview {
     /// Moved off screen or outside its window, such as a background tab or an idle popup.
     pub parked: bool,
     pub window_visible: bool,
-    /// The debug outline is drawn around it now.
-    pub outlined: bool,
 }
 
 pub fn kind_of(label: &str) -> &'static str {
-    const PREFIXES: [(&str, &str); 9] = [
+    const PREFIXES: [(&str, &str); 8] = [
         ("ui-", "ui"),
         ("tab-", "tab"),
         ("popup-", "popup"),
@@ -41,7 +39,6 @@ pub fn kind_of(label: &str) -> &'static str {
         ("inspect-", "devtools"),
         ("peek-", "peek"),
         ("script-", "script"),
-        ("debug-", "debug"),
     ];
     if label == "ui" {
         return "ui";
@@ -59,7 +56,7 @@ pub fn tab_id(label: &str) -> Option<u32> {
 
 fn rank(kind: &str) -> usize {
     [
-        "ui", "tab", "devtools", "peek", "popup", "extpopup", "script", "debug",
+        "ui", "tab", "devtools", "peek", "popup", "extpopup", "script",
     ]
     .iter()
     .position(|item| *item == kind)
@@ -103,7 +100,6 @@ fn describe(webview: &Webview) -> Option<DebugWebview> {
             (client.width, client.height),
         ),
         window_visible: window.is_visible().unwrap_or(false),
-        outlined: false,
         window: window.label().to_string(),
         label,
     })
@@ -134,7 +130,6 @@ mod tests {
         assert_eq!(kind_of("devtools-main"), "devtools");
         assert_eq!(kind_of("peek-frame-1"), "peek");
         assert_eq!(kind_of("script-3"), "script");
-        assert_eq!(kind_of("debug-main"), "debug");
         assert_eq!(kind_of("uikit"), "other");
     }
 
