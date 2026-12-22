@@ -42,6 +42,7 @@ import {
   updateBoardFolder,
   updatePin,
 } from "@/lib/browser-client";
+import { PageNav } from "@/components/PageShell";
 import { useAppearanceFromSettings } from "@/lib/use-browser";
 import type { BoardFolder, BoardImportProgress, BoardImportResult, Pin, PinSort } from "@type/browser";
 import { errorText } from "@/built_in_extensions/use-page-tool";
@@ -845,6 +846,7 @@ export function BoardsPage({ params }: { params: URLSearchParams }) {
 
   return (
     <div id="boards-page" className="flex h-full bg-zinc-950 text-zinc-100">
+      <PageNav id="boards-page" page="boards" />
       <BoardsSidebar
         boards={boards}
         scope={scope}

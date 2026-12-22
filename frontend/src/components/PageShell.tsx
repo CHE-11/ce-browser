@@ -1,5 +1,5 @@
-import { Fragment, useEffect, type ReactNode } from "react";
-import { Bookmark, Download, Folder, History, Keyboard, LayoutGrid, Paintbrush, Puzzle, Settings } from "lucide-react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { Bookmark, Download, Folder, History, Keyboard, LayoutGrid, Paintbrush, PanelLeftClose, PanelLeftOpen, Puzzle, Settings } from "lucide-react";
 import { chromeVarStyle, menuIconClass, menuRowClass } from "../lib/chrome-metrics";
 import { cn } from "../lib/cn";
 import { focusRing } from "../lib/focus-ring";
@@ -44,6 +44,9 @@ export function pageNavOutlineClass(active: boolean) {
   );
 }
 
+// Each tab has its own webview. Keep the choice across page remounts.
+let sidebarCollapsed = false;
+
 export function PageNav({
   id,
   page,
@@ -58,20 +61,36 @@ export function PageNav({
   children?: ReactNode;
 }) {
   const settings = useSettings();
+  const [collapsed, setCollapsed] = useState(sidebarCollapsed);
+  const ToggleIcon = collapsed ? PanelLeftOpen : PanelLeftClose;
+  const toggleLabel = collapsed ? "Expand sidebar" : "Collapse sidebar";
   return (
-    <nav id={`${id}-nav`} aria-label={label} style={chromeVarStyle(settings)} className={pageNavClassName(lockHorizontalScroll)}>
-      <PageNavLinks id={id} page={page}>
-        {children}
-      </PageNavLinks>
-    </nav>
-  );
-}
-
-export function PageNavLinks({ id, page, children }: { id: string; page: BrowserPage; children?: ReactNode }) {
-  return (
-    <>
-      <div id={`${id}-nav-brand`} className="px-[var(--menu-padding)] pb-3 pt-1 text-[length:var(--menu-text)] font-semibold text-zinc-400">
-        ce-browser
+    <nav
+      id={`${id}-nav`}
+      aria-label={label}
+      style={chromeVarStyle(settings)}
+      className={cn(pageNavClassName(lockHorizontalScroll), collapsed && "w-16 px-2")}
+    >
+      <div id={`${id}-nav-top`} className={cn("flex shrink-0 items-center pb-2", collapsed && "justify-center")}>
+        {!collapsed && (
+          <span id={`${id}-nav-brand`} className="flex-1 pl-[var(--menu-padding)] text-[length:var(--menu-text)] font-semibold text-zinc-400">
+            ce-browser
+          </span>
+        )}
+        <button
+          id={`${id}-nav-toggle`}
+          type="button"
+          title={toggleLabel}
+          aria-label={toggleLabel}
+          aria-expanded={!collapsed}
+          className={cn(pageNavItemClass, focusRing, "size-8 justify-center")}
+          onClick={() => {
+            sidebarCollapsed = !collapsed;
+            setCollapsed(sidebarCollapsed);
+          }}
+        >
+          <ToggleIcon id={`${id}-nav-toggle-icon`} className="size-4" aria-hidden />
+        </button>
       </div>
       {PAGE_NAV.map((item) => (
         <Fragment key={item.page}>
@@ -79,18 +98,19 @@ export function PageNavLinks({ id, page, children }: { id: string; page: Browser
             id={`${id}-nav-${item.page}`}
             type="button"
             aria-current={item.page === page ? "page" : undefined}
-            className={pageNavButtonClass(item.page === page)}
+            title={collapsed ? item.label : undefined}
+            className={cn(pageNavButtonClass(item.page === page), "shrink-0", collapsed && "justify-center px-0")}
             onClick={() => goToPage(item.page)}
           >
             <item.icon id={`${id}-nav-${item.page}-icon`} className={menuIconClass} aria-hidden />
-            <span id={`${id}-nav-${item.page}-label`} className="min-w-0 flex-1 truncate">
+            <span id={`${id}-nav-${item.page}-label`} className={collapsed ? "sr-only" : "min-w-0 flex-1 truncate"}>
               {item.label}
             </span>
           </button>
-          {item.page === page ? children : null}
+          {!collapsed && item.page === page ? children : null}
         </Fragment>
       ))}
-    </>
+    </nav>
   );
 }
 
