@@ -2431,21 +2431,11 @@ fn page_hooks(app: &AppHandle, platform: &PlatformWebview, id: u32) -> windows::
             core11.add_ContextMenuRequested(
                 &ContextMenuRequestedEventHandler::create(Box::new(move |_, args| {
                     if let Some(args) = args {
-                        if crate::guest::minimal() {
-                            // Keep native editing, navigation and print. Skip app tools and Inspect.
-                            let items = args.MenuItems()?;
-                            let mut count = 0;
-                            items.Count(&mut count)?;
-                            for index in (0..count).rev() {
-                                if is_inspect_item(&items.GetValueAtIndex(index)?) {
-                                    items.RemoveValueAtIndex(index)?;
-                                }
-                            }
-                            return Ok(());
+                        if !crate::guest::minimal() {
+                            let _ = add_page_items(&menu_app, &environment, &args, id);
+                            let _ = add_plain_page_items(&menu_app, &environment, &args, id);
+                            let _ = replace_copy_link(&menu_app, &environment, &args, id);
                         }
-                        let _ = add_page_items(&menu_app, &environment, &args, id);
-                        let _ = add_plain_page_items(&menu_app, &environment, &args, id);
-                        let _ = replace_copy_link(&menu_app, &environment, &args, id);
                         let _ = redirect_inspect(&menu_app, &environment, &args, id);
                     }
                     Ok(())

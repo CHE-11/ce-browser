@@ -24,6 +24,9 @@ export function GuestMenu({ tabId, context }: { tabId: number; context: boolean 
             <PopupMenuItem id="guest-zoom-in" label="Zoom in" shortcut="Ctrl++" onClick={run(() => browser.zoomTab(tabId, "in"))} />
             <PopupMenuItem id="guest-zoom-out" label="Zoom out" shortcut="Ctrl+−" onClick={run(() => browser.zoomTab(tabId, "out"))} />
             <PopupMenuItem id="guest-zoom-reset" label="Reset zoom" shortcut="Ctrl+0" onClick={run(() => browser.zoomTab(tabId, "reset"))} />
+            <PopupMenuSeparator id="guest-devtools-separator" />
+            <PopupMenuItem id="guest-web-devtools" label="Web Developer Tools" shortcut="F12" onClick={run(() => browser.openDevtools(tabId))} />
+            <PopupMenuItem id="guest-ui-devtools" label="Tauri Developer Tools" onClick={run(browser.openUiDevtools)} />
             <PopupMenuSeparator id="guest-exit-separator" />
             <PopupMenuItem id="guest-exit" label="Exit Guest" onClick={run(() => browser.sendUiCommand("exit-guest"))} />
           </>

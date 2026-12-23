@@ -127,6 +127,7 @@ pub fn lock(settings: &mut BrowserSettings) {
 /// First settings for a guest window, before the user has changed anything.
 pub fn initial(settings: &mut BrowserSettings) {
     lock(settings);
+    settings.search_engine = "duckduckgo".into();
     settings.startup = "home".into();
     settings.home_page = crate::paths::NEW_TAB.into();
     settings.https_exceptions.clear();
@@ -176,13 +177,14 @@ pub fn guard(
     }
 }
 
-/// Only commands needed by the Guest shell, downloads and site prompts.
+/// Only commands needed by the Guest shell, DevTools, downloads and site prompts.
 pub fn allows_command(command: &str) -> bool {
     matches!(command,
         "profile_mode" | "list_profiles" | "list_tabs" | "create_tab" | "close_tab" | "activate_tab"
         | "navigate" | "go_back" | "go_forward" | "reload" | "stop" | "move_tab"
         | "duplicate_tab" | "reopen_closed_tab" | "set_ui_insets" | "zoom_tab"
         | "find_in_page" | "clear_find" | "print_guest_tab" | "allow_certificate"
+        | "open_devtools" | "open_ui_devtools" | "set_devtools_ratio"
         | "open_popup" | "close_popup" | "popup_measured" | "resize_popup" | "popup_current"
         | "answer_permission" | "list_microphones" | "get_settings" | "windows_color_scheme"
         | "get_user_styles" | "list_downloads" | "computer_name" | "pause_download"
@@ -206,6 +208,13 @@ pub fn allows_popup(kind: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guest_search_defaults_to_duckduckgo() {
+        let mut settings = BrowserSettings::default();
+        initial(&mut settings);
+        assert_eq!(settings.search_url(), "https://duckduckgo.com/?q=%s");
+    }
 
     #[test]
     fn lock_keeps_the_private_defaults() {
@@ -241,7 +250,8 @@ mod tests {
                      "list_extensions", "install_extension", "save_settings", "open_profile"] {
             assert!(!allows_command(name), "{name}");
         }
-        for name in ["create_tab", "list_downloads", "answer_permission", "print_guest_tab"] {
+        for name in ["create_tab", "list_downloads", "answer_permission", "print_guest_tab",
+                     "open_devtools", "open_ui_devtools", "set_devtools_ratio"] {
             assert!(allows_command(name), "{name}");
         }
         for name in ["history", "settings", "extensions", "bookmarks", "agent", "popup/host"] {

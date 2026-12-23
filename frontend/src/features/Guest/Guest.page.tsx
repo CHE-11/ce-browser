@@ -1,14 +1,17 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, Download, Ellipsis, HatGlasses, RotateCw, X } from "lucide-react";
+import { DevtoolsDivider } from "@/components/DevtoolsDivider";
 import { IconButton } from "@/components/IconButton";
 import * as browser from "@/lib/browser-client";
 import { useTabs } from "@/lib/use-browser";
 import { PageFailure } from "@/components/PageFailure";
 import { PageLoading, pagePending, useShownPages } from "../Browser/PageLoading";
+import { pagesColumnStyle } from "../DevTools/page-column";
 import { GuestTabs } from "./GuestTabs";
 
 export function GuestPage() {
-  const { tabs, activeId, fullscreen } = useTabs();
+  const { tabs, activeId, fullscreen, devtools } = useTabs();
+  const pagesColumn = pagesColumnStyle({ left: 0, right: 0 }, devtools?.visible ? devtools.ratio : null);
   const shown = useShownPages(tabs);
   const tab = tabs.find(item => item.id === activeId);
   const header = useRef<HTMLElement>(null);
@@ -102,12 +105,15 @@ export function GuestPage() {
         )}
         {message && <div id="guest-message" role="alert" className="px-4 py-1 text-sm">{message}</div>}
       </header>
-      <div id="browser-pages" className="relative min-h-0 flex-1">
-        {tab?.failure
-          ? <PageFailure tab={tab} failure={tab.failure} className="absolute inset-0" />
-          : pagePending(tab, shown)
-            ? <PageLoading key={tab.id} tab={tab} className="absolute inset-0" />
-            : null}
+      <div id="browser-page-area" className="relative min-h-0 flex-1">
+        <div id="browser-pages" className="absolute inset-y-0" style={pagesColumn}>
+          {tab?.failure
+            ? <PageFailure tab={tab} failure={tab.failure} className="absolute inset-0" />
+            : pagePending(tab, shown)
+              ? <PageLoading key={tab.id} tab={tab} className="absolute inset-0" />
+              : null}
+        </div>
+        {devtools?.visible && <DevtoolsDivider ratio={devtools.ratio} panelLeft={0} panelRight={0} />}
       </div>
     </main>
   );

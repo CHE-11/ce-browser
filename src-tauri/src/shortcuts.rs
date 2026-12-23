@@ -112,13 +112,18 @@ pub fn dispatch(app: &AppHandle, action: Action) {
     });
 }
 
-pub fn run(app: &AppHandle, action: Action) -> Result<(), String> {
-    if crate::guest::minimal() && !matches!(action,
+fn allowed_in_guest(action: Action) -> bool {
+    matches!(action,
         Action::NewTab | Action::CloseTab | Action::ReopenTab | Action::NextTab
         | Action::PreviousTab | Action::SelectTab(_) | Action::LastTab | Action::FocusAddress
         | Action::Reload | Action::Back | Action::Forward | Action::Downloads | Action::Find
         | Action::ZoomIn | Action::ZoomOut | Action::ZoomReset | Action::ClosePopup | Action::GuestPrint
-    ) {
+        | Action::DevTools | Action::Inspect
+    )
+}
+
+pub fn run(app: &AppHandle, action: Action) -> Result<(), String> {
+    if crate::guest::minimal() && !allowed_in_guest(action) {
         return Ok(());
     }
     let active = tabs::active_id(app);
@@ -705,6 +710,13 @@ mod tests {
     use super::{
         Action, ShortcutBinding, ShortcutFile, action_from, chord_token, effective, normalize_saved,
     };
+
+    #[test]
+    fn guest_allows_devtools_shortcuts() {
+        assert!(super::allowed_in_guest(Action::DevTools));
+        assert!(super::allowed_in_guest(Action::Inspect));
+        assert!(!super::allowed_in_guest(Action::CommandPalette));
+    }
 
     #[test]
     fn slash_and_brackets_have_names() {
