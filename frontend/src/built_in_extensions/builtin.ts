@@ -23,7 +23,6 @@ import {
   ShoppingCart,
   SlidersHorizontal,
   SunMoon,
-  Terminal,
   TableProperties,
   type LucideIcon,
 } from "lucide-react";
@@ -128,12 +127,6 @@ export const BUILTIN_TOOLS: BuiltinTool[] = [
     name: "Scripting",
     description: "Write JavaScript, TypeScript, Python, or CSS and run it on this site.",
     icon: SquareCode,
-  },
-  {
-    id: "console",
-    name: "Console",
-    description: "Run JavaScript in this page and watch its console.",
-    icon: Terminal,
   },
   {
     id: "rewrites",

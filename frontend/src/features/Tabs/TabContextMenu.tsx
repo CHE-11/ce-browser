@@ -66,7 +66,7 @@ function TabMenuItem(props: Omit<ComponentProps<typeof PopupMenuItem>, "style">)
 export function TabContextMenu({ tabId }: TabMenuProps) {
   const snapshot = useTabs();
   const settings = useSettings();
-  const workspacesEnabled = settings?.workspacesEnabled !== false;
+  const workspacesEnabled = settings?.workspacesEnabled === true;
   const [browsers, setBrowsers] = useState<ExternalBrowser[]>([]);
   useEffect(() => {
     void installedBrowsers().then(setBrowsers).catch(() => setBrowsers([]));

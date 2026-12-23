@@ -24,7 +24,6 @@ const PopupPage = lazy(() => import("./features/Popup/Popup.page").then((module)
 const PrintEditorPage = lazy(() => import("./built_in_extensions/print-to-pdf/PrintEditor.page").then((module) => ({ default: module.PrintEditorPage })));
 const ReaderPage = lazy(() => import("./built_in_extensions/reader/Reader.page").then((module) => ({ default: module.ReaderPage })));
 const ScriptsPage = lazy(() => import("./built_in_extensions/scripting/Scripts.page").then((module) => ({ default: module.ScriptsPage })));
-const ConsolePanelPage = lazy(() => import("./built_in_extensions/console/ConsolePanel.page").then((module) => ({ default: module.ConsolePanelPage })));
 const ScriptingPanelPage = lazy(() => import("./built_in_extensions/scripting/ScriptingPanel.page").then((module) => ({ default: module.ScriptingPanelPage })));
 const RewritesPage = lazy(() => import("./built_in_extensions/rewrites/Rewrites.page").then((module) => ({ default: module.RewritesPage })));
 const ShortcutsPage = lazy(() => import("./features/Shortcuts/Shortcuts.page").then((module) => ({ default: module.ShortcutsPage })));
@@ -126,12 +125,6 @@ function App() {
       return (
         <PanelSurface>
           <ScriptingPanelPage />
-        </PanelSurface>
-      );
-    case "console-panel":
-      return (
-        <PanelSurface>
-          <ConsolePanelPage owner={route.params.get("owner") ?? ""} />
         </PanelSurface>
       );
     case "datasets":

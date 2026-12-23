@@ -130,7 +130,7 @@ export function ShortcutsPage() {
     bindings?.find((other) => other.action !== binding.action && other.keys.join(" ") === binding.keys.join(" ") && binding.keys.length > 0);
 
   const visible = useMemo(() => {
-    const rows = (bindings ?? []).filter((binding) => settings?.workspacesEnabled !== false || binding.category !== "Workspaces");
+    const rows = (bindings ?? []).filter((binding) => settings?.workspacesEnabled === true || binding.category !== "Workspaces");
     const needle = query.trim().toLowerCase();
     return needle ? rows.filter((binding) => matchesQuery(binding, needle)) : rows;
   }, [bindings, query, settings?.workspacesEnabled]);

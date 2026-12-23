@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::de::Deserializer;
 use serde::{Deserialize, Serialize};
@@ -710,8 +711,8 @@ pub struct BrowserSettings {
     /// Built-in ad blocker. An older file omits this, so blocking starts on with no paused sites.
     #[serde(default)]
     pub adblock: AdblockSettings,
-    /// The workspace button on the tab strip. An older file omits this, so workspaces stay on.
-    #[serde(default = "default_true")]
+    /// The workspace button on the tab strip. Profiles opt in explicitly.
+    #[serde(default)]
     pub workspaces_enabled: bool,
     /// `horizontal` puts tabs above the address bar, `vertical` in a sidebar on the left.
     #[serde(default)]
@@ -1722,7 +1723,7 @@ impl Default for BrowserSettings {
             summon_hotkey: default_hotkey(),
             battery_saver: true,
             adblock: AdblockSettings::default(),
-            workspaces_enabled: true,
+            workspaces_enabled: false,
             tab_layout: "horizontal".into(),
             vertical_tabs_collapsed: false,
             vertical_tabs_width: default_vertical_tabs_width(),
@@ -2343,6 +2344,65 @@ impl BrowserSettings {
 
 pub struct SettingsState(Mutex<BrowserSettings>);
 
+// Never let an automatic save (such as recording the app version) publish
+// temporary startup defaults while the profile is still being synced.
+static LOAD_PENDING: AtomicBool = AtomicBool::new(false);
+
+fn decode_settings(value: serde_json::Value, backup: impl FnOnce()) -> Option<BrowserSettings> {
+    if value.is_object() && let Ok(settings) = serde_json::from_value(value.clone()) {
+        return Some(settings);
+    }
+    backup();
+    // Older builds can encounter a different type for a single preference.
+    // Keep every other readable field, including legacy aliases.
+    let serde_json::Value::Object(mut fields) = value else {
+        return None;
+    };
+    fields.retain(|key, value| {
+        serde_json::from_value::<BrowserSettings>(serde_json::json!({(key): value})).is_ok()
+    });
+    if fields.keys().all(|key| key == "syncStamp") {
+        return None;
+    }
+    serde_json::from_value(serde_json::Value::Object(fields)).ok()
+}
+
+fn read_settings(
+    app: &AppHandle,
+    path: &std::path::Path,
+    allow_new: bool,
+) -> Result<BrowserSettings, String> {
+    if let Some(value) = crate::sync_conflicts::local_document(app, path) {
+        return decode_settings(value, || {}).ok_or_else(|| "Could not read pending settings.".into());
+    }
+    let value = crate::files::read_json_checked::<serde_json::Value>(path)?;
+    let can_initialize = || allow_new && crate::sync_conflicts::settings_base(app, path).is_none();
+    settings_document(
+        value,
+        || matches!(path.try_exists(), Ok(false)) && can_initialize(),
+        || crate::files::keep_damaged(path),
+    )
+}
+
+fn settings_document(
+    value: Option<serde_json::Value>,
+    can_initialize: impl FnOnce() -> bool,
+    backup: impl FnOnce(),
+) -> Result<BrowserSettings, String> {
+    match value {
+        Some(value) => decode_settings(value, backup),
+        None if can_initialize() => Some(BrowserSettings::default()),
+        None => None,
+    }
+    .ok_or_else(|| "Settings unavailable. Waiting for a readable settings.json before saving.".into())
+}
+
+pub fn retry_failed_load(app: &AppHandle) -> Result<(), String> {
+    if LOAD_PENDING.load(Ordering::Acquire) {
+        reload(app)?;
+    }
+    Ok(())
+}
 
 pub fn init(app: &AppHandle) {
     if crate::guest::active() {
@@ -2353,14 +2413,21 @@ pub fn init(app: &AppHandle) {
         return;
     }
     let path = paths::data_file(app, FILE);
-    let mut loaded: BrowserSettings = crate::sync_conflicts::read_json(app, &path);
+    let mut loaded = read_settings(app, &path, true).unwrap_or_else(|error| {
+        eprintln!("settings: {error}");
+        LOAD_PENDING.store(true, Ordering::Release);
+        crate::sync_conflicts::settings_base(app, &path)
+            .flatten()
+            .and_then(|value| decode_settings(value, || {}))
+            .unwrap_or_default()
+    });
     let legacy_key = loaded
         .legacy_assistant_key
         .take()
         .map(|key| key.trim().to_string())
         .filter(|key| !key.is_empty());
     loaded = loaded.normalize();
-    if let Some(key) = legacy_key {
+    if let Some(key) = legacy_key.filter(|_| !LOAD_PENDING.load(Ordering::Acquire)) {
         let provider = loaded.ai_provider.clone();
         if crate::secrets::store_key(app, &provider, &key).is_ok() {
             let _ = crate::files::write_json(&path, &loaded);
@@ -2370,7 +2437,9 @@ pub fn init(app: &AppHandle) {
     apply_shared_sync_folder(&mut loaded);
     crate::adblock::configure(&loaded.adblock);
     app.manage(SettingsState(Mutex::new(loaded)));
-    crate::sync_conflicts::note(app, &paths::data_file(app, FILE));
+    if !LOAD_PENDING.load(Ordering::Acquire) {
+        crate::sync_conflicts::note(app, &path);
+    }
 }
 
 fn prefers_light(app: &AppHandle, color_mode: &str) -> bool {
@@ -2657,9 +2726,15 @@ fn read_style_source(
         .ok_or_else(|| "That profile's settings could not be read.".into())
 }
 
-pub fn reload(app: &AppHandle) {
+pub fn reload(app: &AppHandle) -> Result<(), String> {
+    reload_profile(app, false)
+}
+
+pub fn reload_profile(app: &AppHandle, allow_new: bool) -> Result<(), String> {
     let path = paths::data_file(app, FILE);
-    let mut loaded: BrowserSettings = crate::sync_conflicts::read_json(app, &path);
+    let mut loaded = read_settings(app, &path, allow_new).inspect_err(|_| {
+        LOAD_PENDING.store(true, Ordering::Release);
+    })?;
     let legacy_key = loaded
         .legacy_assistant_key
         .take()
@@ -2683,6 +2758,7 @@ pub fn reload(app: &AppHandle) {
         let previous_page_zoom = guard.page_zoom;
         let previous_ui_zoom = guard.ui_zoom;
         *guard = loaded.clone();
+        LOAD_PENDING.store(false, Ordering::Release);
         (previous_page_zoom, previous_ui_zoom)
     };
     if loaded.page_zoom != previous_page_zoom {
@@ -2695,6 +2771,7 @@ pub fn reload(app: &AppHandle) {
     crate::tabs::apply_page_background(app);
     crate::tabs::apply_audio_all(app);
     crate::tabs::place_all_toasts(app);
+    Ok(())
 }
 
 pub fn get(app: &AppHandle) -> BrowserSettings {
@@ -2764,6 +2841,9 @@ pub fn store(
     let (saved, previous_page_zoom, previous_ui_zoom) = {
         let state = app.state::<SettingsState>();
         let mut guard = state.0.lock().expect("settings lock");
+        if LOAD_PENDING.load(Ordering::Acquire) {
+            return Err("Waiting for settings.json to become readable before saving.".into());
+        }
         if keep_sync {
             if crate::profiles::active_id() == crate::profiles::DEFAULT_ID {
                 settings.sync_folder.clone_from(&guard.sync_folder);
@@ -2779,7 +2859,9 @@ pub fn store(
         let path = paths::data_file(app, FILE);
         crate::sync_conflicts::store(app, &path, &settings)?;
         if paths::storage_root().is_some() {
-            let mut loaded: BrowserSettings = crate::sync_conflicts::read_json(app, &path);
+            let mut loaded = read_settings(app, &path, false).inspect_err(|_| {
+                LOAD_PENDING.store(true, Ordering::Release);
+            })?;
             loaded = loaded.normalize();
             keep_this_computer(&mut loaded, &settings);
             apply_shared_sync_folder(&mut loaded);
@@ -3214,7 +3296,7 @@ fn map_retired_tools(ids: &[String]) -> Vec<String> {
     ids.iter()
         .filter_map(|id| {
             let id = id.trim();
-            if matches!(id, "present" | "recording" | "automations" | "record-flow" | "debug-hud") {
+            if matches!(id, "present" | "recording" | "automations" | "record-flow" | "debug-hud" | "console") {
                 None
             } else if id == "price" {
                 Some("shopping".to_string())
@@ -3234,7 +3316,6 @@ fn normalize_toolbar_side(side: &str, vertical_toolbar: bool) -> String {
 }
 
 fn extension_setting_id(id: &str) -> Option<&str> {
-    let id = id.trim();
     if id.is_empty() || id.len() > 128 || id.chars().any(char::is_whitespace) {
         None
     } else {
@@ -3274,10 +3355,9 @@ fn normalize_extension_panel_resizable(flags: BTreeMap<String, bool>) -> BTreeMa
 fn normalize_extension_panel_side(sides: BTreeMap<String, String>) -> BTreeMap<String, String> {
     let mut next = BTreeMap::new();
     for (id, side) in sides {
-        let id = id.trim();
-        if id.is_empty() || id.len() > 128 || id.chars().any(char::is_whitespace) {
+        let Some(id) = extension_setting_id(&id) else {
             continue;
-        }
+        };
         if side == "left" || side == "right" {
             next.insert(id.to_string(), side);
         }
@@ -3288,10 +3368,9 @@ fn normalize_extension_panel_side(sides: BTreeMap<String, String>) -> BTreeMap<S
 fn normalize_extension_open_as(open_as: BTreeMap<String, String>) -> BTreeMap<String, String> {
     let mut next = BTreeMap::new();
     for (id, mode) in open_as {
-        let id = id.trim();
-        if id.is_empty() || id.len() > 128 || id.chars().any(char::is_whitespace) {
+        let Some(id) = extension_setting_id(&id) else {
             continue;
-        }
+        };
         if mode == "popover" || mode == "panel" {
             next.insert(id.to_string(), mode);
         }
@@ -3308,7 +3387,7 @@ fn normalize_toolbar_placements(
         if id.is_empty() || id.len() > 128 || id.chars().any(char::is_whitespace) {
             continue;
         }
-        if matches!(id, "present" | "recording" | "automations" | "record-flow" | "debug-hud") {
+        if matches!(id, "present" | "recording" | "automations" | "record-flow" | "debug-hud" | "console") {
             continue;
         }
         let id = if id == "price" { "shopping" } else { id };
@@ -3437,6 +3516,39 @@ pub fn update(
 #[cfg(test)]
 mod tests {
     use super::{folder_from_stored, snap_page_zoom};
+
+    #[test]
+    fn bad_preference_preserves_appearance_tools_and_legacy_fields() {
+        let loaded = super::decode_settings(serde_json::json!({
+            "colorMode": "light",
+            "disabledBuiltinTools": ["print-pdf"],
+            "searchProvider": "bing",
+            "pinnedTabs": false,
+            "showBookmarksBar": false
+        }), || {}).unwrap().normalize();
+        assert_eq!(loaded.color_mode, "light");
+        assert_eq!(loaded.disabled_builtin_tools, ["print-pdf"]);
+        assert_eq!(loaded.search_engine, "bing");
+        assert!(!loaded.show_bookmarks_bar);
+        assert!(loaded.pinned_tabs.is_empty());
+    }
+
+    #[test]
+    fn invalid_documents_cannot_become_default_settings() {
+        for value in [serde_json::json!(null), serde_json::json!([]), serde_json::json!(42)] {
+            assert!(super::decode_settings(value, || {}).is_none());
+        }
+    }
+
+    #[test]
+    fn only_new_profiles_initialize_from_missing_settings() {
+        assert!(super::settings_document(None, || false, || {}).is_err());
+        assert!(super::settings_document(None, || true, || {}).is_ok());
+        let mut backed_up = false;
+        let invalid = serde_json::json!({"pinnedTabs": false, "syncStamp": {}});
+        assert!(super::settings_document(Some(invalid), || true, || backed_up = true).is_err());
+        assert!(backed_up);
+    }
 
     #[test]
     fn the_old_new_tab_home_page_opens_bookmarks() {
@@ -3735,12 +3847,18 @@ mod tests {
     }
 
     #[test]
+    fn explicit_workspace_opt_in_survives_normalization() {
+        let loaded: super::BrowserSettings = serde_json::from_str(r#"{"workspacesEnabled":true}"#).unwrap();
+        assert!(loaded.normalize().workspaces_enabled);
+    }
+
+    #[test]
     fn older_settings_get_tab_feature_defaults() {
         let loaded: super::BrowserSettings =
             serde_json::from_str(r#"{"searchEngine":"bing"}"#).expect("settings parse");
         let loaded = loaded.normalize();
         assert_eq!(loaded.tab_layout, "horizontal");
-        assert!(loaded.workspaces_enabled);
+        assert!(!loaded.workspaces_enabled);
         assert!(!loaded.vertical_tabs_collapsed);
         assert_eq!(loaded.vertical_tabs_width, 240);
         assert!(!loaded.mute_background_tabs);
@@ -3788,7 +3906,7 @@ mod tests {
     #[test]
     fn disabled_built_in_tools_keep_saved_ids() {
         let loaded: super::BrowserSettings = serde_json::from_str(
-            r#"{"disabledBuiltinTools":[" price ","print-pdf","print-pdf"," "," debug-hud ","automations","record-flow"]}"#,
+            r#"{"disabledBuiltinTools":[" price ","print-pdf","print-pdf"," "," debug-hud ","automations","record-flow","console"]}"#,
         )
         .expect("settings parse");
         assert_eq!(

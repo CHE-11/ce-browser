@@ -10,7 +10,7 @@ use tauri::AppHandle;
 use crate::{paths, session::SessionFile, tabs};
 
 pub const RECOVERY_MESSAGE: &str =
-    "Extensions paused after a crash. Close and reopen the browser to retry.";
+    "Extensions paused after an interrupted startup. Select a tab to load it. Reopen the browser to retry extensions.";
 
 static RESTORING: AtomicBool = AtomicBool::new(false);
 static RECOVERY: AtomicBool = AtomicBool::new(false);
@@ -142,7 +142,14 @@ pub fn resume(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(15));
-        clear(&app);
+        // A timer can expire while the window is frozen. Require a fresh
+        // event-loop turn before disarming recovery, keeping disk I/O off it.
+        let (tx, rx) = std::sync::mpsc::channel();
+        if app.run_on_main_thread(move || { let _ = tx.send(()); }).is_ok()
+            && rx.recv().is_ok()
+        {
+            clear(&app);
+        }
     });
 }
 
@@ -155,7 +162,6 @@ mod tests {
         let mut file = SessionFile::default();
         for id in [
             tabs::SCRIPTING_PANEL_ID,
-            tabs::CONSOLE_PANEL_ID,
             tabs::SHOPPING_PANEL_ID,
         ] {
             file.side_panels.push(tabs::DockRecord {
@@ -165,7 +171,7 @@ mod tests {
                 ..Default::default()
             });
         }
-        assert_eq!(collapse_panels(&mut file, |_| false), 3);
+        assert_eq!(collapse_panels(&mut file, |_| false), 2);
         assert_eq!(collapse_panels(&mut file, |_| false), 0);
         assert!(file.side_panels.iter().all(|panel| {
             panel.collapsed && panel.pinned && panel.width == 380.0

@@ -215,6 +215,9 @@ pub fn store(app: &AppHandle, path: &Path, value: &impl Serialize) -> Result<Syn
     let disk = read_doc_checked(path)?;
 
     let settings_file = key.ends_with("settings.json");
+    if syncing && settings_file && disk.is_none() && ledger.files.contains_key(&key) {
+        return Err("Synced settings are unavailable. Retry when the file is readable.".into());
+    }
     if let Some(index) = conflicts
         .items
         .iter()
@@ -456,6 +459,14 @@ pub fn read_json<T: DeserializeOwned + Default>(app: &AppHandle, path: &Path) ->
         return parsed;
     }
     files::read_json(path)
+}
+
+/// Only use a snapshot belonging to a tracked file in the current ledger.
+/// Rebase replaces the ledger but can leave older snapshots on disk.
+pub fn settings_base(app: &AppHandle, path: &Path) -> Option<Option<Value>> {
+    let key = relative_key(app, path)?;
+    let _guard = gate();
+    load_ledger(app).files.contains_key(&key).then(|| read_base_value(app, &key))
 }
 
 pub fn local_document(app: &AppHandle, path: &Path) -> Option<Value> {
@@ -719,7 +730,16 @@ pub fn apply_pending(app: &AppHandle) {
             finish_reload(app, &key, true);
             continue;
         }
-        reload_document(app, &key);
+        if key.ends_with("settings.json") {
+            if relative_key(app, &paths::data_file(app, "settings.json")).as_ref() == Some(&key)
+                && settings::reload(app).is_err()
+            {
+                // Keep the change pending. A later scan must retry this revision.
+                continue;
+            }
+        } else {
+            reload_document(app, &key);
+        }
         let conflicted = {
             let _guard = gate();
             load_conflicts(app)
@@ -1000,7 +1020,7 @@ fn reload_document(app: &AppHandle, relative: &str) {
     match file_name(relative) {
         "history.json" => history::reload(app),
         "bookmarks.json" => bookmarks::reload(app),
-        "settings.json" => settings::reload(app),
+        "settings.json" => { let _ = settings::reload(app); }
         "extensions.json" => crate::extensions::adopt_saved(app),
         "host-extensions.json" => crate::host_extensions::adopt_saved(app),
         "profiles.json" => {

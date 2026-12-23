@@ -170,7 +170,6 @@ fn save_session(app: &AppHandle, allow_empty: bool) -> Result<(), String> {
 pub fn shutdown(app: &AppHandle) {
     crate::privacy::close_windows(app);
     crate::panels::close_scripting_window(app);
-    crate::panels::close_console_window(app);
     crate::page_errors::note_exiting();
     crate::undo::finish_all(app);
     if !crate::guest::active() {
@@ -246,7 +245,8 @@ fn restore_file(app: &AppHandle, mut file: SessionFile, restore_all: bool) -> Re
     }
     let pins = settings::get(app).pinned_tabs;
     saved = merge_startup_pins(saved, &pins);
-    if saved.is_empty() {
+    let recovering = crate::panel_startup::recovering();
+    if saved.is_empty() && !recovering {
         let url = (!restore_all).then(|| tabs::home_url(app).to_string());
         tabs::create_tab(app, url, false, None)?;
         crate::panels::restore_dock(app, &side_panels);
@@ -254,11 +254,6 @@ fn restore_file(app: &AppHandle, mut file: SessionFile, restore_all: bool) -> Re
     }
     saved.sort_by_key(|tab| !tab.pinned);
     let position_of = |origin: usize| saved.iter().position(|tab| tab.origin == Some(origin));
-    let active = if restore_all {
-        active_origin.and_then(position_of)
-    } else {
-        None
-    };
     let split = if restore_all {
         file.split.as_ref().and_then(|split| {
             Some((
@@ -267,6 +262,15 @@ fn restore_file(app: &AppHandle, mut file: SessionFile, restore_all: bool) -> Re
                 split.ratio,
             ))
         })
+    } else {
+        None
+    };
+    // Append only after resolving saved indices. Never activate a split
+    // partner or an external home page while recovering from a startup hang.
+    let active = if recovering {
+        Some(recovery_tab(&mut saved, &active_workspace, split))
+    } else if restore_all {
+        active_origin.and_then(position_of)
     } else {
         None
     };
@@ -312,7 +316,7 @@ fn restore_file(app: &AppHandle, mut file: SessionFile, restore_all: bool) -> Re
             split,
         },
     )?;
-    if !restore_all {
+    if !restore_all && !recovering {
         tabs::create_tab(app, Some(tabs::home_url(app).to_string()), false, None)?;
     }
     // A file from before panels belonged to tabs keeps that dock on the tab that is showing.
@@ -326,6 +330,26 @@ fn restore_file(app: &AppHandle, mut file: SessionFile, restore_all: bool) -> Re
 fn restorable(url: &str) -> bool {
     let url = url.trim();
     !url.is_empty() && !url.to_ascii_lowercase().starts_with("about:blank")
+}
+
+fn recovery_tab(
+    saved: &mut Vec<SessionTabFile>,
+    workspace: &str,
+    split: Option<(usize, usize, f64)>,
+) -> usize {
+    if let Some(index) = saved.iter().enumerate().position(|(i, tab)| {
+        tab.url == paths::NEW_TAB
+            && tab.workspace == workspace
+            && split.is_none_or(|(left, right, _)| i != left && i != right)
+    }) {
+        return index;
+    }
+    saved.push(SessionTabFile {
+        url: paths::NEW_TAB.into(),
+        workspace: workspace.into(),
+        ..Default::default()
+    });
+    saved.len() - 1
 }
 
 /// Settings pins open first. A tab already in the session keeps its title and favicon and is pinned.
@@ -381,6 +405,19 @@ fn merge_startup_pins(saved: Vec<SessionTabFile>, pins: &[String]) -> Vec<Sessio
 #[cfg(test)]
 mod tests {
     use super::{SessionFile, SessionTabFile, merge_startup_pins, restorable};
+
+    #[test]
+    fn recovery_keeps_saved_pages_lazy_and_reuses_a_safe_tab() {
+        let mut saved = vec![tab("https://example.org", true), tab(crate::paths::NEW_TAB, false)];
+        saved[1].workspace = "work".into();
+        let split = Some((0, 1, 0.5));
+        assert_eq!(super::recovery_tab(&mut saved, "work", split), 2);
+        assert_eq!(super::recovery_tab(&mut saved, "work", split), 2);
+        assert_eq!(saved.len(), 3);
+        assert_eq!(saved[0].url, "https://example.org");
+        assert_eq!(saved[2].url, crate::paths::NEW_TAB);
+        assert_eq!(super::recovery_tab(&mut saved, "home", None), 3);
+    }
 
     fn tab(url: &str, pinned: bool) -> SessionTabFile {
         SessionTabFile {

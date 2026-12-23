@@ -48,7 +48,7 @@ export function ShortcutSheet() {
         continue;
       }
       const category = binding.category || "Browser";
-      if (category === "Workspaces" && settings?.workspacesEnabled === false) {
+      if (category === "Workspaces" && !settings?.workspacesEnabled) {
         continue;
       }
       const rows = byCategory.get(category) ?? [];

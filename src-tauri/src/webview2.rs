@@ -2614,7 +2614,6 @@ fn attach_page_state(app: &AppHandle, core: &ICoreWebView2, id: u32) -> windows:
                 let success = read_bool(|value| args.IsSuccess(value));
                 if success {
                     tabs::set_progress(&done_app, id, 100);
-                    crate::page_console::on_navigated(&done_app, id);
                     crate::wallet::on_navigated(&done_app, id);
                     return Ok(());
                 }
@@ -3119,7 +3118,6 @@ fn attach_adblock(
                         user_initiated,
                         kind == crate::page_errors::LoadKind::Reload,
                     );
-                    crate::page_console::on_navigation_started(&navigation_app, id, &uri);
                     tabs::clear_errors(&navigation_app, id);
                     tabs::clear_accent(&navigation_app, id);
                     if let Some(next) = crate::privacy::rewrite_navigation(&navigation_app, &uri) {

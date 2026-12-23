@@ -53,8 +53,6 @@ pub enum Action {
     TabSwitcher(isize),
     /// The first half of a two-key shortcut. The key is swallowed.
     ChordWait,
-    /// Opens or closes the page console beside the active tab.
-    Console,
 }
 
 const VK_TAB: u32 = 0x09;
@@ -268,7 +266,6 @@ pub fn run(app: &AppHandle, action: Action) -> Result<(), String> {
             None => Ok(()),
         },
         Action::ChordWait => Ok(()),
-        Action::Console => crate::panels::toggle_console(app, &window, None).map(|_| ()),
     }
 }
 
@@ -318,8 +315,7 @@ fn category_of(action: &str) -> &'static str {
         | "toggle-bookmarks-bar"
         | "toggle-tools" => "Address bar and bookmarks",
         "reload" | "reload-key" | "back" | "forward" | "find" | "find-all" | "zoom-in"
-        | "zoom-in-shift" | "zoom-out" | "zoom-reset" | "devtools" | "inspect"
-        | "console" => "Page",
+        | "zoom-in-shift" | "zoom-out" | "zoom-reset" | "devtools" | "inspect" => "Page",
         _ => "Browser",
     }
 }
@@ -606,7 +602,6 @@ fn action_from(action: &str) -> Option<Action> {
         "sleep-other-tabs" => Action::SleepOtherTabs,
         "tab-switcher" => Action::TabSwitcher(1),
         "tab-switcher-back" => Action::TabSwitcher(-1),
-        "console" => Action::Console,
         _ => return None,
     })
 }
@@ -682,7 +677,6 @@ pub fn defaults() -> Vec<ShortcutBinding> {
         bind("zoom-reset", "Reset zoom", "ctrl+0"),
         bind("devtools", "Developer tools", "f12"),
         bind("inspect", "Inspect", "ctrl+shift+i"),
-        bind("console", "Console", "ctrl+shift+j"),
         bind("new-window", "New tab", "ctrl+n"),
         bind("close-f4", "Close tab", "ctrl+f4"),
         bind("next-page", "Next tab", "ctrl+pagedown"),

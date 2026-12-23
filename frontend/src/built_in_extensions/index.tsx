@@ -20,7 +20,6 @@ import { FontPickerButton } from "./font-picker/FontPickerButton";
 import { NetworkButton } from "./network/NetworkButton";
 import { NetworkSpeedButton } from "./network-speed/NetworkSpeedButton";
 import { RewritesButton } from "./rewrites/RewritesButton";
-import { ConsoleButton } from "./console/ConsoleButton";
 import { ScriptingButton } from "./scripting/ScriptingButton";
 import { StylePickerButton } from "./style-picker/StylePickerButton";
 import { LightDarkButton } from "./light-dark/LightDarkButton";
@@ -57,8 +56,6 @@ export function ToolbarIcon({ id, activeTab, settings }: { id: string; activeTab
       return <NetworkSpeedButton />;
     case "scripting":
       return <ScriptingButton />;
-    case "console":
-      return <ConsoleButton />;
     case "rewrites":
       return <RewritesButton />;
     case "theme-picker":

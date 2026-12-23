@@ -15,7 +15,6 @@ import {
   sendUiCommand,
   sleepOtherTabs,
   toggleScriptingPanel,
-  toggleConsolePanel,
   toggleShoppingPanel,
   switchWorkspace,
   zoomTab,
@@ -109,7 +108,6 @@ export function usePaletteCommands(
       { id: "find", title: "Find in page", hint: "Ctrl+F", group: "Action", run: () => sendUiCommand("find") },
       { id: "find-all", title: "Find in all tabs", hint: "Ctrl+Shift+F", group: "Action", run: () => sendUiCommand("find-all") },
       { id: "scripting-panel", title: "Scripting", hint: "Beside the page", group: "Action", keywords: "javascript typescript python css console editor", run: () => toggleScriptingPanel(true) },
-      { id: "console-panel", title: "Console", hint: "Ctrl+Shift+J", group: "Action", keywords: "javascript repl devtools evaluate log", run: () => toggleConsolePanel(true) },
       { id: "shopping-panel", title: "Shopping panel", hint: "Beside the page", group: "Action", keywords: "prices coupons deals track", run: () => toggleShoppingPanel(true) },
       { id: "datasets", title: "Datasets", hint: "ce://datasets", group: "Action", keywords: "extract tables datasets", run: () => createTab("ce://datasets") },
       {
@@ -156,7 +154,7 @@ export function usePaletteCommands(
       run: () => restoreClosed(entry.id),
     }));
     const workspaces: Hit[] =
-      settings?.workspacesEnabled === false
+      !settings?.workspacesEnabled
         ? []
         : snapshot.workspaces
             .filter((workspace) => workspace.id !== snapshot.workspace)

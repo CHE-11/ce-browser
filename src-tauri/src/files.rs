@@ -269,7 +269,7 @@ fn read_parsed<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, ReadError>
     }
 }
 
-fn keep_damaged(path: &Path) {
+pub(crate) fn keep_damaged(path: &Path) {
     let _ = fs::copy(path, path.with_extension("json.bak"));
 }
 

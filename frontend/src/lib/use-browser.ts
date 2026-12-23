@@ -182,7 +182,6 @@ function windowSnapshot(snapshot: TabsSnapshot, label: string, loaded: boolean) 
     viewport: mine?.viewport ?? null,
     peekUrl: mine?.peekUrl ?? null,
     scriptingPanel: mine?.scriptingPanel ?? false,
-    consolePanel: mine?.consolePanel ?? false,
     shoppingPanel: mine?.shoppingPanel ?? false,
     hostPanel: mine?.hostPanel ?? "",
     sidePanelWidth: mine?.sidePanelWidth ?? 0,

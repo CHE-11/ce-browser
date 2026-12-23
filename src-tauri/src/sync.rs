@@ -403,6 +403,7 @@ fn reconcile(app: &AppHandle) -> Result<(), String> {
 }
 
 fn reconcile_inner(app: &AppHandle, start_gen: u64) -> Result<(), String> {
+    settings::retry_failed_load(app)?;
     if paths::storage_root().is_some() {
         crate::sync_conflicts::scan(app);
         finish(start_gen);
@@ -1042,7 +1043,7 @@ fn relocate_into(app: &AppHandle, folder: &Path) -> Result<(), String> {
 }
 
 fn refresh_open_profile(app: &AppHandle) -> Result<(), String> {
-    settings::reload(app);
+    settings::reload_profile(app, true)?;
     if let Some(root) = paths::storage_root() {
         let mut settings = settings::get(app);
         settings.sync_folder = path_text(&root);

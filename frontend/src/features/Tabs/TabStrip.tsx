@@ -42,7 +42,7 @@ function useOverflow(element: HTMLElement | null) {
 
 export function TabStrip({ snapshot }: TabStripProps) {
   const settings = useSettings();
-  const workspacesEnabled = settings?.workspacesEnabled !== false;
+  const workspacesEnabled = settings?.workspacesEnabled === true;
   const drag = useTabDrag(snapshot.tabs, "x", "tab-strip");
   const resizeTimer = useRef<number | undefined>(undefined);
   // A view-transition snapshot would intercept the next rapid click.

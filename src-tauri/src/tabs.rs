@@ -222,8 +222,6 @@ pub struct WindowTabs {
     pub viewport: Option<PageViewport>,
     /// The scripting panel is in the dock, including while its rail is collapsed.
     pub scripting_panel: bool,
-    /// The console panel is in the dock, including while its rail is collapsed.
-    pub console_panel: bool,
     /// The shopping panel is in the dock, including while its rail is collapsed.
     pub shopping_panel: bool,
     /// First extension id in the dock. Empty when no extension panel is open.
@@ -472,7 +470,6 @@ pub enum SidePanel {
     #[allow(dead_code)]
     None,
     Scripting,
-    Console,
     Shopping,
     /// A host or store extension panel.
     #[allow(dead_code)]
@@ -480,7 +477,6 @@ pub enum SidePanel {
 }
 
 pub const SCRIPTING_PANEL_ID: &str = "scripting";
-pub const CONSOLE_PANEL_ID: &str = "console";
 pub const SHOPPING_PANEL_ID: &str = "shopping";
 /// Collapsed rail, in CSS pixels. The panel chrome uses this same width.
 pub const PANEL_RAIL: f64 = 36.0;
@@ -495,7 +491,6 @@ impl SidePanel {
     pub fn dock_id(self) -> &'static str {
         match self {
             Self::Scripting => SCRIPTING_PANEL_ID,
-            Self::Console => CONSOLE_PANEL_ID,
             Self::Shopping => SHOPPING_PANEL_ID,
             Self::Host | Self::None => "",
         }
@@ -504,7 +499,6 @@ impl SidePanel {
     pub fn title(self) -> &'static str {
         match self {
             Self::Scripting => "Scripting",
-            Self::Console => "Console",
             Self::Shopping => "Shopping",
             Self::Host | Self::None => "",
         }
@@ -1077,7 +1071,6 @@ impl TabsState {
                         peek_url: None,
                         viewport: published_viewport(chrome),
                         scripting_panel: dock_contains_id(&panels, SCRIPTING_PANEL_ID),
-                        console_panel: dock_contains_id(&panels, CONSOLE_PANEL_ID),
                         shopping_panel: dock_contains_id(&panels, SHOPPING_PANEL_ID),
                         host_panel: panels
                             .iter()
@@ -8752,12 +8745,6 @@ pub fn scripting_panel_label(window: &str) -> String {
     format!("{SCRIPTING_PANEL_PREFIX}{window}")
 }
 
-pub const CONSOLE_PANEL_PREFIX: &str = "console-";
-
-pub fn console_panel_label(window: &str) -> String {
-    format!("{CONSOLE_PANEL_PREFIX}{window}")
-}
-
 pub const SHOPPING_PANEL_PREFIX: &str = "shopping-";
 
 pub fn shopping_panel_label(window: &str) -> String {
@@ -8808,7 +8795,6 @@ fn dock_contains_id(panels: &[DockEntry], id: &str) -> bool {
 fn fallback_title(id: &str) -> String {
     match id {
         SCRIPTING_PANEL_ID => "Scripting".to_string(),
-        CONSOLE_PANEL_ID => "Console".to_string(),
         SHOPPING_PANEL_ID => "Shopping".to_string(),
         _ => extension_id_of(id).unwrap_or(id).to_string(),
     }
@@ -9318,7 +9304,6 @@ pub fn open_host_panel(
 fn panel_view_label(window: &str, id: &str) -> Option<String> {
     match id {
         SCRIPTING_PANEL_ID => Some(scripting_panel_label(window)),
-        CONSOLE_PANEL_ID => Some(console_panel_label(window)),
         SHOPPING_PANEL_ID => Some(shopping_panel_label(window)),
         _ => extension_id_of(id).map(|extension| host_panel_label(window, extension)),
     }
@@ -9409,7 +9394,6 @@ fn split_panel_view_label(label: &str) -> Option<(String, String)> {
     }
     for (prefix, id) in [
         (SCRIPTING_PANEL_PREFIX, SCRIPTING_PANEL_ID),
-        (CONSOLE_PANEL_PREFIX, CONSOLE_PANEL_ID),
         (SHOPPING_PANEL_PREFIX, SHOPPING_PANEL_ID),
     ] {
         if let Some(window) = label.strip_prefix(prefix).filter(|rest| !rest.is_empty()) {
@@ -9543,7 +9527,6 @@ fn place_panel_view(
 fn park_closed_panels(app: &AppHandle, window: &str, placed: &HashSet<String>) {
     for label in [
         scripting_panel_label(window),
-        console_panel_label(window),
         shopping_panel_label(window),
     ] {
         if !placed.contains(&label)
@@ -10111,7 +10094,9 @@ pub fn restore(app: &AppHandle, restored: RestoreState) -> Result<(), String> {
         Some(id) => select_restored(app, id),
         None => create_tab(app, None, false, None).map(|_| ()),
     };
-    load_restored_later(app, ids);
+    if !crate::panel_startup::recovering() {
+        load_restored_later(app, ids);
+    }
     shown
 }
 
@@ -12062,8 +12047,8 @@ mod tests {
             pinned: false,
         });
         state.tabs[1].panels.push(DockEntry {
-            id: CONSOLE_PANEL_ID.into(),
-            title: "Console".into(),
+            id: SHOPPING_PANEL_ID.into(),
+            title: "Shopping".into(),
             edge: PanelEdge::Right,
             width: 360.0,
             collapsed: true,
@@ -12078,7 +12063,7 @@ mod tests {
 
         state.windows[0].active = Some(2);
         let showing = state.snapshot();
-        assert_eq!(showing.windows[0].side_panels[0].id, CONSOLE_PANEL_ID);
+        assert_eq!(showing.windows[0].side_panels[0].id, SHOPPING_PANEL_ID);
         assert!(showing.windows[0].side_panels[0].collapsed);
         assert!(!showing.windows[0].scripting_panel);
         assert_eq!(state.tabs[0].panels[0].id, SCRIPTING_PANEL_ID);
