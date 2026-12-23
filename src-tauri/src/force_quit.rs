@@ -150,9 +150,6 @@ fn task_dialog(
     close: &HSTRING,
     wait: &HSTRING,
 ) -> Option<i32> {
-    let module = unsafe { LoadLibraryW(w!("comctl32.dll")) }.ok()?;
-    let proc = unsafe { GetProcAddress(module, s!("TaskDialogIndirect")) }?;
-    let show: TaskDialogIndirect = unsafe { std::mem::transmute(proc) };
     let buttons = [
         TASKDIALOG_BUTTON {
             nButtonID: CLOSE_BUTTON,
@@ -178,10 +175,18 @@ fn task_dialog(
         pfCallback: Some(dialog_event),
         ..Default::default()
     };
+    show_task_dialog(&config)
+}
+
+/// The pressed button, or `None` when comctl32 v6 is not loaded.
+pub fn show_task_dialog(config: &TASKDIALOGCONFIG) -> Option<i32> {
+    let module = unsafe { LoadLibraryW(w!("comctl32.dll")) }.ok()?;
+    let proc = unsafe { GetProcAddress(module, s!("TaskDialogIndirect")) }?;
+    let show: TaskDialogIndirect = unsafe { std::mem::transmute(proc) };
     let mut pressed = 0;
     let result = unsafe {
         show(
-            &config,
+            config,
             &mut pressed,
             std::ptr::null_mut(),
             std::ptr::null_mut(),

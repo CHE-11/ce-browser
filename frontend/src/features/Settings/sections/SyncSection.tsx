@@ -24,7 +24,8 @@ const FOLDER_LABEL = "Folder location";
 const FOLDER_HINT =
   "Profiles are shared through this folder. The browser works from a copy on this computer and updates the folder in the background. Selecting a folder uses the profiles already in it. Cookies and the download folder stay on this computer.";
 const LOCKED_HINT = "The Default profile chooses the sync folder. This profile uses that folder.";
-const FILES_HINT = "profiles.json and a folder for each profile (Default, then one per profile name)";
+const FILES_HINT = 
+  "profiles.json, a folder for each profile (Default, then one per profile name), and _backups_ with a zip from each time the last browser window closed. Each computer keeps its newest 50 backups. Board images, extension files, and recordings are copied once into _backups_/files.";
 
 function progressText(status: SyncStatus | null) {
   if (!status?.syncedAt) {

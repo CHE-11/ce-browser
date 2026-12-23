@@ -223,6 +223,11 @@ fn retry<T>(mut op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     }
 }
 
+/// Reads a file, waiting out another process that has it open.
+pub fn read_busy(path: &Path) -> io::Result<Vec<u8>> {
+    retry(|| fs::read(path))
+}
+
 pub enum Settled {
     Missing,
     Json(Vec<u8>),
@@ -369,6 +374,20 @@ pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         let _ = fs::remove_file(path.with_extension("json.tmp"));
     }
     result.map_err(|error| format!("Could not write {}: {error}", path.display()))
+}
+
+/// Copies a file so that `to` only ever appears complete. Keeps the modified time.
+pub fn copy_atomic(from: &Path, to: &Path) -> Result<(), String> {
+    if let Some(parent) = to.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("Could not create {}: {error}", parent.display()))?;
+    }
+    let temp = temp_path(to);
+    let result = retry(|| fs::copy(from, &temp)).and_then(|_| replace(&temp, to));
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result.map_err(|error| format!("Could not copy {}: {error}", from.display()))
 }
 
 /// MEGA's default exclusions skip names that start with `~`. The process id keeps two

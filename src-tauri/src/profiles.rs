@@ -1352,6 +1352,32 @@ pub fn focus(id: &str) {
     focus_profile_window(id);
 }
 
+/// Folder of every profile in the list, inside the data root.
+pub fn folders(app: &AppHandle) -> Vec<String> {
+    load(app).profiles.into_iter().map(|profile| profile.folder).collect()
+}
+
+/// True when no other profile is open, apart from ones that are closing and already saved.
+pub fn others_saved(app: &AppHandle) -> bool {
+    let active = active_id();
+    ids(app)
+        .iter()
+        .filter(|id| **id != active)
+        .all(|id| !profile_is_open(id) || mutex_exists(&saved_mutex_name(id)))
+}
+
+/// Marks this profile as saved, and tells whether it is the last one. Each profile is its own
+/// process, so two that close together take turns here and exactly one gets true.
+pub fn last_to_save(app: &AppHandle) -> bool {
+    let _turn = crate::file_lock::named("closing")
+        .inspect_err(|error| eprintln!("closing: {error}"))
+        .ok();
+    let name = wide(saved_mutex_name(&active_id()));
+    // Held until the process ends, like the profile lock.
+    unsafe { CreateMutexW(std::ptr::null_mut(), 0, name.as_ptr()) };
+    others_saved(app)
+}
+
 /// Folder of a profile inside the data root.
 pub fn folder_name(app: &AppHandle, id: &str) -> String {
     folder_of(&load(app), id)
@@ -1486,7 +1512,11 @@ fn focus_profile_window(id: &str) {
 }
 
 fn profile_is_open(id: &str) -> bool {
-    let name = wide(profile_mutex_name(id));
+    mutex_exists(&profile_mutex_name(id))
+}
+
+fn mutex_exists(name: &str) -> bool {
+    let name = wide(name);
     let handle = unsafe { OpenMutexW(0x0010_0000, 0, name.as_ptr()) };
     if handle.is_null() {
         return false;
@@ -2193,6 +2223,10 @@ fn runtime_model_id(id: &str) -> String {
 }
 
 /// The installed app holds `Local\ce-browser-profile-{id}`. A debug build takes the `.dev` name.
+fn saved_mutex_name(id: &str) -> String {
+    format!("{}.saved", profile_mutex_name(id))
+}
+
 fn profile_mutex_name(id: &str) -> String {
     if cfg!(all(windows, debug_assertions)) {
         format!("Local\\ce-browser-profile-{id}.dev")
@@ -2648,6 +2682,7 @@ fn valid_folder_name(name: &str) -> bool {
         && name != "."
         && name != ".."
         && !name.eq_ignore_ascii_case("profiles")
+        && !name.eq_ignore_ascii_case(crate::backup::FOLDER)
         && !name.ends_with('.')
         && !name.ends_with(' ')
         && !name.chars().any(|character| {

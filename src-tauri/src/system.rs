@@ -1006,7 +1006,7 @@ fn install_tray(app: &AppHandle) -> Result<(), String> {
             if id == "show" || id == "search" {
                 summon(app);
             } else if id == "quit" {
-                app.exit(0);
+                crate::closing::quit(app);
             } else if let Some(tab) = id.strip_prefix("tab-") {
                 if let Ok(tab) = tab.parse::<u32>() {
                     let _ = tabs::activate(app, tab);

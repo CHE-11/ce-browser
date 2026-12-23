@@ -162,6 +162,7 @@ Windows desktop browser built on Tauri 2 and WebView2. Each tab is its own page 
 - Optional sync folder for profile JSON; cookies, logins, and the WebView2 profile stay in local app data
 - The browser works from a local copy and updates the sync folder in the background, so a busy cloud client does not slow browsing
 - Bookmarks, history, settings, and boards changed on two computers are merged, and a damaged file in the sync folder is replaced with this computer's copy
+- With a sync folder set, closing the last browser window saves a zip of every profile in `_backups_`, named with the date, time, and computer; each computer keeps its newest 50. Board images, extension files, and recordings are copied once into `_backups_/files` instead of into every zip
 - Sync conflict viewer for extra copies the cloud provider made: keep this computer's copy, keep the other copy, or merge
 - Older data layouts migrate into the current profile folders on startup
 

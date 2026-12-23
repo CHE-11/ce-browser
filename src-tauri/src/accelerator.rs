@@ -115,18 +115,19 @@ pub fn preview_kind(name: &str) -> &'static str {
     }
 }
 
-pub fn local_date() -> String {
-    #[repr(C)]
-    struct SystemTime {
-        year: u16,
-        month: u16,
-        day_of_week: u16,
-        day: u16,
-        hour: u16,
-        minute: u16,
-        second: u16,
-        milliseconds: u16,
-    }
+#[repr(C)]
+struct SystemTime {
+    year: u16,
+    month: u16,
+    day_of_week: u16,
+    day: u16,
+    hour: u16,
+    minute: u16,
+    second: u16,
+    milliseconds: u16,
+}
+
+fn local_time() -> SystemTime {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetLocalTime(time: *mut SystemTime);
@@ -142,7 +143,21 @@ pub fn local_date() -> String {
         milliseconds: 0,
     };
     unsafe { GetLocalTime(&mut time) };
+    time
+}
+
+pub fn local_date() -> String {
+    let time = local_time();
     format!("{:04}-{:02}-{:02}", time.year, time.month, time.day)
+}
+
+/// Date and time that sort by name and are allowed in a file name.
+pub fn local_stamp() -> String {
+    let time = local_time();
+    format!(
+        "{:04}-{:02}-{:02}_{:02}-{:02}-{:02}",
+        time.year, time.month, time.day, time.hour, time.minute, time.second
+    )
 }
 
 fn site_of(url: &str) -> String {

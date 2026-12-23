@@ -3,6 +3,8 @@ mod accent;
 mod adblock;
 mod ai;
 mod answer;
+mod backup;
+mod closing;
 mod panels;
 mod page_interaction;
 mod extract;
@@ -108,9 +110,6 @@ use settings::BrowserSettings;
 use sync::SyncStatus;
 use tabs::TabsSnapshot;
 use what_runs::PageTechnologies;
-
-/// How long closing the last window waits for the sync folder before it closes anyway.
-const SYNC_CLOSE_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The browser window a command came from. A popup's command acts on the window it belongs to.
 fn browser_window(window: &Window) -> String {
@@ -3232,26 +3231,10 @@ pub fn run() {
                         return;
                     }
                     api.prevent_close();
-                    if !sync::begin_close() {
-                        return;
-                    }
-                    session::shutdown(&app);
                     // Browser windows are plain windows with child webviews, so a webview-window
                     // lookup never finds them and the window stays open until the next click.
                     let window = window.clone();
-                    tauri::async_runtime::spawn(async move {
-                        // A sync folder that stops answering must not keep the window open.
-                        let flush_app = app.clone();
-                        let (done, flushed) = std::sync::mpsc::channel();
-                        std::thread::spawn(move || {
-                            sync::flush(&flush_app);
-                            let _ = done.send(());
-                        });
-                        let _ = tauri::async_runtime::spawn_blocking(move || {
-                            flushed.recv_timeout(SYNC_CLOSE_LIMIT)
-                        })
-                        .await;
-                        sync::allow_close();
+                    closing::save_then(&app, move |_| {
                         let _ = window.close();
                     });
                 }
