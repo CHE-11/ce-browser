@@ -31,7 +31,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, HSTRING, Interface, PWSTR};
 
 use crate::shortcuts::{self, Target};
-use crate::{downloads, popup, tabs};
+use crate::{downloads, extension_prompts, popup, tabs};
 
 /// Moves a COM pointer into a closure that `run_on_main_thread` or `with_webview` will run
 /// on the thread that created it. Never touch the inner value on another thread.
@@ -606,6 +606,7 @@ pub fn attach_ui_hooks(app: &AppHandle, webview: &Webview, window: &str) {
             eprintln!("WebView2 shortcuts for the browser UI: {error}");
         }
         if let Ok(core) = core(&platform) {
+            extension_prompts::watch(&app, &core);
             pin_profile_scheme(&core);
             let failed_app = app.clone();
             let mut token = 0i64;
@@ -1812,6 +1813,7 @@ pub fn attach_popup_hooks(app: &AppHandle, webview: &Webview, label: &str) {
             eprintln!("WebView2 shortcuts for {label}: {error}");
         }
         if let Ok(core) = core(&platform) {
+            extension_prompts::watch(&app, &core);
             let _ = attach_downloads(&app, &core, 0);
         }
     });
@@ -2058,6 +2060,7 @@ fn page_hooks(app: &AppHandle, platform: &PlatformWebview, id: u32) -> windows::
     attach_zoom_wheel(platform, app.clone(), ZoomKind::Page(id));
     let controller = platform.controller();
     let core = core(platform)?;
+    extension_prompts::watch(app, &core);
     pin_profile_scheme(&core);
     attach_accelerators(app, &controller, Target::Page, None)?;
     let mut token = 0i64;

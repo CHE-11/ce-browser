@@ -23,6 +23,7 @@ mod dupes;
 mod engine;
 mod extension_actions;
 mod extension_popouts;
+mod extension_prompts;
 mod extension_store;
 mod extensions;
 mod external_apps;
@@ -3199,9 +3200,11 @@ pub fn run() {
                 WindowEvent::Moved(_) => {
                     popup::close_all(window.app_handle(), &label, false);
                     placement::note(window);
+                    extension_prompts::follow();
                 }
                 WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                     placement::note(window);
+                    extension_prompts::follow();
                     tabs::schedule_resize(
                         window.app_handle(),
                         &label,
