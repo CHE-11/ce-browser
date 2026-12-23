@@ -5358,6 +5358,53 @@ pub fn show_print_dialog(webview: &Webview) -> std::result::Result<(), String> {
 /// Renderer processes in this webview's environment, with the frame URL each one is hosting.
 /// Empty when the runtime does not offer process info.
 pub fn renderer_frames(webview: &Webview) -> Vec<(u32, Vec<String>)> {
+    process_rows(webview, |kind, extended| {
+        if kind != COREWEBVIEW2_PROCESS_KIND_RENDERER {
+            return None;
+        }
+        let sources = frame_sources(extended);
+        (!sources.is_empty()).then_some(sources)
+    })
+}
+
+#[cfg(debug_assertions)]
+pub fn process_roles(webview: &Webview) -> HashMap<u32, &'static str> {
+    process_rows(webview, |kind, extended| {
+        Some(match kind {
+            COREWEBVIEW2_PROCESS_KIND_BROWSER => "browser",
+            COREWEBVIEW2_PROCESS_KIND_GPU => "gpu",
+            COREWEBVIEW2_PROCESS_KIND_UTILITY => "utility",
+            COREWEBVIEW2_PROCESS_KIND_RENDERER => renderer_role(&frame_sources(extended)),
+            _ => "other",
+        })
+    }).into_iter().collect()
+}
+
+#[cfg(debug_assertions)]
+fn renderer_role(sources: &[String]) -> &'static str {
+    let extensions = sources.iter().filter(|s| s.starts_with("chrome-extension://")).count();
+    match extensions {
+        0 if sources.is_empty() => "unassignedRenderer",
+        0 => "renderer",
+        n if n == sources.len() => "extensionRenderer",
+        _ => "mixedRenderer",
+    }
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn renderer_attribution_keeps_unknown_and_shared_frames_separate() {
+    let extension = String::from("chrome-extension://fixture/panel.html");
+    let page = String::from("https://example.invalid/");
+    assert_eq!(renderer_role(&[]), "unassignedRenderer");
+    assert_eq!(renderer_role(std::slice::from_ref(&page)), "renderer");
+    assert_eq!(renderer_role(std::slice::from_ref(&extension)), "extensionRenderer");
+    assert_eq!(renderer_role(&[page, extension]), "mixedRenderer");
+}
+
+type ProcessReader<T> = fn(COREWEBVIEW2_PROCESS_KIND, &ICoreWebView2ProcessExtendedInfo) -> Option<T>;
+
+fn process_rows<T: Send + 'static>(webview: &Webview, read: ProcessReader<T>) -> Vec<(u32, T)> {
     let (tx, rx) = mpsc::channel();
     let posted = webview.with_webview(move |platform| {
         let Ok(environment) = platform.environment().cast::<ICoreWebView2Environment13>() else {
@@ -5368,7 +5415,7 @@ pub fn renderer_frames(webview: &Webview) -> Vec<(u32, Vec<String>)> {
         let handler =
             GetProcessExtendedInfosCompletedHandler::create(Box::new(move |result, collection| {
                 let rows = if result.is_ok() {
-                    read_renderer_frames(collection.as_ref())
+                    read_process_rows(collection.as_ref(), read)
                 } else {
                     Vec::new()
                 };
@@ -5386,9 +5433,10 @@ pub fn renderer_frames(webview: &Webview) -> Vec<(u32, Vec<String>)> {
         .unwrap_or_default()
 }
 
-fn read_renderer_frames(
+fn read_process_rows<T>(
     collection: Option<&ICoreWebView2ProcessExtendedInfoCollection>,
-) -> Vec<(u32, Vec<String>)> {
+    read: ProcessReader<T>,
+) -> Vec<(u32, T)> {
     let Some(collection) = collection else {
         return Vec::new();
     };
@@ -5406,18 +5454,16 @@ fn read_renderer_frames(
                 continue;
             };
             let mut kind = COREWEBVIEW2_PROCESS_KIND::default();
-            if info.Kind(&mut kind).is_err() || kind != COREWEBVIEW2_PROCESS_KIND_RENDERER {
+            if info.Kind(&mut kind).is_err() {
                 continue;
             }
             let mut pid = 0i32;
             if info.ProcessId(&mut pid).is_err() || pid <= 0 {
                 continue;
             }
-            let sources = frame_sources(&extended);
-            if sources.is_empty() {
-                continue;
+            if let Some(value) = read(kind, &extended) {
+                rows.push((pid as u32, value));
             }
-            rows.push((pid as u32, sources));
         }
         rows
     }

@@ -307,6 +307,13 @@ pub fn read_json_checked<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, 
     }
 }
 
+/// Keeps other threads and profile processes from writing `path` until the guard drops.
+pub fn lock(path: &Path) -> Option<file_lock::FileLock> {
+    file_lock::lock(path)
+        .inspect_err(|error| eprintln!("{error}"))
+        .ok()
+}
+
 /// Reads, changes and writes a store while holding its lock, so another process cannot write
 /// in between.
 pub fn update_json<T, R>(path: &Path, change: impl FnOnce(&mut T) -> R) -> Result<R, String>
@@ -428,6 +435,38 @@ mod tests {
     }
 
     use super::test_dir as scratch;
+
+    #[test]
+    fn interrupted_session_replacement_keeps_the_last_complete_snapshot() {
+        use crate::session::{SessionFile, SessionSplitFile, SessionTabFile};
+
+        let path = scratch("interrupted-session").join("session.json");
+        let mut session = SessionFile {
+            tabs: (0..15).map(|i| SessionTabFile {
+                url: format!("https://example.invalid/{i}"),
+                pinned: true,
+                ..Default::default()
+            }).collect(),
+            active_index: Some(3),
+            split: Some(SessionSplitFile { left: 3, right: 6, ratio: 0.4 }),
+            ..Default::default()
+        };
+        write_json(&path, &session).unwrap();
+        // Simulate exit during staging, before the atomic rename.
+        fs::write(temp_path(&path), br#"{"tabs":["#).unwrap();
+        let restored: SessionFile = read_json_checked(&path).unwrap().unwrap();
+        assert_eq!(restored.tabs.len(), 15);
+        assert!(restored.tabs.iter().all(|tab| tab.pinned));
+        assert_eq!(restored.active_index, Some(3));
+        let split = restored.split.unwrap();
+        assert_eq!((split.left, split.right, split.ratio), (3, 6, 0.4));
+
+        session.active_index = Some(6);
+        write_json(&path, &session).unwrap();
+        let reopened: SessionFile = read_json(&path);
+        assert_eq!(reopened.active_index, Some(6));
+        assert_eq!(reopened.tabs[14].url, "https://example.invalid/14");
+    }
 
     fn hold_open(path: &Path, for_ms: u64) -> std::thread::JoinHandle<()> {
         let file = fs::OpenOptions::new()

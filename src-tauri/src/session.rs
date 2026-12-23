@@ -1,6 +1,6 @@
 use std::sync::Mutex;
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::time::Duration;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
@@ -9,6 +9,7 @@ use crate::{files, paths, settings, tabs};
 
 const FILE: &str = "session.json";
 const SAVE_DELAY: Duration = Duration::from_millis(800);
+const MAX_SAVE_DELAY: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -65,28 +66,79 @@ pub struct SessionSplitFile {
 }
 
 pub struct SessionSaver {
-    tx: Mutex<Option<Sender<()>>>,
+    tx: Mutex<Option<SyncSender<()>>>,
+    writer: Mutex<()>,
 }
 
-/// Tab changes arrive in bursts while pages load. The saver thread writes once the burst
-/// has been quiet for `SAVE_DELAY`.
+impl SessionSaver {
+    fn new() -> (Self, Receiver<()>) {
+        // A notification means "snapshot the current state". One pending signal
+        // covers all changes made while a previous write is waiting on storage.
+        let (tx, rx) = mpsc::sync_channel(1);
+        let saver = Self {
+            tx: Mutex::new(Some(tx)),
+            writer: Mutex::new(()),
+        };
+        (saver, rx)
+    }
+
+    fn notify(&self) {
+        if let Some(tx) = self.tx.lock().expect("session lock").as_ref() {
+            let _ = tx.try_send(());
+        }
+    }
+
+    fn stop(&self) {
+        self.tx.lock().expect("session lock").take();
+    }
+
+    fn write(
+        &self,
+        scheduled: bool,
+        save: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        // Serialize snapshot collection as well as replacement. Otherwise an
+        // older snapshot could finish after a close or clear operation.
+        let _writer = self.writer.lock().expect("session writer");
+        if scheduled && self.tx.lock().expect("session lock").is_none() {
+            return Ok(());
+        }
+        save()
+    }
+}
+
+fn save_wait(elapsed: Duration) -> Duration {
+    SAVE_DELAY.min(MAX_SAVE_DELAY.saturating_sub(elapsed))
+}
+
+/// Wait for a quiet period, but checkpoint even during continuous tab activity.
+fn next_save(rx: &Receiver<()>) -> bool {
+    if rx.recv().is_err() {
+        return false;
+    }
+    let first = Instant::now();
+    loop {
+        let wait = save_wait(first.elapsed());
+        if wait.is_zero() {
+            return true;
+        }
+        match rx.recv_timeout(wait) {
+            Ok(()) => continue,
+            Err(RecvTimeoutError::Timeout) => return true,
+            Err(RecvTimeoutError::Disconnected) => return false,
+        }
+    }
+}
+
 pub fn init(app: &AppHandle) {
-    let (tx, rx) = mpsc::channel::<()>();
+    let (saver, rx) = SessionSaver::new();
+    app.manage(saver);
     let saver_app = app.clone();
     std::thread::spawn(move || {
-        while rx.recv().is_ok() {
-            loop {
-                match rx.recv_timeout(SAVE_DELAY) {
-                    Ok(()) => continue,
-                    Err(RecvTimeoutError::Timeout) => break,
-                    Err(RecvTimeoutError::Disconnected) => return,
-                }
-            }
-            let _ = save_now(&saver_app);
+        while next_save(&rx) {
+            let saver = saver_app.state::<SessionSaver>();
+            let _ = saver.write(true, || save_session(&saver_app, false));
         }
-    });
-    app.manage(SessionSaver {
-        tx: Mutex::new(Some(tx)),
     });
 }
 
@@ -97,25 +149,28 @@ pub fn schedule(app: &AppHandle) {
     let Some(saver) = app.try_state::<SessionSaver>() else {
         return;
     };
-    if let Some(tx) = saver.tx.lock().expect("session lock").as_ref() {
-        let _ = tx.send(());
-    }
+    saver.notify();
 }
 
 pub fn save_now(app: &AppHandle) -> Result<(), String> {
-    if crate::guest::active() {
-        return Ok(());
-    }
-    save_session(app, false)
+    save_immediately(app, false)
 }
 
 /// Writes the session even when no tabs are open. Closing the last window from its
 /// last tab uses this so the next start does not bring those tabs back.
 pub fn save_cleared(app: &AppHandle) -> Result<(), String> {
+    save_immediately(app, true)
+}
+
+fn save_immediately(app: &AppHandle, allow_empty: bool) -> Result<(), String> {
     if crate::guest::active() {
         return Ok(());
     }
-    save_session(app, true)
+    let save = || save_session(app, allow_empty);
+    match app.try_state::<SessionSaver>() {
+        Some(saver) => saver.write(false, save),
+        None => save(),
+    }
 }
 
 fn save_session(app: &AppHandle, allow_empty: bool) -> Result<(), String> {
@@ -173,15 +228,16 @@ pub fn shutdown(app: &AppHandle) {
     crate::panels::close_scripting_window(app);
     crate::page_errors::note_exiting();
     crate::undo::finish_all(app);
+    if let Some(saver) = app.try_state::<SessionSaver>() {
+        saver.stop();
+    }
     if !crate::guest::active() {
+        crate::history::flush(app);
         let _ = save_now(app);
         crate::panel_startup::clear(app);
     }
     crate::placement::flush(app);
     crate::status::flush(app);
-    if let Some(saver) = app.try_state::<SessionSaver>() {
-        saver.tx.lock().expect("session lock").take();
-    }
 }
 
 pub fn restore(app: &AppHandle) -> Result<(), String> {
@@ -404,6 +460,58 @@ fn merge_startup_pins(saved: Vec<SessionTabFile>, pins: &[String]) -> Vec<Sessio
 #[cfg(test)]
 mod tests {
     use super::{SessionFile, SessionTabFile, merge_startup_pins, restorable};
+
+    #[test]
+    fn session_bursts_coalesce_and_cannot_postpone_checkpoints_forever() {
+        use super::{MAX_SAVE_DELAY, SAVE_DELAY, SessionSaver, save_wait};
+        use std::time::Duration;
+
+        let (saver, rx) = SessionSaver::new();
+        for _ in 0..10_000 {
+            saver.notify();
+        }
+        assert_eq!(rx.try_iter().count(), 1);
+        let tail = Duration::from_millis(20);
+        assert_eq!(save_wait(Duration::ZERO), SAVE_DELAY);
+        assert_eq!(save_wait(MAX_SAVE_DELAY - tail), tail);
+        assert_eq!(save_wait(MAX_SAVE_DELAY + tail), Duration::ZERO);
+        saver.notify();
+        saver.stop();
+        assert!(!super::next_save(&rx));
+    }
+
+    #[test]
+    fn shutdown_flushes_after_an_active_writer_and_rejects_late_work() {
+        use super::SessionSaver;
+        use std::sync::mpsc::channel;
+
+        let (saver, rx) = SessionSaver::new();
+        let (entered, started) = channel();
+        let (release, resume) = channel();
+        let (record, order) = channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                saver.write(true, move || {
+                    entered.send(()).unwrap();
+                    resume.recv().unwrap();
+                    Ok(())
+                }).unwrap();
+            });
+            started.recv().unwrap();
+            // Scheduling another change must never wait on a disk write.
+            saver.notify();
+            rx.try_recv().unwrap();
+            saver.stop();
+            assert!(saver.writer.try_lock().is_err());
+            release.send(()).unwrap();
+            saver.write(false, || {
+                record.send("final").unwrap();
+                Ok(())
+            }).unwrap();
+            saver.write(true, || panic!("stale session write")).unwrap();
+        });
+        assert_eq!(order.try_iter().collect::<Vec<_>>(), ["final"]);
+    }
 
     #[test]
     fn recovery_keeps_saved_pages_lazy_and_reuses_a_safe_tab() {

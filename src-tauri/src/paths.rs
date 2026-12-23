@@ -25,6 +25,9 @@ pub fn data_dir(app: &AppHandle) -> PathBuf {
     if crate::guest::active() {
         return crate::guest::data_dir();
     }
+    if let Some(dir) = crate::replica::cloud_dir() {
+        return dir;
+    }
     profile_data_dir(app, &crate::profiles::active_id())
 }
 
@@ -59,7 +62,12 @@ pub fn profile_data_dir(app: &AppHandle, id: &str) -> PathBuf {
     data_root(app).join(crate::profiles::folder_name(app, id))
 }
 
+/// A store of the open profile. With a sync folder set, JSON stores are this computer's own copy,
+/// which the sync thread keeps in step with the folder.
 pub fn data_file(app: &AppHandle, name: &str) -> PathBuf {
+    if let Some(path) = crate::replica::live_file(name) {
+        return path;
+    }
     data_dir(app).join(name)
 }
 

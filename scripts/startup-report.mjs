@@ -116,9 +116,71 @@ export function report(runs) {
     .map(([key, values]) => [key, summarize(values)]));
 }
 
+// Compare one variable at a time. Keep missing cells visible even when only
+// one workload was captured. Unknown measurements must never become zero.
+export function compare(runs) {
+  const groups = report(runs);
+  const suites = new Set();
+  for (const {cache, pages, build, phase} of runs) {
+    suites.add([cache, pages, "revision", build].join("/"));
+    suites.add([cache, pages, "build", phase].join("/"));
+  }
+  const result = {};
+  for (const suite of [...suites].sort()) {
+    const [cache, pages, axis, fixed] = suite.split("/");
+    const [from, to] = axis === "revision" ? [fixed + "/before", fixed + "/after"]
+      : ["dev/" + fixed, "optimized/" + fixed];
+    const rows = {};
+    for (const workload of workloads) {
+      const prefix = [workload, cache, pages].join("/") + "/";
+      const a = groups[prefix + from], b = groups[prefix + to];
+      const gaps = [];
+      for (const [label, group] of [[from, a], [to, b]]) {
+        if (!group) {
+          gaps.push(label + " missing");
+          continue;
+        }
+        for (const key of ["missingLaunches", "short", "capped", "missingWarmSwitches", "missingInputs"]) {
+          if (group[key]) gaps.push(label + " " + key + "=" + group[key]);
+        }
+      }
+      if (a && b && a.launches !== b.launches) gaps.push("unequal launch counts");
+      if (gaps.length) {
+        rows[workload] = {gaps};
+        continue;
+      }
+      const changes = {};
+      for (const section of ["perLaunch", "timingsMs", "resources"]) {
+        changes[section] = {};
+        for (const [key, left] of Object.entries(a[section])) {
+          const right = b[section][key];
+          if (!left || !right || (section === "perLaunch" &&
+              (left.count !== a.launches || right.count !== b.launches))) {
+            changes[section][key] = null;
+            continue;
+          }
+          const stats = {};
+          for (const metric of ["median", "p95", "worst"]) {
+            const baseline = left[metric], candidate = right[metric];
+            const delta = candidate - baseline;
+            stats[metric] = {baseline, candidate, delta: round(delta),
+              percent: baseline === 0 ? null : round(100 * delta / baseline)};
+          }
+          changes[section][key] = {counts: [left.count, right.count], ...stats};
+        }
+      }
+      rows[workload] = {gaps, launchesPerSide: a.launches, changes,
+        candidateWarmSwitchP95Under50ms: b.warmSwitchP95Under50ms};
+    }
+    result[suite] = {from, to, rows};
+  }
+  return result;
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    console.log(JSON.stringify(report(JSON.parse(readFileSync(0, "utf8"))), null, 2));
+    const summarizeRuns = process.argv.includes("--compare") ? compare : report;
+    console.log(JSON.stringify(summarizeRuns(JSON.parse(readFileSync(0, "utf8"))), null, 2));
   } catch {
     console.error("Expected labelled startup runs on stdin. See scripts/performance.md.");
     process.exitCode = 1;

@@ -112,7 +112,7 @@ fn pack_profile(dir: &Path, name: &str) -> Result<Vec<u8>, String> {
             options,
         )?;
         for name in profiles::PROFILE_FILES {
-            let path = dir.join(name);
+            let path = crate::replica::freshest(dir, name);
             if !path.is_file() {
                 continue;
             }

@@ -2191,6 +2191,10 @@ export type SyncStatus = {
   saveError: boolean;
   /** The Default profile chooses the folder. Other profiles follow it. */
   editable: boolean;
+  /** When the sync folder was last checked, to the minute. */
+  syncedAt: number | null;
+  /** Files with changes that have not been copied yet. */
+  waiting: number;
 };
 
 export type SyncConflict = {

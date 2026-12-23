@@ -657,7 +657,7 @@ fn snapshot_processes(rows: &mut Vec<ProcessRow>) -> bool {
     true
 }
 
-fn working_set(pid: u32) -> u64 {
+pub(crate) fn working_set(pid: u32) -> u64 {
     const ACCESS: u32 = 0x1000 | 0x0010;
     let handle = unsafe { OpenProcess(ACCESS, 0, pid) };
     if invalid_handle(handle) {

@@ -2153,6 +2153,10 @@ export function syncStatus() {
   return invoke<SyncStatus>("sync_status");
 }
 
+export function syncNow() {
+  return invoke<SyncStatus>("sync_now");
+}
+
 export function createSyncFolder(path: string) {
   return invoke<SyncStatus>("create_sync_folder", { path });
 }

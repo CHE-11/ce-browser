@@ -160,7 +160,9 @@ Windows desktop browser built on Tauri 2 and WebView2. Each tab is its own page 
 - Profile icon, Start menu item, and taskbar pin
 - Encrypted export and import of a profile as one file; cookies stay on this computer
 - Optional sync folder for profile JSON; cookies, logins, and the WebView2 profile stay in local app data
-- Sync conflict viewer to keep this computer's copy, keep the other copy, or merge when both machines edited bookmarks, history, or settings
+- The browser works from a local copy and updates the sync folder in the background, so a busy cloud client does not slow browsing
+- Bookmarks, history, settings, and boards changed on two computers are merged, and a damaged file in the sync folder is replaced with this computer's copy
+- Sync conflict viewer for extra copies the cloud provider made: keep this computer's copy, keep the other copy, or merge
 - Older data layouts migrate into the current profile folders on startup
 
 ## Extensions

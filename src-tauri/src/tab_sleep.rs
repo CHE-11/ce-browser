@@ -23,7 +23,7 @@ pub fn init(app: &AppHandle) {
             if crate::system::saver_active(&app) || ticks.is_multiple_of(SLEEP_EVERY) {
                 tabs::wake_pinned(&app);
                 for id in tabs::sleep_candidates(&app) {
-                    if !playing_media(&app, id) {
+                    if media_idle(&app, id) {
                         let _ = tabs::sleep_tab(&app, id);
                     }
                 }
@@ -34,19 +34,23 @@ pub fn init(app: &AppHandle) {
     });
 }
 
-/// The page has a video or audio element that is still playing, muted or between sounds.
-/// Suspending it mid-playback leaves the sound running and the picture frozen when it is shown.
-fn playing_media(app: &AppHandle, id: u32) -> bool {
+/// A busy WebView2 renderer can time out during a media probe. Retry on the
+/// next sweep instead of freezing a video that might still be playing.
+fn media_idle(app: &AppHandle, id: u32) -> bool {
     let Some(webview) = tabs::page_view(app, id) else {
         return false;
     };
-    webview2::evaluate(
+    let result = webview2::evaluate(
         &webview,
         r#"(function(){function busy(doc,depth){if(!doc||depth>4)return false;try{var media=doc.querySelectorAll("video,audio");for(var i=0;i<media.length;i++){if(!media[i].paused&&!media[i].ended)return true}var frames=doc.querySelectorAll("iframe,frame");for(var n=0;n<frames.length;n++){try{if(busy(frames[n].contentDocument,depth+1))return true}catch(e){}}}catch(e){}return false}return busy(document,0)})()"#,
         Duration::from_secs(2),
         "Couldn't read the page.",
-    )
-    .is_ok_and(|value| value.as_bool() == Some(true))
+    );
+    confirmed_idle(result)
+}
+
+fn confirmed_idle(result: Result<serde_json::Value, String>) -> bool {
+    matches!(result, Ok(serde_json::Value::Bool(false)))
 }
 
 fn refresh_due(app: &AppHandle) {
@@ -69,5 +73,19 @@ fn refresh_due(app: &AppHandle) {
             }
         }
         let _ = tabs::reload(app, id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::confirmed_idle;
+    use serde_json::json;
+
+    #[test]
+    fn automatic_sleep_requires_an_explicit_idle_media_result() {
+        assert!(confirmed_idle(Ok(json!(false))));
+        assert!(!confirmed_idle(Ok(json!(true))));
+        assert!(!confirmed_idle(Ok(json!(null))));
+        assert!(!confirmed_idle(Err("timeout".into())));
     }
 }

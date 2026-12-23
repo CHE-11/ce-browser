@@ -1597,6 +1597,45 @@ mod tests {
     };
 
     #[test]
+    fn interrupted_downloads_reopen_with_only_valid_resume_candidates() {
+        let root = crate::files::test_dir("download-recovery");
+        let partial = root.join("partial.bin");
+        std::fs::write(&partial, b"test").unwrap();
+        let history = root.join("downloads.json");
+        let item = DownloadItem {
+            state: super::IN_PROGRESS.into(),
+            path: partial.to_string_lossy().into_owned(),
+            accelerated: true,
+            total_bytes: Some(16),
+            received_bytes: 4,
+            ..Default::default()
+        };
+        let mut paused = item.clone();
+        paused.state = super::PAUSED.into();
+        let mut missing = item.clone();
+        missing.path = root.join("missing.bin").to_string_lossy().into_owned();
+        let mut standard = item.clone();
+        standard.accelerated = false;
+        let mut complete = item.clone();
+        complete.state = super::COMPLETED.into();
+        let saved = super::DownloadsFile {
+            items: vec![item, paused, missing, standard, complete],
+        };
+        crate::files::write_json(&history, &saved).unwrap();
+        let mut reopened: super::DownloadsFile = crate::files::read_json(&history);
+        for entry in &mut reopened.items {
+            super::settle_unfinished(entry);
+        }
+        for (index, entry) in reopened.items[..4].iter().enumerate() {
+            assert_eq!(entry.state, super::INTERRUPTED);
+            assert_eq!(entry.can_resume, index < 2);
+            assert_eq!(entry.received_bytes, 4);
+        }
+        assert_eq!(reopened.items[4].state, super::COMPLETED);
+        assert_eq!(std::fs::read(partial).unwrap(), b"test");
+    }
+
+    #[test]
     fn an_older_download_file_still_loads() {
         let item: DownloadItem = serde_json::from_str(
             r#"{"id":1,"url":"https://example.com/a.zip","fileName":"a.zip","path":"a.zip","state":"completed"}"#,

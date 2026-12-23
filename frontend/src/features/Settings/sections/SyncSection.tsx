@@ -12,6 +12,7 @@ import {
   resolveSyncConflict,
   selectSyncFolder,
   showSyncFolder,
+  syncNow,
   syncStatus,
 } from "@/lib/browser-client";
 import { SETTINGS_SECTIONS } from "../settings-sections";
@@ -21,9 +22,20 @@ const section = SETTINGS_SECTIONS.find((item) => item.id === "settings-sync")!;
 
 const FOLDER_LABEL = "Folder location";
 const FOLDER_HINT =
-  "Profiles are stored in this folder. Selecting a folder uses the profiles already in it. Cookies and the download folder stay on this computer.";
+  "Profiles are shared through this folder. The browser works from a copy on this computer and updates the folder in the background. Selecting a folder uses the profiles already in it. Cookies and the download folder stay on this computer.";
 const LOCKED_HINT = "The Default profile chooses the sync folder. This profile uses that folder.";
 const FILES_HINT = "profiles.json and a folder for each profile (Default, then one per profile name)";
+
+function progressText(status: SyncStatus | null) {
+  if (!status?.syncedAt) {
+    return "Not synced yet";
+  }
+  const time = new Date(status.syncedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  if (status.waiting === 0) {
+    return `Up to date at ${time}`;
+  }
+  return `${status.waiting} ${status.waiting === 1 ? "file" : "files"} waiting to sync. Last checked at ${time}`;
+}
 
 function conflictSlug(id: string) {
   return id.replace(/[^a-z0-9]+/gi, "-");
@@ -96,6 +108,7 @@ export function SyncSection({
     "Show in File Explorer",
     settings.syncFolder ? FILES_HINT : "",
     settings.syncFolder ? "Clear" : "",
+    settings.syncFolder ? "Sync now" : "",
     shownError,
     "Conflicts",
     ...edits.flatMap((conflict) => [conflict.label, conflict.summary, "Keep this computer", "Keep the other copy", conflict.canMerge ? "Merge" : ""]),
@@ -166,7 +179,15 @@ export function SyncSection({
         </Button>
       </Row>
       {settings.syncFolder ? (
-        <SyncPath folder={settings.syncFolder} busy={syncWorking} locked={locked} onError={onError} onClear={() => runSync(() => clearSyncFolder())} />
+        <SyncPath
+          folder={settings.syncFolder}
+          progress={progressText(syncState)}
+          busy={syncWorking}
+          locked={locked}
+          onError={onError}
+          onSync={() => runSync(() => syncNow())}
+          onClear={() => runSync(() => clearSyncFolder())}
+        />
       ) : null}
       {shownError ? <SyncError message={shownError} /> : null}
       {settings.syncFolder ? (
@@ -314,7 +335,7 @@ function SyncConflicts({
       </div>
       {conflicts.length === 0 ? (
         <p id="settings-sync-conflicts-empty" className="text-xs text-zinc-500">
-          No conflicts. When two computers change the same bookmarks, history, or settings, both copies show up here.
+          No conflicts. Changes from two computers are merged. A copy your cloud provider could not combine shows up here.
         </p>
       ) : (
         conflicts.map((conflict) => {
@@ -365,18 +386,22 @@ function SyncConflicts({
 
 function SyncPath({
   folder,
+  progress,
   busy,
   locked,
   onError,
+  onSync,
   onClear,
 }: {
   folder: string;
+  progress: string;
   busy: boolean;
   locked: boolean;
   onError: (message: string | null) => void;
+  onSync: () => void;
   onClear: () => void;
 }) {
-  const visible = useSettingVisible(folder, "Show in File Explorer", FILES_HINT, "Clear");
+  const visible = useSettingVisible(folder, "Show in File Explorer", FILES_HINT, "Sync now", "Clear");
   if (!visible) {
     return null;
   }
@@ -395,10 +420,18 @@ function SyncPath({
         <div id="settings-sync-path-files" className="mt-1 text-xs text-zinc-500">
           {FILES_HINT}
         </div>
+        <div id="settings-sync-path-progress" className="mt-1 text-xs text-zinc-400">
+          {progress}
+        </div>
       </div>
-      <Button id="settings-sync-clear" size="sm" variant="ghost" disabled={busy || locked} onClick={onClear}>
-        Clear
-      </Button>
+      <div id="settings-sync-path-actions" className="flex shrink-0 items-center gap-2">
+        <Button id="settings-sync-now" size="sm" disabled={busy} onClick={onSync}>
+          Sync now
+        </Button>
+        <Button id="settings-sync-clear" size="sm" variant="ghost" disabled={busy || locked} onClick={onClear}>
+          Clear
+        </Button>
+      </div>
     </div>
   );
 }

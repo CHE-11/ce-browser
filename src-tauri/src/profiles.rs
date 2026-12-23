@@ -958,7 +958,7 @@ fn copy_part_files(from: &Path, to: &Path, parts: &[&PartSpec]) -> Result<(), St
             crate::extract::copy_legacy_index(from, to)?;
         }
         for name in part.files {
-            let source = from.join(name);
+            let source = crate::replica::freshest(from, name);
             if source.is_file() {
                 copy_file(&source, &to.join(name))?;
             }
@@ -1000,7 +1000,7 @@ fn write_settings_slice(from: &Path, to: &Path, parts: &[&PartSpec]) -> Result<(
     if keys.is_empty() && extras.is_empty() {
         return Ok(());
     }
-    let source = read_settings_object(&from.join("settings.json"))?;
+    let source = read_settings_object(&crate::replica::freshest(from, "settings.json"))?;
     let mut dest_obj = serde_json::Map::new();
     for key in keys {
         if let Some(value) = source.get(key).cloned().or_else(|| {
@@ -1269,6 +1269,7 @@ pub fn delete(app: &AppHandle, id: &str) -> Result<Vec<ProfileInfo>, String> {
             let _ = fs::remove_file(path);
         }
     }
+    crate::replica::forget(app, id);
     file.profiles.remove(index);
     save(app, &file)?;
     Ok(list(app))

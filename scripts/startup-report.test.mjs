@@ -1,12 +1,48 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { report } from "./startup-report.mjs";
+import { compare, report } from "./startup-report.mjs";
 
 const launch = {
   workload: "full", cache: "cold", pages: "local", build: "dev", phase: "after",
   trace: [[0, "launch", 0], [300000, "window", 0], [60000000, "ui_queue", 1000]],
 };
 const summarize = run => Object.values(report([run]))[0];
+
+function captures(build, phase, ms, overrides = {}) {
+  return Array.from({length: 10}, (_, i) => ({
+    ...launch, build, phase, ...overrides,
+    trace: [...launch.trace, ...Array.from({length: 10}, (_, j) => [
+      [1000000 * (j + 1), "switch_warm", ms * 1000 + i],
+      [1000000 * (j + 1), "input_sample_us", 0],
+    ]).flat()],
+  }));
+}
+
+test("comparison keeps build and revision effects separate across all eight workloads", () => {
+  const matrix = compare([...captures("dev", "after", 20), ...captures("optimized", "after", 40),
+    ...captures("optimized", "before", 50)]);
+  const revision = matrix["cold/local/revision/optimized"].rows;
+  assert.equal(Object.keys(revision).length, 8);
+  assert.equal(revision.empty.gaps.length, 2);
+  assert.equal(revision.full.changes.timingsMs.switch_warm.p95.delta, -10);
+  assert.equal(revision.full.candidateWarmSwitchP95Under50ms, true);
+  assert.equal(revision.full.changes.timingsMs.input_sample.p95.percent, null);
+  assert.equal(revision.full.changes.resources.cpuOneCorePercent, null);
+  assert.equal(matrix["cold/local/build/after"].rows.full.changes.timingsMs.switch_warm.p95.delta, 20);
+});
+
+test("incomplete, unbalanced and mismatched groups cannot produce comparisons", () => {
+  const before = captures("optimized", "before", 50);
+  const after = captures("optimized", "after", 40);
+  for (const other of [after.slice(1), [...after, after[0]], after.map(run => ({...run, cache:"warm"})),
+    after.map(run => ({...run, pages:"web"})), after.map(run => ({...run, workload:"combined"})),
+    after.map(run => ({...run, trace:run.trace.filter(([, name]) => name !== "ui_queue")})),
+    after.map(run => ({...run, trace:run.trace.filter(([, name]) => name !== "input_sample_us")}))]) {
+    const row = compare([...before, ...other])["cold/local/revision/optimized"].rows.full;
+    assert.ok(row.gaps.length);
+    assert.equal(row.changes, undefined);
+  }
+});
 
 test("builds, revisions, workloads, cache states and page sources stay separate", () => {
   const runs = [launch, { ...launch, cache: "warm" }, { ...launch, build: "optimized" },

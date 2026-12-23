@@ -11,7 +11,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter};
 
-use crate::{bookmarks, file_lock, files, history, history_index, paths, profiles, settings};
+use crate::{bookmarks, file_lock, files, history, history_index, paths, profiles, replica, settings};
 
 const WATCHED: &[&str] = &[
     "bookmarks.json",
@@ -41,14 +41,14 @@ pub struct SyncConflict {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct SyncStamp {
-    revision: u64,
-    machine_id: String,
-    base_revision: u64,
+pub(crate) struct SyncStamp {
+    pub revision: u64,
+    pub machine_id: String,
+    pub base_revision: u64,
     /// When this computer wrote the file. A shared folder's revision counters diverge, so a
     /// later edit from the other computer is recognized by this time.
     #[serde(default)]
-    written_at: u64,
+    pub written_at: u64,
 }
 
 impl Default for SyncStamp {
@@ -73,15 +73,6 @@ struct LedgerRow {
     written_at: u64,
     #[serde(default)]
     inflight: bool,
-}
-
-/// What `store` did with the shared file.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SyncWrite {
-    /// The file now contains this save.
-    Stored,
-    /// A newer copy from the other computer was kept. Read the file back.
-    KeptDisk,
 }
 
 #[derive(Clone, Serialize, Deserialize, Default)]
@@ -200,10 +191,14 @@ pub fn rebase(app: &AppHandle) {
     publish(app, &[]);
 }
 
-/// Writes a watched profile file, or folds this save onto a newer copy from the other computer.
-pub fn store(app: &AppHandle, path: &Path, value: &impl Serialize) -> Result<SyncWrite, String> {
+/// Writes a profile file. With a sync folder set, the open profile's files are local copies and
+/// the sync thread uploads them. Only the profile list is still written to the sync folder here.
+pub fn store(app: &AppHandle, path: &Path, value: &impl Serialize) -> Result<(), String> {
+    if let Some(result) = replica::store(path, value) {
+        return result;
+    }
     let Some(key) = relative_key(app, path) else {
-        return files::write_json(path, value).map(|_| SyncWrite::Stored);
+        return files::write_json(path, value);
     };
     let content = content_of(value)?;
     let new_hash = content_hash(&content);
@@ -214,39 +209,19 @@ pub fn store(app: &AppHandle, path: &Path, value: &impl Serialize) -> Result<Syn
     let mut conflicts = load_conflicts(app);
     let disk = read_doc_checked(path)?;
 
-    let settings_file = key.ends_with("settings.json");
-    if syncing && settings_file && disk.is_none() && ledger.files.contains_key(&key) {
-        return Err("Synced settings are unavailable. Retry when the file is readable.".into());
-    }
     if let Some(index) = conflicts
         .items
         .iter()
         .position(|item| item.path == key && item.cloud.is_empty())
     {
         if syncing {
-            if settings_file && let Some(disk) = &disk {
-                let base = conflicts.items[index].base.clone();
-                conflicts.items.remove(index);
-                save_conflicts(app, &conflicts)?;
-                publish(app, &conflicts.items);
-                return finish_merge(
-                    app,
-                    path,
-                    &key,
-                    &content,
-                    disk,
-                    &base,
-                    &mut ledger,
-                    &machine,
-                );
-            }
             if let Some(item) = conflicts.items.get_mut(index) {
                 item.ours = content;
                 item.time = now_ms();
             }
             save_conflicts(app, &conflicts)?;
             publish(app, &conflicts.items);
-            return Ok(SyncWrite::Stored);
+            return Ok(());
         }
         conflicts
             .items
@@ -271,7 +246,7 @@ pub fn store(app: &AppHandle, path: &Path, value: &impl Serialize) -> Result<Syn
         pending().retain(|item| item != &key);
         save_conflicts(app, &conflicts)?;
         publish(app, &conflicts.items);
-        return Ok(SyncWrite::Stored);
+        return Ok(());
     }
 
     let disk_hash = disk.as_ref().map(|doc| content_hash(&doc.content));
@@ -280,32 +255,11 @@ pub fn store(app: &AppHandle, path: &Path, value: &impl Serialize) -> Result<Syn
             ledger.files.insert(key, row_from(&disk, &machine));
             let _ = save_ledger(app, &ledger);
         }
-        return Ok(SyncWrite::Stored);
+        return Ok(());
     }
 
     let row = ledger.files.get(&key).cloned();
     let disk_rev = disk.as_ref().map(|doc| doc.stamp.revision).unwrap_or(0);
-    let newer_disk = disk.as_ref().is_some_and(|disk| {
-        disk.stamp.revision > row.as_ref().map(|row| row.revision).unwrap_or(0)
-            || row.as_ref().is_some_and(|row| remote_is_newer(disk, row))
-    });
-    if syncing
-        && settings_file
-        && newer_disk
-        && let Some(disk) = &disk
-    {
-        let base = read_base_value(app, &key).unwrap_or_else(|| disk.content.clone());
-        return finish_merge(
-            app,
-            path,
-            &key,
-            &content,
-            disk,
-            &base,
-            &mut ledger,
-            &machine,
-        );
-    }
     let diverged = syncing
         && disk.is_some()
         && match &row {
@@ -326,7 +280,7 @@ pub fn store(app: &AppHandle, path: &Path, value: &impl Serialize) -> Result<Syn
         )?;
         save_conflicts(app, &conflicts)?;
         publish(app, &conflicts.items);
-        return Ok(SyncWrite::Stored);
+        return Ok(());
     }
 
     let parent = row.as_ref().map(|row| row.revision).unwrap_or(disk_rev);
@@ -350,63 +304,7 @@ pub fn store(app: &AppHandle, path: &Path, value: &impl Serialize) -> Result<Syn
         },
     );
     save_ledger(app, &ledger)?;
-    Ok(SyncWrite::Stored)
-}
-
-/// Folds this computer's edits onto a newer shared file. Fields it did not change, including
-/// theme, stay as the other computer wrote them.
-fn finish_merge(
-    app: &AppHandle,
-    path: &Path,
-    key: &str,
-    content: &Value,
-    disk: &DiskDoc,
-    base: &Value,
-    ledger: &mut LedgerFile,
-    machine: &str,
-) -> Result<SyncWrite, String> {
-    if shared_eq(content, base) {
-        ledger
-            .files
-            .insert(key.to_string(), row_from(disk, machine));
-        save_ledger(app, ledger)?;
-        return Ok(SyncWrite::KeptDisk);
-    }
-    let mut merged = disk.content.clone();
-    overlay_shared_edits(base, content, &mut merged);
-    copy_machine_local(content, &mut merged);
-    if shared_eq(&merged, &disk.content) {
-        ledger
-            .files
-            .insert(key.to_string(), row_from(disk, machine));
-        save_ledger(app, ledger)?;
-        return Ok(SyncWrite::KeptDisk);
-    }
-    let parent = disk
-        .stamp
-        .revision
-        .max(ledger.files.get(key).map(|row| row.revision).unwrap_or(0));
-    let stamp = SyncStamp {
-        revision: parent.saturating_add(1).max(1),
-        machine_id: machine.to_string(),
-        base_revision: disk.stamp.revision,
-        written_at: now_ms(),
-    };
-    let bytes = write_stamped(path, &merged, &stamp)?;
-    save_base(app, key, &bytes);
-    ledger.files.insert(
-        key.to_string(),
-        LedgerRow {
-            hash: content_hash(&merged),
-            revision: stamp.revision,
-            machine_id: stamp.machine_id,
-            base_revision: stamp.base_revision,
-            written_at: stamp.written_at,
-            inflight: false,
-        },
-    );
-    save_ledger(app, ledger)?;
-    Ok(SyncWrite::Stored)
+    Ok(())
 }
 
 fn hold(
@@ -453,6 +351,9 @@ fn hold(
 /// edit is still what this window shows.
 /// Reads a profile file. While a conflict is open, this returns the copy this computer is keeping.
 pub fn read_json<T: DeserializeOwned + Default>(app: &AppHandle, path: &Path) -> T {
+    if let Some(value) = replica::read_json(path) {
+        return value;
+    }
     if let Some(value) = local_document(app, path)
         && let Ok(parsed) = serde_json::from_value(value)
     {
@@ -464,6 +365,9 @@ pub fn read_json<T: DeserializeOwned + Default>(app: &AppHandle, path: &Path) ->
 /// Only use a snapshot belonging to a tracked file in the current ledger.
 /// Rebase replaces the ledger but can leave older snapshots on disk.
 pub fn settings_base(app: &AppHandle, path: &Path) -> Option<Option<Value>> {
+    if let Some(base) = replica::base_value(path) {
+        return Some(base);
+    }
     let key = relative_key(app, path)?;
     let _guard = gate();
     load_ledger(app).files.contains_key(&key).then(|| read_base_value(app, &key))
@@ -477,6 +381,36 @@ pub fn local_document(app: &AppHandle, path: &Path) -> Option<Value> {
         .into_iter()
         .find(|item| item.path == key && item.cloud.is_empty())
         .map(|item| item.ours)
+}
+
+/// Edits an earlier version kept aside for this profile, as (file name, this computer's copy,
+/// base). The live copy takes them over.
+pub(crate) fn held_edits(app: &AppHandle, folder: &str) -> Vec<(String, Value, Value)> {
+    let _guard = gate();
+    load_conflicts(app)
+        .items
+        .into_iter()
+        .filter(|item| item.cloud.is_empty())
+        .filter_map(|item| {
+            let (dir, name) = item.path.rsplit_once('/')?;
+            (dir == folder).then(|| (name.to_string(), item.ours, item.base))
+        })
+        .collect()
+}
+
+pub(crate) fn forget_held(app: &AppHandle, key: &str) {
+    let _guard = gate();
+    let mut conflicts = load_conflicts(app);
+    conflicts
+        .items
+        .retain(|item| item.path != key || !item.cloud.is_empty());
+    let _ = save_conflicts(app, &conflicts);
+}
+
+/// Last good copy an earlier version kept of a file in the sync folder.
+pub(crate) fn earlier_base(app: &AppHandle, key: &str) -> Option<Value> {
+    let _guard = gate();
+    read_base_value(app, key)
 }
 
 pub fn list(app: &AppHandle) -> Vec<SyncConflict> {
@@ -554,53 +488,6 @@ pub fn scan(app: &AppHandle) {
         watch.invalidate(&path);
         if conflicted {
             if let Some(disk) = read_doc(&path) {
-                let row = ledger.files.get(&key).cloned();
-                let newer = row.as_ref().is_some_and(|row| {
-                    disk.stamp.revision > row.revision || remote_is_newer(&disk, row)
-                });
-                if newer && key.ends_with("settings.json") {
-                    if let Some(index) = conflicts
-                        .items
-                        .iter()
-                        .position(|item| item.path == key && item.cloud.is_empty())
-                    {
-                        let item = conflicts.items.remove(index);
-                        let mut merged = disk.content.clone();
-                        overlay_shared_edits(&item.base, &item.ours, &mut merged);
-                        copy_machine_local(&item.ours, &mut merged);
-                        if shared_eq(&merged, &disk.content) {
-                            ledger.files.insert(key.clone(), row_from(&disk, &machine));
-                        } else {
-                            let parent = disk
-                                .stamp
-                                .revision
-                                .max(row.as_ref().map(|row| row.revision).unwrap_or(0));
-                            let stamp = SyncStamp {
-                                revision: parent.saturating_add(1).max(1),
-                                machine_id: machine.clone(),
-                                base_revision: disk.stamp.revision,
-                                written_at: now_ms(),
-                            };
-                            if let Ok(bytes) = write_stamped(&path, &merged, &stamp) {
-                                save_base(app, &key, &bytes);
-                                if let Some(written) = read_doc(&path) {
-                                    ledger
-                                        .files
-                                        .insert(key.clone(), row_from(&written, &machine));
-                                }
-                            }
-                        }
-                        if let Some(slot) = ledger.files.get_mut(&key) {
-                            slot.inflight = true;
-                        }
-                        let mut waiting = pending();
-                        if !waiting.iter().any(|item| item == &key) {
-                            waiting.push(key.clone());
-                        }
-                        changed = true;
-                        continue;
-                    }
-                }
                 if let Some(item) = conflicts
                     .items
                     .iter_mut()
@@ -668,9 +555,7 @@ pub fn scan(app: &AppHandle) {
             }
             continue;
         }
-        if disk.stamp.revision > row.revision
-            || (key.ends_with("settings.json") && remote_is_newer(&disk, &row))
-        {
+        if disk.stamp.revision > row.revision {
             if let Some(slot) = ledger.files.get_mut(&key) {
                 slot.inflight = true;
             }
@@ -756,16 +641,7 @@ pub fn apply_pending(app: &AppHandle) {
             finish_reload(app, &key, true);
             continue;
         }
-        if key.ends_with("settings.json") {
-            if relative_key(app, &paths::data_file(app, "settings.json")).as_ref() == Some(&key)
-                && settings::reload(app).is_err()
-            {
-                // Keep the change pending. A later scan must retry this revision.
-                continue;
-            }
-        } else {
-            reload_document(app, &key);
-        }
+        reload_document(app, &key);
         let conflicted = {
             let _guard = gate();
             load_conflicts(app)
@@ -774,9 +650,6 @@ pub fn apply_pending(app: &AppHandle) {
                 .any(|item| item.path == key && item.cloud.is_empty())
         };
         finish_reload(app, &key, conflicted);
-        if !conflicted && key.ends_with("extensions.json") {
-            let _ = crate::extensions::sync_on_startup(app);
-        }
     }
 }
 
@@ -1044,7 +917,9 @@ fn copy_file_onto(from: &Path, to: &Path) -> Result<(), String> {
 
 fn reload_document(app: &AppHandle, relative: &str) {
     match file_name(relative) {
-        "history.json" => history::reload(app),
+        "history.json" => {
+            history::reload(app);
+        }
         "bookmarks.json" => bookmarks::reload(app),
         "settings.json" => { let _ = settings::reload(app); }
         "extensions.json" => crate::extensions::adopt_saved(app),
@@ -1439,31 +1314,11 @@ fn relative_key(app: &AppHandle, path: &Path) -> Option<String> {
     Some(relative.to_string_lossy().replace('\\', "/"))
 }
 
+/// The profile list is the one file every profile process writes in the sync folder. Files inside
+/// a profile belong to the process that has it open, through `replica`.
 fn watched_paths(app: &AppHandle) -> Vec<PathBuf> {
-    let root = paths::data_root(app);
-    let mut paths = Vec::new();
-    let registry = root.join("profiles.json");
-    if registry.is_file() {
-        paths.push(registry);
-    }
-    let Ok(entries) = fs::read_dir(&root) else {
-        return paths;
-    };
-    for entry in entries.flatten() {
-        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            continue;
-        }
-        for name in WATCHED {
-            if *name == "profiles.json" {
-                continue;
-            }
-            let path = entry.path().join(name);
-            if path.is_file() {
-                paths.push(path);
-            }
-        }
-    }
-    paths
+    let registry = paths::data_root(app).join("profiles.json");
+    registry.is_file().then_some(registry).into_iter().collect()
 }
 
 fn cloud_copies(root: &Path) -> Vec<(String, String)> {
@@ -1811,12 +1666,12 @@ fn shared_value(value: &Value) -> Value {
     value
 }
 
-fn shared_eq(left: &Value, right: &Value) -> bool {
+pub(crate) fn shared_eq(left: &Value, right: &Value) -> bool {
     shared_value(left) == shared_value(right)
 }
 
 /// Copies fields `edited` changed after `base` onto `onto`. Machine-local fields stay put.
-fn overlay_shared_edits(base: &Value, edited: &Value, onto: &mut Value) {
+pub(crate) fn overlay_shared_edits(base: &Value, edited: &Value, onto: &mut Value) {
     let (Some(base), Some(edited), Some(onto)) =
         (base.as_object(), edited.as_object(), onto.as_object_mut())
     else {
@@ -1832,7 +1687,7 @@ fn overlay_shared_edits(base: &Value, edited: &Value, onto: &mut Value) {
     }
 }
 
-fn copy_machine_local(from: &Value, onto: &mut Value) {
+pub(crate) fn copy_machine_local(from: &Value, onto: &mut Value) {
     let (Some(from), Some(onto)) = (from.as_object(), onto.as_object_mut()) else {
         return;
     };
@@ -2017,7 +1872,7 @@ fn read_base_value(app: &AppHandle, key: &str) -> Option<Value> {
     Some(value)
 }
 
-fn machine_id(app: &AppHandle) -> String {
+pub(crate) fn machine_id(app: &AppHandle) -> String {
     let path = paths::root_data_dir(app).join("machine-id.json");
     let _lock = file_lock::lock(&path);
     if let Ok(text) = fs::read_to_string(&path)

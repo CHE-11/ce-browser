@@ -46,6 +46,7 @@ mod ocr;
 mod page_dialogs;
 mod page_errors;
 mod panel_startup;
+mod replica;
 mod restore_queue;
 mod page_menu;
 mod page_rules;
@@ -75,6 +76,7 @@ mod status;
 mod storage;
 mod sync;
 mod sync_conflicts;
+mod sync_merge;
 mod sync_watch;
 mod system;
 mod tab_sleep;
@@ -2588,8 +2590,13 @@ fn sync_status(app: AppHandle) -> SyncStatus {
 }
 
 #[tauri::command]
-fn list_sync_conflicts(app: AppHandle) -> Vec<sync_conflicts::SyncConflict> {
-    sync_conflicts::list(&app)
+async fn list_sync_conflicts(app: AppHandle) -> Result<Vec<sync_conflicts::SyncConflict>, String> {
+    blocking(move || Ok(sync_conflicts::list(&app))).await
+}
+
+#[tauri::command]
+async fn sync_now(app: AppHandle) -> Result<SyncStatus, String> {
+    blocking(move || sync::sync_now(&app)).await
 }
 
 #[tauri::command]
@@ -3025,6 +3032,7 @@ pub fn run() {
                 debug::performance::timed("sync_attach", || sync::attach(&handle));
             }
             debug::performance::timed("init_profiles", || profiles::init(&handle));
+            debug::performance::timed("sync_open", || replica::open(&handle));
             debug::performance::timed("init_force_quit", || force_quit::init(&handle));
             if !tauri::is_dev() && !guest::active() {
                 let moved_from = update::record_exe(&handle);
@@ -3591,6 +3599,7 @@ pub fn run() {
             clear_sync_folder,
             sync_status,
             list_sync_conflicts,
+            sync_now,
             resolve_sync_conflict,
             clean_sync_overlaps,
             export_profile_archive,

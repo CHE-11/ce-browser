@@ -201,6 +201,9 @@ pub struct BookmarkClipboardInfo {
     pub title: String,
 }
 
+/// Held from an edit to its save, so a reload from the sync folder cannot land in between.
+static SAVING: Mutex<()> = Mutex::new(());
+
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn now_ms() -> u64 {
@@ -257,6 +260,7 @@ pub fn init(app: &AppHandle) {
 }
 
 pub fn reload(app: &AppHandle) {
+    let _saving = SAVING.lock().unwrap_or_else(|error| error.into_inner());
     let tree: BookmarkTree = crate::sync_conflicts::read_json(app, &paths::data_file(app, FILE));
     let tree = tree.normalize();
     publish_if_changed(app, tree);
@@ -286,6 +290,7 @@ fn change<T>(
     app: &AppHandle,
     edit: impl FnOnce(&mut BookmarkTree) -> Result<T, String>,
 ) -> Result<T, String> {
+    let _saving = SAVING.lock().unwrap_or_else(|error| error.into_inner());
     let (result, snapshot) = {
         let state = app.state::<Bookmarks>();
         let mut tree = state.0.lock().expect("bookmarks lock");
@@ -300,6 +305,7 @@ fn change<T>(
 
 pub fn replace(app: &AppHandle, tree: BookmarkTree) -> Result<(), String> {
     let tree = tree.normalize();
+    let _saving = SAVING.lock().unwrap_or_else(|error| error.into_inner());
     crate::sync_conflicts::store(app, &paths::data_file(app, FILE), &tree)?;
     publish_if_changed(app, tree);
     Ok(())

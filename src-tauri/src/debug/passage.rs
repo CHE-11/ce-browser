@@ -179,6 +179,61 @@ fn handle(app: &AppHandle, mut request: Request) {
     }
 }
 
+/// Sample only on explicit request. Health is polled frequently during startup.
+fn tree_usage(app: &AppHandle) -> Result<Value, String> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    use windows::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    let mut roles = webview2::process_roles(&webview_of(app, "ui")?);
+    roles.insert(std::process::id(), "host");
+    let mut by_role = std::collections::BTreeMap::new();
+    let mut ids = vec![std::process::id()];
+    for (pid, name) in crate::status::child_processes() {
+        if name.eq_ignore_ascii_case("msedgewebview2.exe") {
+            ids.push(pid);
+        }
+    }
+    if ids.len() == 1 {
+        return Err("No WebView2 descendants found.".into());
+    }
+    ids.sort_unstable();
+    let mut membership = DefaultHasher::new();
+    let mut cpu_ticks = 0u64;
+    let mut bytes = 0u64;
+    let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+    for &pid in &ids {
+        let [mut created, mut exited, mut kernel, mut user] = [FILETIME::default(); 4];
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+                .map_err(|_| "Incomplete WebView2 process sample.")?;
+            let result = GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user);
+            let _ = CloseHandle(handle);
+            result.map_err(|_| "Incomplete WebView2 CPU sample.")?;
+        }
+        let memory = crate::status::working_set(pid);
+        if memory == 0 || ticks(exited) != 0 {
+            return Err("Process unavailable during sampling.".into());
+        }
+        let role = roles.get(&pid).copied().unwrap_or("unknown");
+        (pid, ticks(created), role).hash(&mut membership);
+        let used = ticks(kernel) + ticks(user);
+        *by_role.entry(role).or_insert(0u64) += used;
+        cpu_ticks += used;
+        bytes += memory;
+    }
+    Ok(json!({
+        "membership": format!("{:016x}", membership.finish()),
+        "webviewProcesses": ids.len() - 1,
+        "uptimeUs": super::performance::uptime_us(),
+        "cpuUs": cpu_ticks / 10,
+        "cpuTicksByRole": by_role,
+        "workingSetBytes": bytes,
+    }))
+}
+
 fn health() -> Value {
     #[cfg(debug_assertions)]
     let metrics = super::performance::snapshot();
@@ -257,6 +312,11 @@ fn tool_list() -> Vec<Value> {
         json!({ "type": "string", "description": "CSS selector. The first match is used." });
     let timeout = json!({ "type": "number", "description": "Seconds to wait. Defaults to 10." });
     let tools = [
+        (
+            "tree_usage",
+            "Aggregate host and WebView2 CPU time and working set. Compare only matching membership.",
+            schema(json!({}), &[]),
+        ),
         (
             "status",
             "Process id, start time, version, profile, data folders and browser windows.",
@@ -505,6 +565,7 @@ fn to_json(value: impl serde::Serialize) -> Result<Value, String> {
 
 fn run(app: &AppHandle, name: &str, args: &Value) -> Result<Output, String> {
     match name {
+        "tree_usage" => Ok(Output::json(tree_usage(app)?)),
         "status" => Ok(Output::json(status(app)?)),
         "webviews" => Ok(Output::json(to_json(webviews::list(app))?)),
         "tabs" => Ok(Output::json(to_json(tabs::snapshot(app))?)),

@@ -451,6 +451,7 @@ pub fn browser_process_exited(app: &AppHandle) {
     crate::panel_startup::log(app, "WebView2 browser process exited");
     let retry = crate::panel_startup::arm(app);
     if !crate::panel_startup::restoring() {
+        crate::history::flush(app);
         let _ = crate::session::save_now(app);
     }
     if retry {

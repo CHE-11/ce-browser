@@ -58,6 +58,7 @@ fn read(app: &AppHandle) -> BoardsSnapshot {
 
 pub fn snapshot(app: &AppHandle) -> BoardsSnapshot {
     let _guard = lock();
+    let _file = files::lock(&store_path(app));
     read(app)
 }
 
@@ -67,6 +68,8 @@ fn change<T>(
 ) -> Result<T, String> {
     let (result, snapshot) = {
         let _guard = lock();
+        // The sync thread also writes this file.
+        let _file = files::lock(&store_path(app));
         let mut snapshot = read(app);
         let result = edit(&mut snapshot)?;
         files::write_json(&store_path(app), &snapshot)?;

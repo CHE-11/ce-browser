@@ -1,5 +1,7 @@
-use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, SyncSender};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
@@ -159,6 +161,28 @@ fn apply_title(items: &mut Vec<HistoryItem>, url: &str, title: &str) -> bool {
     true
 }
 
+/// Tidies a list from a file. Returns it newest first, with the next free id.
+fn cleaned(mut items: Vec<HistoryItem>) -> (Vec<HistoryItem>, u32) {
+    items.retain(|item| tracked(&item.url));
+    for item in &mut items {
+        if item.visit_count == 0 {
+            item.visit_count = 1;
+        }
+        if item.title.trim().is_empty() {
+            item.title = item.url.clone();
+        }
+    }
+    items.sort_by(|left, right| right.last_visited.cmp(&left.last_visited));
+    items.truncate(MAX_ITEMS);
+    let next_id = items
+        .iter()
+        .map(|item| item.id)
+        .max()
+        .unwrap_or(0)
+        .saturating_add(1);
+    (items, next_id)
+}
+
 pub fn init(app: &AppHandle) {
     if crate::guest::active() {
         app.manage(History(Mutex::new(HistoryState {
@@ -169,24 +193,7 @@ pub fn init(app: &AppHandle) {
     }
     crate::sync_conflicts::note(app, &paths::data_file(app, FILE));
     let file: HistoryFile = crate::sync_conflicts::read_json(app, &paths::data_file(app, FILE));
-    let mut items = file.items;
-    items.retain(|item| tracked(&item.url));
-    for item in &mut items {
-        if item.visit_count == 0 {
-            item.visit_count = 1;
-        }
-        if item.title.trim().is_empty() {
-            item.title = item.url.clone();
-        }
-    }
-    items.sort_by(|left, right| right.last_visited.cmp(&left.last_visited));
-    items.truncate(MAX_ITEMS);
-    let next_id = items
-        .iter()
-        .map(|item| item.id)
-        .max()
-        .unwrap_or(0)
-        .saturating_add(1);
+    let (items, next_id) = cleaned(file.items);
     app.manage(History(Mutex::new(HistoryState { items, next_id })));
 }
 
@@ -196,69 +203,86 @@ fn with_state<T>(app: &AppHandle, change: impl FnOnce(&mut HistoryState) -> T) -
     change(&mut guard)
 }
 
-pub fn reload(app: &AppHandle) {
-    let file: HistoryFile = crate::sync_conflicts::read_json(app, &paths::data_file(app, FILE));
-    let mut items = file.items;
-    items.retain(|item| tracked(&item.url));
-    for item in &mut items {
-        if item.visit_count == 0 {
-            item.visit_count = 1;
+/// Set while memory holds a change that is not in the file yet.
+static UNSAVED: AtomicBool = AtomicBool::new(false);
+/// Held while the file and memory are brought in line, in either direction.
+static SAVING: Mutex<()> = Mutex::new(());
+static SAVER: OnceLock<SyncSender<()>> = OnceLock::new();
+/// A page load records the visit and then its title. One write covers both.
+const SAVE_DELAY: Duration = Duration::from_millis(150);
+
+/// False when this computer's own changes could not be saved, so memory was left alone.
+pub fn reload(app: &AppHandle) -> bool {
+    let _saving = SAVING.lock().unwrap_or_else(|error| error.into_inner());
+    for _ in 0..5 {
+        if UNSAVED.swap(false, Ordering::AcqRel) {
+            write(app, &list(app));
         }
-        if item.title.trim().is_empty() {
-            item.title = item.url.clone();
+        let file: HistoryFile = crate::sync_conflicts::read_json(app, &paths::data_file(app, FILE));
+        let (items, next_id) = cleaned(file.items);
+        let loaded = with_state(app, |state| {
+            // A visit since the write above is only in memory. Save it before replacing memory.
+            if UNSAVED.load(Ordering::Acquire) {
+                return false;
+            }
+            state.items = items.clone();
+            state.next_id = next_id;
+            true
+        });
+        if loaded {
+            let _ = app.emit("history-changed", &items);
+            return true;
         }
     }
-    items.sort_by(|left, right| right.last_visited.cmp(&left.last_visited));
-    items.truncate(MAX_ITEMS);
-    let next_id = items
-        .iter()
-        .map(|item| item.id)
-        .max()
-        .unwrap_or(0)
-        .saturating_add(1);
-    with_state(app, |state| {
-        state.items = items.clone();
-        state.next_id = next_id;
-    });
-    let _ = app.emit("history-changed", &items);
+    false
 }
 
 pub fn list(app: &AppHandle) -> Vec<HistoryItem> {
     with_state(app, |state| state.items.clone())
 }
 
+/// Page loads call this on the main thread, so the write happens on another one.
 fn changed(app: &AppHandle) {
+    UNSAVED.store(true, Ordering::Release);
+    let saver = SAVER.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let app = app.clone();
+        std::thread::spawn(move || {
+            while rx.recv().is_ok() {
+                std::thread::sleep(SAVE_DELAY);
+                flush(&app);
+            }
+        });
+        tx
+    });
+    // A full channel already has a save coming that will include this change.
+    let _ = saver.try_send(());
+}
+
+/// Writes changes still waiting for the saver.
+pub fn flush(app: &AppHandle) {
+    let _saving = SAVING.lock().unwrap_or_else(|error| error.into_inner());
+    if !UNSAVED.swap(false, Ordering::AcqRel) {
+        return;
+    }
     let items = list(app);
-    let _ = crate::sync_conflicts::store(
-        app,
-        &paths::data_file(app, FILE),
-        &HistoryFile {
-            items: items.clone(),
-        },
-    );
+    write(app, &items);
     let _ = app.emit("history-changed", &items);
     crate::sync::touch();
 }
 
-/// Replaces this profile's history with the synced list.
-pub fn replace(app: &AppHandle, mut items: Vec<HistoryItem>) -> Result<(), String> {
-    items.retain(|item| tracked(&item.url));
-    for item in &mut items {
-        if item.visit_count == 0 {
-            item.visit_count = 1;
-        }
-        if item.title.trim().is_empty() {
-            item.title = item.url.clone();
-        }
+fn write(app: &AppHandle, items: &[HistoryItem]) {
+    let path = paths::data_file(app, FILE);
+    let file = HistoryFile { items: items.to_vec() };
+    if let Err(error) = crate::sync_conflicts::store(app, &path, &file) {
+        eprintln!("history: {error}");
+        UNSAVED.store(true, Ordering::Release);
     }
-    items.sort_by(|left, right| right.last_visited.cmp(&left.last_visited));
-    items.truncate(MAX_ITEMS);
-    let next_id = items
-        .iter()
-        .map(|item| item.id)
-        .max()
-        .unwrap_or(0)
-        .saturating_add(1);
+}
+
+/// Replaces this profile's history with the synced list.
+pub fn replace(app: &AppHandle, items: Vec<HistoryItem>) -> Result<(), String> {
+    let (items, next_id) = cleaned(items);
     with_state(app, |state| {
         state.items = items;
         state.next_id = next_id;

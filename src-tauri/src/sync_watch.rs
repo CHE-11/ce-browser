@@ -3,10 +3,12 @@ use std::collections::HashMap;
 use std::os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
+
+use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Identity {
     len: u64,
     modified: SystemTime,
@@ -44,18 +46,18 @@ unsafe extern "system" {
     fn WaitForSingleObject(handle: isize, milliseconds: u32) -> u32;
 }
 
-struct Notification(isize);
+pub struct Notification(isize);
 
 impl Notification {
-    fn open(root: &Path) -> Option<Self> {
+    pub fn open(root: &Path, subtree: bool) -> Option<Self> {
         let path: Vec<u16> = root.as_os_str().encode_wide().chain([0]).collect();
         // File names, directory names, size and last write. Drain once per
         // reconciliation tick, coalescing bursts from atomic replacements.
-        let handle = unsafe { FindFirstChangeNotificationW(path.as_ptr(), 1, 1 | 2 | 8 | 16) };
+        let handle = unsafe { FindFirstChangeNotificationW(path.as_ptr(), i32::from(subtree), 1 | 2 | 8 | 16) };
         (handle != -1 && handle != 0).then(|| Self(handle))
     }
 
-    fn changed(&self) -> bool {
+    pub fn changed(&self) -> bool {
         unsafe {
             match WaitForSingleObject(self.0, 0) {
                 258 => false, // WAIT_TIMEOUT
@@ -95,7 +97,7 @@ impl Watch {
         if self.root != root {
             *self = Self {
                 root: root.into(),
-                notify: Notification::open(root),
+                notify: Notification::open(root, true),
                 ..Self::default()
             };
         }
@@ -104,7 +106,7 @@ impl Watch {
             && !self.retry
             && self
                 .last_scan
-                .is_some_and(|t| now.duration_since(t) < Duration::from_secs(5))
+                .is_some_and(|t| now.duration_since(t) < Duration::from_secs(30))
         {
             return false;
         }
@@ -122,11 +124,11 @@ impl Watch {
     }
 
     // Atomic saves in a cloud profile can signal continuously. Check known
-    // documents at once, but discover new paths at most once per poll period.
+    // documents at once, but list every profile folder at most once per poll period.
     pub fn discover(&mut self, now: Instant) -> bool {
         if self
             .discovery
-            .is_some_and(|last| now.duration_since(last) < Duration::from_secs(5))
+            .is_some_and(|last| now.duration_since(last) < Duration::from_secs(30))
         {
             return false;
         }
@@ -239,7 +241,7 @@ mod tests {
         assert!(watch.due(Path::new(""), now));
         assert!(watch.discover(now));
         assert!(!watch.discover(now + Duration::from_secs(1)));
-        assert!(watch.discover(now + Duration::from_secs(5)));
+        assert!(watch.discover(now + Duration::from_secs(30)));
         watch.remember(path, Some(stamp), "a");
         assert!(!watch.due(Path::new(""), now + Duration::from_secs(1)));
         assert!(watch.unchanged(path, Some(stamp), "a"));

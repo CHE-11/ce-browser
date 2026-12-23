@@ -1,5 +1,78 @@
 # Native performance benchmarks
 
+## Idle host and WebView2 usage
+
+After restoration and builds finish, leave the development window undisturbed
+and run `node scripts/idle-tree.mjs` from the repository root. The script takes
+25 samples five seconds apart through Passage on port 1424. The debug-only
+`tree_usage` tool samples the native host and its WebView2 descendants on demand.
+It returns aggregate counters and a membership fingerprint based on process
+IDs, creation times and assigned roles. Ordinary health checks do no extra
+process enumeration. A role change excludes the interval just like a restart.
+
+The sampler verifies that cumulative role CPU ticks sum to the reported
+tree CPU time before calculating each role's mean over the same intervals.
+WebView2 reports browser, GPU, utility and renderer process kinds. For
+renderers, the sampler uses `extensionRenderer` when all observed frames
+belong to extensions, `mixedRenderer` for mixed frames and
+`unassignedRenderer` when it finds no frame sources. A process missing from the WebView2 snapshot is
+`unknown`. The report contains no frame URLs or extension identifiers.
+Workers without frames and injected scripts cannot be isolated this way.
+GPU-process CPU measures processor time spent by that process. Hardware
+GPU utilization requires separate GPU counters.
+
+CPU is expressed as a percentage of one logical core. The mean weights
+intervals by duration. Median, nearest-rank p95 and maximum describe individual
+intervals. An incomplete sample fails the run. A membership change excludes
+the affected interval from CPU statistics. Repeat a run with exclusions to
+obtain uninterrupted coverage. Processes that start and exit between samples
+can escape observation. Summed working sets can count shared pages repeatedly.
+Keep these idle results separate from startup traces and host-only CPU.
+
+Run Dev 173 recorded 120.60 seconds across 24 valid intervals, with ten
+WebView2 descendants and zero exclusions. Host plus WebView2 CPU averaged
+38.47% of one logical core (37.37% median, 47.61% p95, 48.90% maximum).
+Summed working sets ranged from 940.58 to 945.32 MiB. This existing
+development session had uncontrolled page and extension activity. The
+sample cannot attribute CPU to a specific page, worker or graphics process
+or establish a production startup bottleneck.
+
+After the role counters were added, a separate Run Dev 173 capture covered
+120.63 seconds with ten WebView2 descendants and all 24 intervals accepted.
+The tree averaged 37.43% of one core (36.06% median, 48.21% p95, 50.03%
+maximum). Summed working sets ranged from 945.38 to 950.86 MiB.
+
+| Role | Mean CPU as percent of one logical core |
+|---|---:|
+| GPU process | 22.95 |
+| Renderers | 11.42 |
+| Native host | 2.19 |
+| Browser | 0.75 |
+| Utility | 0.12 |
+| Unknown | 0.00 |
+
+No separate extension renderer was identified. GPU-process and renderer CPU
+accounted for about 92% of this sample. The earlier aggregate capture has
+no role breakdown. Treat these as two observations of a development session.
+For attribution, compare a static local page against the same page with
+continuous painting in an isolated profile and collect GPU engine utilization
+alongside CPU and frame delays.
+
+## Playback protection
+
+With the native development app running on the default Passage port (1424),
+run `node scripts/check-media-sleep.mjs` from the repository root. It extracts
+the playback predicate from `src-tauri/src/tab_sleep.rs` and runs it in the UI
+webview against a muted canvas stream in a temporary, same-origin frame.
+The video clock must advance on play and resume. The predicate must detect
+playback both directly and from the parent frame and report idle before play,
+after pause and after removal. The fixture stops its tracks and removes the frame.
+
+This checks the JavaScript predicate only. A separate background-tab test
+must cover the native sweep, controller suspension and cross-origin players.
+
+## Benchmark setup
+
 Run these PowerShell commands from the repository root on Windows after **Run Dev** reports `passage: listening`. Leave the native window visible, finish any builds first and run one workload at a time. Use the same display, power mode and build for comparisons.
 
 ## Isolated guest
@@ -339,3 +412,34 @@ for zero full reads of clean documents between integrity checks. Report
 misses and compare launch and sustained idle figures against matching
 baselines. No production or competing-browser speed claim follows from the
 microbenchmarks alone.
+
+### Compare matched captures
+
+Use the same array of labelled runs as the offline report. For example,
+with the array in `$runs`, run the following command.
+
+```powershell
+ConvertTo-Json -InputObject @($runs) -Depth 8 -Compress | node scripts/startup-report.mjs --compare
+```
+
+Each suite lists all eight workloads. A `revision` suite compares before
+and after with the build fixed. A `build` suite compares dev and optimized
+with the revision fixed. The report never combines different cache states,
+page sources or workloads. Use one machine, power plan, WebView2 version,
+extension inventory and fixture version per input array. The labels alone
+cannot verify that those conditions match.
+
+Inspect `gaps` first. A comparison requires equal launch counts, at least
+ten launches on each side, no short or capped traces, and at least 100
+warm activations and 100 UI input samples per side. The same minimum is
+used for warm-cache suites. Rows without enough evidence list the gaps
+instead of producing a delta. The regular report still shows the individual
+measurements, including startup-only runs.
+
+For each available median, p95 and worst value, `delta` is the candidate
+minus the baseline in the original report units. Negative latency deltas
+mean shorter times. A zero baseline gives a null percentage. Missing
+metrics stay null. Compare event counts alongside the percentiles, since
+different runs can contribute different numbers of observations. The
+50 ms flag covers the native warm activation handler only. Verify the
+visible result separately before attributing a change to page rendering.

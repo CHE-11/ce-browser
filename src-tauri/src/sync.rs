@@ -101,6 +101,10 @@ pub struct SyncStatus {
     pub save_error: bool,
     /// The Default profile chooses the folder. Other profiles follow it.
     pub editable: bool,
+    /// Milliseconds since 1970, to the minute. When the sync folder was last checked.
+    pub synced_at: Option<u64>,
+    /// Files with changes that have not been copied yet.
+    pub waiting: usize,
 }
 
 const SYNC_FOLDER_LOCKED: &str = "Only the Default profile can change the sync folder.";
@@ -213,19 +217,36 @@ pub fn start(app: &AppHandle) {
             thread::sleep(Duration::from_secs(1));
             {
                 let _lock = operation_lock();
-                match reconcile(&app) {
+                match reconcile(&app).and_then(|()| crate::replica::tick()) {
                     Ok(()) => set_error(&app, None),
                     Err(error) => set_error(&app, Some(error)),
                 }
             }
+            crate::replica::apply_reloads(&app);
             crate::sync_conflicts::apply_pending(&app);
         }
     });
 }
 
+/// Copies waiting changes both ways without the usual delay.
+pub fn sync_now(app: &AppHandle) -> Result<SyncStatus, String> {
+    let result = {
+        let _lock = operation_lock();
+        reconcile(app).and_then(|()| crate::replica::sync_now())
+    };
+    crate::replica::apply_reloads(app);
+    set_error(app, result.err());
+    Ok(status(app))
+}
+
+/// Last copy to the sync folder while closing. Anything it misses is on this computer and goes
+/// out on the next start.
 pub fn flush(app: &AppHandle) {
     {
         let _lock = operation_lock();
+        if let Err(error) = crate::replica::finish() {
+            eprintln!("sync: {error}");
+        }
         DIRTY.store(true, Ordering::Relaxed);
         if let Err(error) = reconcile(app) {
             eprintln!("sync: {error}");
@@ -248,11 +269,14 @@ pub fn status(app: &AppHandle) -> SyncStatus {
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .clone();
+    let (synced_at, waiting) = crate::replica::progress();
     SyncStatus {
         folder: active_folder(app),
         error: problem.as_ref().map(|problem| problem.message.clone()),
         save_error: problem.as_ref().is_some_and(|problem| problem.save),
         editable: require_default_profile().is_ok(),
+        synced_at,
+        waiting,
     }
 }
 
@@ -340,7 +364,14 @@ pub fn create(app: &AppHandle, raw: &str) -> Result<SyncStatus, String> {
     require_default_profile()?;
     let _lock = operation_lock();
     let folder = target_folder(app, raw, false)?;
+    history::flush(app);
+    crate::replica::settle(app)?;
+    let previous = paths::storage_root();
     relocate_into(app, &folder)?;
+    // The profiles now live in the new folder. Start the local copies again from there.
+    if let Some(previous) = previous {
+        crate::replica::discard(app, &previous);
+    }
     point_at(app, &folder)?;
     crate::profiles::refresh_icons(app);
     refresh_open_profile(app)?;
@@ -360,6 +391,11 @@ pub fn select(app: &AppHandle, raw: &str) -> Result<SyncStatus, String> {
         return Err("That folder has no profiles.".into());
     }
     crate::profiles::migrate_layout(&folder, false)?;
+    // Changes the old folder cannot take now stay in this computer's copy of it.
+    history::flush(app);
+    if let Err(error) = crate::replica::finish() {
+        eprintln!("sync: {error}");
+    }
     point_at(app, &folder)?;
     let _ = crate::profiles::discard_appdata_profiles(&paths::root_data_dir(app));
     crate::profiles::refresh_icons(app);
@@ -373,7 +409,12 @@ pub fn clear(app: &AppHandle) -> Result<SyncStatus, String> {
     require_default_profile()?;
     let _lock = operation_lock();
     if let Some(folder) = paths::storage_root() {
-        crate::profiles::transfer_sync_to_appdata(&folder, &paths::root_data_dir(app))?;
+        history::flush(app);
+        crate::replica::settle(app)?;
+        let appdata = paths::root_data_dir(app);
+        crate::profiles::transfer_sync_to_appdata(&folder, &appdata)?;
+        crate::replica::export_to(&crate::profiles::default_dir(&appdata))?;
+        crate::replica::discard(app, &folder);
     }
     paths::set_storage_root(None);
     crate::sync_conflicts::rebase(app);
@@ -1030,6 +1071,7 @@ fn point_at(app: &AppHandle, folder: &Path) -> Result<(), String> {
     write_machine(app, folder)?;
     paths::set_storage_root(Some(folder.to_path_buf()));
     crate::sync_conflicts::rebase(app);
+    crate::replica::open(app);
     Ok(())
 }
 
