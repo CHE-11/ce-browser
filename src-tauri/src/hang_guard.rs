@@ -102,7 +102,10 @@ fn watch(app: &AppHandle) {
             force_quit::recovered();
             let beat = answered.clone();
             if app
-                .run_on_main_thread(move || beat.store(true, Ordering::SeqCst))
+                .run_on_main_thread(move || {
+                    crate::restore_queue::heartbeat(now.elapsed());
+                    beat.store(true, Ordering::SeqCst);
+                })
                 .is_err()
             {
                 return;
@@ -110,6 +113,7 @@ fn watch(app: &AppHandle) {
             continue;
         }
         let stalled = now.duration_since(posted);
+        crate::restore_queue::heartbeat(stalled);
         if stalled >= OFFER_QUIT && now.duration_since(started) >= STARTUP_GRACE {
             force_quit::offer();
         }

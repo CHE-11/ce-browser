@@ -2,8 +2,9 @@
 # Results cover a new guest profile, excluding registration, tray and sync.
 param(
     [ValidateRange(1, 20)][int]$Runs = 10,
-    [ValidateSet(0, 5, 25, 50, 100)][int[]]$Tabs = @(0, 5, 25, 50, 100),
+    [ValidateSet(0, 5, 10, 15, 25, 50, 100)][int[]]$Tabs = @(0, 5, 25, 50, 100),
     [ValidateRange(1024, 65535)][int]$Port = 1437,
+    [switch]$Pinned,
     [switch]$Exercise,
     [ValidateRange(0, 30)][int]$Cycles = 0,
     [ValidateRange(0, 200)][int]$Inputs = 0,
@@ -20,6 +21,9 @@ if ($ObservePixels -and !("GuestPixel" -as [type])) {
     Add-Type -Path (Join-Path $PSScriptRoot "guest-pixel.cs")
 }
 if (($Cycles -or $Inputs) -and !$Exercise) { throw "Use -Exercise for navigation cycles or input tests" }
+if ($Pinned -and ($Exercise -or @($Tabs | Where-Object { $_ -notin 5, 10, 15 }).Count)) {
+    throw "Use -Pinned with -Tabs 5,10,15, without -Exercise"
+}
 if ($Exercise -and ($Runs -ne 1 -or $Tabs.Count -ne 1 -or $Tabs[0] -ne 5)) {
     throw "Use -Runs 1 -Tabs 5 for the separate interaction checks"
 }
@@ -137,7 +141,7 @@ function Measure-GuestLaunch([int]$Count) {
     }
     $start = New-Object System.Diagnostics.ProcessStartInfo
     $start.FileName = $exe
-    $start.Arguments = "--guest"
+    $start.Arguments = if ($Pinned) { "--guest --ce-bench-pins" } else { "--guest" }
     $start.UseShellExecute = $false
     $start.EnvironmentVariables["CE_PASSAGE_PORT"] = "$Port"
     $start.EnvironmentVariables["CE_BENCH_TABS"] = "$Count"
@@ -167,6 +171,7 @@ function Measure-GuestLaunch([int]$Count) {
             if (!$paint) { continue }
             $sample = [pscustomobject]@{
                 tabs = $Count
+                pinned = $Pinned.IsPresent
                 readyMs = [int]$watch.Elapsed.TotalMilliseconds
                 windowMs = [int]($metrics.window.first_us / 1000)
                 restoredMs = [int]($metrics.restored.first_us / 1000)

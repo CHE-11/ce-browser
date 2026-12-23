@@ -119,6 +119,7 @@ pub fn save_cleared(app: &AppHandle) -> Result<(), String> {
 }
 
 fn save_session(app: &AppHandle, allow_empty: bool) -> Result<(), String> {
+    let _span = crate::debug::performance::Span("session_save", std::time::Instant::now());
     let saved = tabs::session_tabs(app);
     if saved.tabs.is_empty() && !allow_empty {
         return Ok(());
@@ -184,7 +185,6 @@ pub fn shutdown(app: &AppHandle) {
 }
 
 pub fn restore(app: &AppHandle) -> Result<(), String> {
-    #[cfg(debug_assertions)]
     let _timer = crate::debug::performance::Span("restore", std::time::Instant::now());
     let file: SessionFile = files::read_json(&paths::data_file(app, FILE));
     #[cfg(debug_assertions)]
@@ -198,6 +198,7 @@ pub fn benchmark_guest(app: &AppHandle, count: usize) -> Result<(), String> {
     let file = SessionFile {
         tabs: (0..count).map(|i| SessionTabFile {
             title: format!("Benchmark {}", i + 1),
+            pinned: matches!(count, 5 | 10 | 15) && std::env::args_os().any(|arg| arg == "--ce-bench-pins"),
             url: "ce://history".into(),
             ..Default::default()
         }).collect(),
@@ -250,7 +251,7 @@ fn restore_file(app: &AppHandle, mut file: SessionFile, restore_all: bool) -> Re
         let url = (!restore_all).then(|| tabs::home_url(app).to_string());
         tabs::create_tab(app, url, false, None)?;
         crate::panels::restore_dock(app, &side_panels);
-        return tabs::ensure_bookmarks_host(app, tabs::WINDOW);
+        return Ok(());
     }
     saved.sort_by_key(|tab| !tab.pinned);
     let position_of = |origin: usize| saved.iter().position(|tab| tab.origin == Some(origin));
@@ -308,6 +309,7 @@ fn restore_file(app: &AppHandle, mut file: SessionFile, restore_all: bool) -> Re
     tabs::restore(
         app,
         tabs::RestoreState {
+            startup_home: (!restore_all && !recovering).then(|| tabs::home_url(app).to_string()),
             tabs: restored,
             active,
             groups,
@@ -316,14 +318,11 @@ fn restore_file(app: &AppHandle, mut file: SessionFile, restore_all: bool) -> Re
             split,
         },
     )?;
-    if !restore_all && !recovering {
-        tabs::create_tab(app, Some(tabs::home_url(app).to_string()), false, None)?;
-    }
     // A file from before panels belonged to tabs keeps that dock on the tab that is showing.
     if !per_tab {
         crate::panels::restore_dock(app, &side_panels);
     }
-    tabs::ensure_bookmarks_host(app, tabs::WINDOW)
+    Ok(())
 }
 
 /// A tab with no address, or one left on `about:blank`, has nothing to reopen.

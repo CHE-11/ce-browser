@@ -14,7 +14,7 @@ pub const BAR: &str = "bar";
 pub const OTHER: &str = "other";
 
 /// A folder has `children` (possibly empty). A link has a `url`. A separator has neither.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct BookmarkNode {
     pub id: String,
@@ -117,7 +117,7 @@ impl BookmarkNode {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct BookmarkTree {
     pub bar: BookmarkNode,
@@ -251,7 +251,7 @@ pub fn init(app: &AppHandle) {
         eprintln!("dev bookmarks: {error}");
     }
     crate::sync_conflicts::note(app, &path);
-    let tree: BookmarkTree = crate::sync_conflicts::read_json(app, &path);
+    let tree: BookmarkTree = crate::debug::performance::timed("bookmark_parse", || crate::sync_conflicts::read_json(app, &path));
     app.manage(Bookmarks(Mutex::new(tree.normalize())));
     app.manage(BookmarkClip(Mutex::new(None)));
 }
@@ -259,11 +259,22 @@ pub fn init(app: &AppHandle) {
 pub fn reload(app: &AppHandle) {
     let tree: BookmarkTree = crate::sync_conflicts::read_json(app, &paths::data_file(app, FILE));
     let tree = tree.normalize();
-    *app.state::<Bookmarks>().0.lock().expect("bookmarks lock") = tree.clone();
+    publish_if_changed(app, tree);
+}
+
+fn publish_if_changed(app: &AppHandle, tree: BookmarkTree) {
+    let state = app.state::<Bookmarks>();
+    let mut current = state.0.lock().expect("bookmarks lock");
+    if *current == tree {
+        return;
+    }
+    *current = tree.clone();
+    drop(current);
     let _ = app.emit("bookmarks-changed", &tree);
 }
 
 pub fn tree(app: &AppHandle) -> BookmarkTree {
+    let _span = crate::debug::performance::Span("bookmark_clone", std::time::Instant::now());
     app.state::<Bookmarks>()
         .0
         .lock()
@@ -290,8 +301,7 @@ fn change<T>(
 pub fn replace(app: &AppHandle, tree: BookmarkTree) -> Result<(), String> {
     let tree = tree.normalize();
     crate::sync_conflicts::store(app, &paths::data_file(app, FILE), &tree)?;
-    *app.state::<Bookmarks>().0.lock().expect("bookmarks lock") = tree.clone();
-    let _ = app.emit("bookmarks-changed", &tree);
+    publish_if_changed(app, tree);
     Ok(())
 }
 
@@ -978,6 +988,31 @@ mod tests {
         let restored: BookmarkTree = serde_json::from_str(&saved).unwrap();
         assert!(restored.normalize().bar.children.unwrap().is_empty());
         assert!(BookmarkTree::default().bar.children.unwrap().is_empty());
+    }
+
+    #[test]
+    fn large_library_edits_survive_atomic_save_and_reload() {
+        use crate::files::{read_json_checked, test_dir, write_json};
+        let file = test_dir("library").join("bookmarks.json");
+        let mut tree = BookmarkTree::default();
+        tree.bar.children = Some((0..10_000).map(|i| link(&i.to_string(), "Saved")).collect());
+        tree.insert(super::OTHER, None, folder("archive", "Archive")).unwrap();
+        tree.insert("archive", None, divider("rule")).unwrap();
+        write_json(&file, &tree).unwrap();
+        let load = || read_json_checked::<BookmarkTree>(&file).unwrap().unwrap().normalize();
+        let mut edited = load();
+        assert_eq!(edited, tree);
+        edited.find_mut("9999").unwrap().title = "Renamed".into();
+        let moved = edited.take("9999").unwrap();
+        edited.insert("archive", Some(0), moved).unwrap();
+        edited.take("5000").unwrap();
+        write_json(&file, &edited).unwrap();
+        let reopened = load();
+        assert_eq!(reopened, edited);
+        assert_eq!(reopened.bar.children.as_ref().unwrap().len(), 9998);
+        assert!(reopened.find("5000").is_none());
+        assert_eq!(reopened.find("9999").unwrap().title, "Renamed");
+        assert_eq!(ids(reopened.find("archive").unwrap().children.as_ref().unwrap()), ["9999", "rule"]);
     }
 
     fn link(id: &str, title: &str) -> BookmarkNode {

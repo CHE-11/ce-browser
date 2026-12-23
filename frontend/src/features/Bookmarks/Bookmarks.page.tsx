@@ -1,3 +1,4 @@
+import { recordCommit, traceStartup } from "@/lib/performance";
 import { BookmarkDivider } from "@/components/BookmarkDivider";
 import { CollectionChat } from "@/components/CollectionChat";
 import { bookmarkSummary } from "@/lib/bookmarkSummary";
@@ -12,12 +13,14 @@ import { PageNav } from "@/components/PageShell";
 import { canCopyBookmark, duplicateBookmarkLabel, useBookmarkClipboard } from "@/lib/bookmark-clipboard";
 import { deleteBookmark, deleteBookmarks, moveBookmark, createTab, importBookmarksHtml, exportBookmarksHtml, updateBookmark, addBookmark, checkBookmarkHealth, onBookmarkHealth, openFolderAsGroup, copyBookmark, duplicateBookmark, pasteBookmark } from "@/lib/browser-client";
 import { cn } from "@/lib/cn";
-import { faviconKey, hostOf } from "@/lib/format";
+import { BookmarkWindow } from "./BookmarkWindow";
+import { indexBookmarks } from "@/lib/bookmark-window";
+import { hostOf } from "@/lib/format";
 import { parseRoute, useRoute } from "@/lib/route";
 import { BOOKMARK_PAGE_DIVIDER_COLOR, horizontalDividerMetrics } from "@/lib/bookmark-divider";
-import { BookmarkDropPlace, useAppearanceFromSettings, useBookmarks, useSettings, useSiteFavicons, findFolder, bookmarkRootsOf, bookmarkContains, BOOKMARK_DRAG_TYPE, bookmarkDropPlace, findBookmarkParent, listFolders } from "@/lib/use-browser";
+import { BookmarkDropPlace, useAppearanceFromSettings, useBookmarks, useSettings, bookmarkContains, BOOKMARK_DRAG_TYPE, bookmarkDropPlace, findBookmarkParent, listFolders } from "@/lib/use-browser";
 import { ChevronRight, ClipboardPaste, Columns3, Copy, CopyPlus, Search, SearchX, LayoutGrid, List, Type, Plus, FolderOpen, FolderPlus, FolderInput, Trash2, ExternalLink, Folder, Group, Pencil, PencilLine, Link2, SeparatorHorizontal } from "lucide-react";
-import { useRef, useState, useEffect, useMemo, useCallback, type DragEvent, type MouseEvent } from "react";
+import { useLayoutEffect, useDeferredValue, useRef, useState, useEffect, useMemo, useCallback, type DragEvent, type MouseEvent } from "react";
 import { BookmarkHealthProgress, BookmarkHealthReport, BookmarkNode, BookmarkTree } from "../../../../types/browser";
 
 type EditorState =
@@ -91,6 +94,7 @@ function FolderPath({ id, folders, onOpen }: { id: string; folders: BookmarkNode
 
 function BookmarkSearchList({
   hits,
+  nodes,
   picked,
   drop,
   axis,
@@ -106,6 +110,7 @@ function BookmarkSearchList({
   onOpenFolder,
 }: {
   hits: SearchHit[];
+  nodes: BookmarkNode[];
   picked: string[];
   drop: DropState | null;
   axis: "x" | "y";
@@ -120,12 +125,10 @@ function BookmarkSearchList({
   onDelete: (node: BookmarkNode) => void;
   onOpenFolder: (id: string) => void;
 }) {
-  const icons = useSiteFavicons(hits.map((hit) => hit.node.url));
-  const nodes = hits.map((hit) => hit.node);
   return (
-    <div id="bookmarks-page-search-list" className="flex flex-col gap-1">
-      {hits.map((hit, index) => {
-        const node = hit.node;
+    <BookmarkWindow id="bookmarks-page-search-list" nodes={nodes} mode="search" className="flex flex-col gap-1">
+      {(node, index, icon) => {
+        const hit = hits[index];
         const domId = `bookmarks-search-${node.id}`;
         return (
           <div
@@ -147,7 +150,7 @@ function BookmarkSearchList({
             onDragOver={(event) => onDragOver(event, node)}
             onDrop={(event) => onDrop(event, node)}
           >
-            <FavIcon id={`${domId}-icon`} url={node.url ?? ""} src={cachedIcon(icons, node.url)} className="mt-0.5 size-4" />
+            <FavIcon id={`${domId}-icon`} url={node.url ?? ""} src={icon} className="mt-0.5 size-4" />
             <div id={`${domId}-copy`} className="min-w-0 flex-1">
               <span id={`${domId}-title`} className="block truncate text-sm font-medium">
                 {node.title || node.url}
@@ -173,8 +176,8 @@ function BookmarkSearchList({
             </span>
           </div>
         );
-      })}
-    </div>
+      }}
+    </BookmarkWindow>
   );
 }
 
@@ -205,18 +208,37 @@ function dropChrome(drop: DropState | null, id: string, axis: "x" | "y") {
   return drop.place === "before" ? "shadow-[inset_0_2px_0_0_#0ea5e9]" : "shadow-[inset_0_-2px_0_0_#0ea5e9]";
 }
 
+
 export function BookmarksPage() {
+  useAppearanceFromSettings();
+  const tree = useBookmarks();
+  const loaded = tree !== null;
+  useLayoutEffect(() => {
+    if (!traceStartup || !loaded) return;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        void import("@/lib/browser-client").then(client => client.reportBookmarksReady()).catch(() => {});
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [loaded]);
+  useEffect(() => {
+    document.title = "Bookmarks";
+  }, []);
+
   return (
     <div id="bookmarks-page" className="flex h-full bg-zinc-950 text-zinc-100">
       <PageNav id="bookmarks-page" page="bookmarks" />
-      <BookmarksContent />
+      <BookmarksContent tree={tree} onMove={moveBookmark} />
     </div>
   );
 }
 
-function BookmarksContent() {
-  useAppearanceFromSettings();
-  const tree = useBookmarks();
+export function BookmarksContent({ tree, onMove }: {
+  tree: BookmarkTree | null;
+  onMove: typeof moveBookmark;
+}) {
+  useLayoutEffect(() => { if (traceStartup && !import.meta.env.DEV) recordCommit(); });
   const route = useRoute();
   const requestedFolder = route.kind === "page" ? route.params.get("folder") : null;
   const appliedFolder = useRef<string | null>(null);
@@ -241,29 +263,26 @@ function BookmarksContent() {
   /** Last known folder path, used when the open folder is deleted. */
   const folderTrail = useRef<string[]>(["bar"]);
 
+  const library = useMemo(() => indexBookmarks(tree), [tree]);
   const activeFolderId = (() => {
-    if (findFolder(tree, selectedId)) {
+    if (library.paths.has(selectedId)) {
       return selectedId;
     }
-    for (let index = folderTrail.current.length - 1; index >= 0; index -= 1) {
-      const id = folderTrail.current[index];
-      if (id && findFolder(tree, id)) {
+    for (let i = folderTrail.current.length - 1; i >= 0; i -= 1) {
+      const id = folderTrail.current[i];
+      if (id && library.paths.has(id)) {
         return id;
       }
     }
     return "bar";
   })();
-  const selected = findFolder(tree, activeFolderId) ?? tree?.bar ?? null;
-  const path = folderPath(tree, selected?.id ?? "bar");
+  const path = library.paths.get(activeFolderId) ?? [];
+  const selected = path.at(-1) ?? tree?.bar ?? null;
   const axis: "x" | "y" = view === "cards" ? "x" : "y";
 
   useEffect(() => {
-    document.title = "Bookmarks";
-  }, []);
-
-  useEffect(() => {
-    if (findFolder(tree, selectedId)) {
-      folderTrail.current = folderPath(tree, selectedId).map((folder) => folder.id);
+    if (library.paths.has(selectedId)) {
+      folderTrail.current = path.map((folder) => folder.id);
       return;
     }
     if (activeFolderId !== selectedId) {
@@ -296,7 +315,7 @@ function BookmarksContent() {
     if (!requestedFolder || !tree || appliedFolder.current === requestedFolder) {
       return;
     }
-    if (findFolder(tree, requestedFolder)) {
+    if (library.paths.has(requestedFolder)) {
       appliedFolder.current = requestedFolder;
       setSelectedId(requestedFolder);
     }
@@ -306,7 +325,7 @@ function BookmarksContent() {
     const onHash = () => {
       const next = parseRoute(window.location.hash);
       const folder = next.kind === "page" ? next.params.get("folder") : null;
-      if (folder && findFolder(tree, folder)) {
+      if (folder && library.paths.has(folder)) {
         appliedFolder.current = folder;
         setSelectedId(folder);
         setQuery("");
@@ -316,27 +335,9 @@ function BookmarksContent() {
     return () => window.removeEventListener("hashchange", onHash);
   }, [tree]);
 
-  const hits = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    if (!needle || !tree) {
-      return null;
-    }
-    const found: SearchHit[] = [];
-    const walk = (folder: BookmarkNode, trail: BookmarkNode[]) => {
-      const next = [...trail, folder];
-      for (const child of folder.children ?? []) {
-        if (child.url && (child.title.toLowerCase().includes(needle) || child.url.toLowerCase().includes(needle))) {
-          found.push({ node: child, folders: next });
-        }
-        walk(child, next);
-      }
-    };
-    walk(tree.bar, []);
-    walk(tree.other, []);
-    return found;
-  }, [query, tree]);
-
-  const rows = hits ? hits.map((hit) => hit.node) : (selected?.children ?? []);
+  const deferred = useDeferredValue(query);
+  const hits = useMemo(() => library.search(deferred), [library, deferred]);
+  const rows = useMemo(() => hits ? hits.map(hit => hit.node) : (selected?.children ?? []), [hits, selected]);
 
   const [results, setResults] = useState<{ tree: BookmarkTree | null; count: number | null } | null>(null);
   const summary = useMemo(
@@ -362,7 +363,7 @@ function BookmarksContent() {
   };
 
   const addDividerAfter = (node: BookmarkNode) => {
-    const parent = findBookmarkParent(tree, node.id);
+    const parent = library.parents.get(node.id);
     if (parent) {
       addDivider(parent.parentId, parent.index + 1);
     }
@@ -378,12 +379,13 @@ function BookmarksContent() {
 
   const orderedIds = (ids: string[]) => {
     const wanted = new Set(ids);
-    const visible = rows.map((row) => row.id).filter((id) => wanted.has(id));
-    return [...visible, ...ids.filter((id) => !visible.includes(id))];
+    if (ids.length < 2) return ids;
+    const visible = rows.filter(row => wanted.delete(row.id)).map(row => row.id);
+    return [...visible, ...wanted];
   };
 
   const removeIds = async (ids: string[]) => {
-    const targets = bookmarkRootsOf(tree, orderedIds(ids));
+    const targets = library.roots(orderedIds(ids));
     try {
       await deleteBookmarks(targets);
       setPicked([]);
@@ -394,21 +396,21 @@ function BookmarksContent() {
   };
 
   const moveIds = async (ids: string[], parentId: string, index?: number) => {
-    const targets = bookmarkRootsOf(tree, orderedIds(ids)).filter(
-      (id) => id !== parentId && !ROOT_FOLDERS.has(id) && !bookmarkContains(tree, id, parentId),
+    const targets = library.roots(orderedIds(ids)).filter(
+      (id) => id !== parentId && !ROOT_FOLDERS.has(id) && !library.paths.get(parentId)?.some(folder => folder.id === id),
     );
     if (targets.length === 0) {
       return;
     }
     try {
       if (targets.length === 1) {
-        await moveBookmark(targets[0]!, parentId, index);
+        await onMove(targets[0]!, parentId, index);
       } else if (index === undefined) {
         for (const id of targets) {
-          await moveBookmark(id, parentId);
+          await onMove(id, parentId);
         }
       } else {
-        const siblings = findFolder(tree, parentId)?.children ?? [];
+        const siblings = library.paths.get(parentId)?.at(-1)?.children ?? [];
         const moving = new Set(targets);
         let dest = index;
         for (let i = 0; i < Math.min(index, siblings.length); i++) {
@@ -419,10 +421,10 @@ function BookmarksContent() {
         dest = Math.max(0, dest);
         // Park at the end first so same-folder reorders keep relative order.
         for (const id of targets) {
-          await moveBookmark(id, parentId);
+          await onMove(id, parentId);
         }
         for (let i = 0; i < targets.length; i++) {
-          await moveBookmark(targets[i]!, parentId, dest + i);
+          await onMove(targets[i]!, parentId, dest + i);
         }
       }
       setPicked([]);
@@ -435,7 +437,7 @@ function BookmarksContent() {
 
   const dragIdsOf = (node: BookmarkNode) => {
     if (picked.includes(node.id) && picked.length > 1) {
-      return bookmarkRootsOf(tree, orderedIds(picked)).filter((id) => !ROOT_FOLDERS.has(id));
+      return library.roots(orderedIds(picked)).filter((id) => !ROOT_FOLDERS.has(id));
     }
     return ROOT_FOLDERS.has(node.id) ? [] : [node.id];
   };
@@ -446,6 +448,8 @@ function BookmarksContent() {
       return;
     }
     dragged.current = true;
+    // A virtualized row can leave the DOM before React receives dragend.
+    event.currentTarget.addEventListener("dragend", endDrag, { once: true });
     const ids = dragIdsOf(node);
     draggingIds.current = ids;
     event.dataTransfer?.setData(BOOKMARK_DRAG_TYPE, node.id);
@@ -474,8 +478,7 @@ function BookmarksContent() {
     const fallback = event.dataTransfer?.getData(BOOKMARK_DRAG_TYPE);
     const ids = draggingIds.current.length > 0 ? draggingIds.current : fallback ? [fallback] : [];
     const place = bookmarkDropPlace(event, node, axis);
-    setDrop(null);
-    draggingIds.current = [];
+    endDrag();
     if (!tree || ids.length === 0 || ids.includes(node.id)) {
       return;
     }
@@ -486,7 +489,7 @@ function BookmarksContent() {
       void moveIds(ids, node.id);
       return;
     }
-    const parent = findBookmarkParent(tree, node.id);
+    const parent = library.parents.get(node.id);
     if (!parent) {
       return;
     }
@@ -497,8 +500,7 @@ function BookmarksContent() {
     event.preventDefault();
     const fallback = event.dataTransfer?.getData(BOOKMARK_DRAG_TYPE);
     const ids = draggingIds.current.length > 0 ? draggingIds.current : fallback ? [fallback] : [];
-    setDrop(null);
-    draggingIds.current = [];
+    endDrag();
     if (ids.length === 0 || ids.includes(folderId)) {
       return;
     }
@@ -723,6 +725,7 @@ function BookmarksContent() {
       ) : null}
       <div
         id="bookmarks-page-items"
+        data-bookmark-scroll
         className={cn("min-h-0 flex-1", view === "columns" && !hits ? "overflow-hidden" : "overflow-y-auto p-3")}
         onClick={(event) => {
           if (event.target === event.currentTarget) {
@@ -744,8 +747,7 @@ function BookmarksContent() {
             return;
           }
           event.preventDefault();
-          setDrop(null);
-          draggingIds.current = [];
+          endDrag();
           void moveIds(ids, selected.id);
         }}
       >
@@ -770,13 +772,14 @@ function BookmarksContent() {
         ) : hits ? (
           <div id="bookmarks-page-results-wrap" className="mx-auto flex w-full max-w-[900px] flex-col">
             <p id="bookmarks-page-results" className="mb-2 text-xs text-zinc-500">
-              {hits.length} results for “{query.trim()}”
+              {hits.length} results for “{deferred.trim()}”
             </p>
             {hits.length === 0 ? (
               <EmptyState id="bookmarks-page-empty" icon={SearchX} title="No bookmarks match that search" hint="Try part of the title or the address." />
             ) : (
               <BookmarkSearchList
                 hits={hits}
+                nodes={rows}
                 picked={picked}
                 drop={drop}
                 axis={axis}
@@ -804,6 +807,7 @@ function BookmarksContent() {
           />
         ) : (
           <BookmarkGrid
+            folderId={activeFolderId}
             rows={rows}
             view={view === "columns" ? "list" : view}
             axis={axis}
@@ -1154,8 +1158,6 @@ function BookmarkColumns({
     endRef.current?.scrollIntoView({ inline: "nearest", block: "nearest", behavior: "smooth" });
   }, [pathKey]);
 
-  const icons = useSiteFavicons(columns.flatMap((column) => column.nodes.map((node) => node.url)));
-
   return (
     <div id="bookmarks-page-columns" className="flex h-full overflow-x-auto overflow-y-hidden">
       {columns.map((column, columnIndex) => {
@@ -1192,6 +1194,7 @@ function BookmarkColumns({
             </div>
             <div
               id={`bookmarks-column-${column.key}-items`}
+              data-bookmark-scroll
               role="listbox"
               aria-label={column.title}
               className="min-h-0 flex-1 overflow-y-auto py-1"
@@ -1216,14 +1219,15 @@ function BookmarkColumns({
                   Empty folder
                 </p>
               ) : (
-                column.nodes.map((node, index) => (
+                <BookmarkWindow id={`bookmarks-column-${column.key}-rows`} nodes={column.nodes} mode="columns">
+                  {(node, index, icon) => (
                   <BookmarkColumnRow
                     key={node.id}
                     node={node}
                     active={column.activeId === node.id}
                     chosen={picked.includes(node.id)}
                     dropClass={dropChrome(drop, node.id, "y")}
-                    icon={cachedIcon(icons, node.url)}
+                    icon={icon}
                     onClick={(event) => onPick(event, node, index, column.nodes)}
                     onDoubleClick={() => onOpen(node)}
                     onContextMenu={(event) => onContextMenu(event, node)}
@@ -1232,7 +1236,8 @@ function BookmarkColumns({
                     onDragOver={(event) => onDragOver(event, node)}
                     onDrop={(event) => onDrop(event, node)}
                   />
-                ))
+                  )}
+                </BookmarkWindow>
               )}
             </div>
             {column.key === "root" && (
@@ -1323,6 +1328,7 @@ function BookmarkColumnRow({
 }
 
 type BookmarkGridProps = {
+  folderId: string;
   rows: BookmarkNode[];
   view: ItemView;
   axis: "x" | "y";
@@ -1340,6 +1346,7 @@ type BookmarkGridProps = {
 };
 
 function BookmarkGrid({
+  folderId,
   rows,
   view,
   axis,
@@ -1355,24 +1362,26 @@ function BookmarkGrid({
   onEdit,
   onDelete,
 }: BookmarkGridProps) {
-  const icons = useSiteFavicons(rows.map((node) => node.url));
   return (
-    <div
+    <BookmarkWindow
       id="bookmarks-page-grid"
+      folderId={folderId}
+      mode={view}
+      nodes={rows}
       className={cn(
         view === "cards" && "grid grid-cols-[repeat(auto-fill,minmax(14rem,1fr))] gap-2",
         view === "list" && "flex flex-col gap-0.5",
         view === "headlines" && "flex flex-col",
       )}
     >
-      {rows.map((node, index) => (
+      {(node, index, icon) => (
         <BookmarkItem
           key={node.id}
           node={node}
           view={view}
           chosen={picked.includes(node.id)}
           dropClass={dropChrome(drop, node.id, axis)}
-          icon={cachedIcon(icons, node.url)}
+          icon={icon}
           onClick={(event) => onPick(event, node, index)}
           onDoubleClick={() => onOpen(node)}
           onContextMenu={(event) => onContextMenu(event, node)}
@@ -1383,8 +1392,8 @@ function BookmarkGrid({
           onEdit={() => onEdit(node)}
           onDelete={() => onDelete(node)}
         />
-      ))}
-    </div>
+      )}
+    </BookmarkWindow>
   );
 }
 
@@ -1683,15 +1692,6 @@ function RenameDialog({ node, onClose, onSave }: RenameDialogProps) {
       </form>
     </Dialog>
   );
-}
-
-/** Cached site icon, or an empty src so the row does not request /favicon.ico. */
-function cachedIcon(icons: Record<string, string>, url?: string | null) {
-  const key = faviconKey(url);
-  if (!key) {
-    return "";
-  }
-  return icons[key] ?? "";
 }
 
 function withoutBookmark(report: BookmarkHealthReport, id: string): BookmarkHealthReport {

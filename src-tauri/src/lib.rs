@@ -46,6 +46,7 @@ mod ocr;
 mod page_dialogs;
 mod page_errors;
 mod panel_startup;
+mod restore_queue;
 mod page_menu;
 mod page_rules;
 mod password;
@@ -74,6 +75,7 @@ mod status;
 mod storage;
 mod sync;
 mod sync_conflicts;
+mod sync_watch;
 mod system;
 mod tab_sleep;
 mod tabs;
@@ -802,7 +804,7 @@ async fn stop_recording() -> Result<(), String> {
 
 #[tauri::command]
 async fn list_media(app: AppHandle) -> Result<Vec<media::MediaElement>, String> {
-    blocking(move || Ok(media::list_playing(&app))).await
+    blocking(move || Ok(debug::performance::timed("media_scan", || media::list_playing(&app)))).await
 }
 
 #[tauri::command]
@@ -940,9 +942,17 @@ async fn show_saved_file(path: String) -> Result<(), String> {
 
 // Bookmarks
 
+struct BookmarkResponse(BookmarkTree);
+
+impl serde::Serialize for BookmarkResponse {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        debug::performance::timed("bookmark_serialize", || serde::Serialize::serialize(&self.0, serializer))
+    }
+}
+
 #[tauri::command]
-fn list_bookmarks(app: AppHandle) -> BookmarkTree {
-    bookmarks::tree(&app)
+async fn list_bookmarks(app: AppHandle) -> Result<BookmarkResponse, String> {
+    blocking(move || Ok(BookmarkResponse(bookmarks::tree(&app)))).await
 }
 
 #[tauri::command]
@@ -1763,7 +1773,7 @@ async fn reading_stats(app: AppHandle, id: u32) -> Result<tools::ReadingStats, S
 
 #[tauri::command]
 async fn network_speed() -> Result<net_speed::NetworkSpeed, String> {
-    blocking(|| Ok(net_speed::snapshot())).await
+    blocking(|| Ok(debug::performance::timed("network_sample", net_speed::snapshot))).await
 }
 
 #[tauri::command]
@@ -2980,8 +2990,7 @@ fn build_window(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    #[cfg(debug_assertions)]
-    crate::debug::performance::mark("launch");
+    debug::performance::begin();
     engine::bootstrap();
     #[cfg(debug_assertions)]
     debug::stderr::capture();
@@ -3005,19 +3014,18 @@ pub fn run() {
             std::thread::spawn(move || responder.respond(boards::serve(&app, &label, &request)));
         })
         .setup(|app| {
-            #[cfg(debug_assertions)]
             crate::debug::performance::mark("setup");
             let handle = app.handle().clone();
             #[cfg(debug_assertions)]
             debug::init(&handle);
-            hang_guard::init(&handle);
+            debug::performance::timed("init_hang_guard", || hang_guard::init(&handle));
             if guest::requested() {
                 sync::attach_readonly(&handle);
             } else {
-                sync::attach(&handle);
+                debug::performance::timed("sync_attach", || sync::attach(&handle));
             }
-            profiles::init(&handle);
-            force_quit::init(&handle);
+            debug::performance::timed("init_profiles", || profiles::init(&handle));
+            debug::performance::timed("init_force_quit", || force_quit::init(&handle));
             if !tauri::is_dev() && !guest::active() {
                 let moved_from = update::record_exe(&handle);
                 let data_root = paths::data_root(&handle);
@@ -3026,62 +3034,54 @@ pub fn run() {
             if let Err(error) = profiles::set_process_identity() {
                 eprintln!("profile identity: {error}");
             }
-            settings::init(&handle);
-            page_rules::init(&handle);
-            scripting::init(&handle);
-            rewrite::init(&handle);
-            privacy::init(&handle);
-            keywords::init(&handle);
-            shortcuts::init(&handle);
+            debug::performance::timed("init_settings", || settings::init(&handle));
+            debug::performance::timed("init_page_rules", || page_rules::init(&handle));
+            debug::performance::timed("init_scripting", || scripting::init(&handle));
+            debug::performance::timed("init_rewrite", || rewrite::init(&handle));
+            debug::performance::timed("init_privacy", || privacy::init(&handle));
+            debug::performance::timed("init_keywords", || keywords::init(&handle));
+            debug::performance::timed("init_shortcuts", || shortcuts::init(&handle));
             if let Err(error) = user_styles::ensure(&handle) {
                 eprintln!("user styles: {error}");
             }
-            bookmarks::init(&handle);
-            downloads::init(&handle);
-            history::init(&handle);
-            extensions::init(&handle);
+            debug::performance::timed("init_bookmarks", || bookmarks::init(&handle));
+            debug::performance::timed("init_downloads", || downloads::init(&handle));
+            debug::performance::timed("init_history", || history::init(&handle));
+            debug::performance::timed("init_extensions", || extensions::init(&handle));
             // Before any webview. WebView2 starts installed extension workers while the
             // environment is created, and Bitwarden's worker crashes that startup.
             panel_startup::begin(&handle);
             extensions::defer_startup_loads(&handle);
-            host_extensions::init(&handle);
-            tabs::init(&handle);
-            peek::init(&handle);
-            popup::init(&handle);
-            session::init(&handle);
-            placement::init(&handle);
-            status::init(&handle);
-            tab_sleep::init(&handle);
-            update::init(&handle);
-            boards::init(&handle);
-            build_window(&handle)?;
-            #[cfg(debug_assertions)]
+            debug::performance::timed("init_host_extensions", || host_extensions::init(&handle));
+            debug::performance::timed("init_tabs", || tabs::init(&handle));
+            debug::performance::timed("init_peek", || peek::init(&handle));
+            debug::performance::timed("init_popup", || popup::init(&handle));
+            debug::performance::timed("init_session", || session::init(&handle));
+            debug::performance::timed("init_placement", || placement::init(&handle));
+            debug::performance::timed("init_status", || status::init(&handle));
+            debug::performance::timed("init_tab_sleep", || tab_sleep::init(&handle));
+            debug::performance::timed("init_update", || update::init(&handle));
+            debug::performance::timed("init_boards", || boards::init(&handle));
+            debug::performance::timed("build_window", || build_window(&handle))?;
             crate::debug::performance::mark("window");
+            debug::performance::observe(&handle);
             if !guest::minimal() {
                 extension_popouts::start(&handle);
             }
-            #[cfg(debug_assertions)]
             crate::debug::performance::mark("extension_popouts");
             if !guest::minimal() {
                 host_extensions::start(&handle);
             }
-            #[cfg(debug_assertions)]
             crate::debug::performance::mark("host_extensions");
             system::start(&handle);
-            #[cfg(debug_assertions)]
             crate::debug::performance::mark("system");
-            if !guest::minimal() {
-            }
             update::start(&handle);
-            #[cfg(debug_assertions)]
             crate::debug::performance::mark("update");
             if !guest::active() {
                 prices::start(&handle);
-                #[cfg(debug_assertions)]
                 crate::debug::performance::mark("prices");
                 if !panel_startup::recovering() {
                     extension_store::start(&handle);
-                    #[cfg(debug_assertions)]
                     crate::debug::performance::mark("extension_store");
                 }
             }
@@ -3106,13 +3106,12 @@ pub fn run() {
                 if let Err(error) = session::restore(&handle) {
                     panel_startup::log(&handle, "session restore failed");
                     eprintln!("session restore: {error}");
-                    if let Err(error) = tabs::ensure_bookmarks_host(&handle, tabs::WINDOW) {
-                        eprintln!("bookmarks: {error}");
+                    if let Err(error) = tabs::create_tab(&handle, None, false, None) {
+                        eprintln!("fallback tab: {error}");
                     }
                 }
                 system::apply_launch(&handle);
                 system::open_pending_files(&handle);
-                #[cfg(debug_assertions)]
                 crate::debug::performance::mark("restored");
                 update::note_version(&handle);
                 let extensions_app = handle.clone();
@@ -3132,7 +3131,7 @@ pub fn run() {
                         extensions::release_startup_loads(&extensions_app);
                         panel_startup::log(&extensions_app, "deferred worker release finished");
                     }
-                    let ready = match extensions::sync_on_startup(&extensions_app) {
+                    let ready = match debug::performance::timed("extension_sync", || extensions::sync_on_startup(&extensions_app)) {
                         Ok(()) if deferred => {
                             let ready = extensions::deferred_extensions_ready(&extensions_app);
                             if !ready {

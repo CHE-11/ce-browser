@@ -1,4 +1,4 @@
-
+import { recordCommit, sampleRestoreFrames, traceStartup } from "@/lib/performance";
 import { saveBuiltinToolbarState } from "@/built_in_extensions/toolbar-state";
 import { backdropSupport, clearFind, onBrowserCommand, openPopup, setUiInsets } from "@/lib/browser-client";
 import { leaveTab } from "@/lib/tab-hover";
@@ -14,9 +14,11 @@ import { ExtensionsToolbar } from "../Extensions/ExtensionsToolbar";
 import { openTabOverview } from "../Tabs/TabOverview";
 
 
-
 export function BrowserPage() {
+  useLayoutEffect(() => { if (traceStartup && !import.meta.env.DEV) recordCommit(); });
   const snapshot = useTabs();
+  const restoring = snapshot.windowTabs.some(tab => !tab.loaded);
+  useEffect(() => restoring ? sampleRestoreFrames() : undefined, [restoring]);
   const bookmarks = useBookmarks();
   const downloads = useDownloads();
   const history = useHistory();

@@ -63,7 +63,9 @@ export function useTabMotion<T extends TabLayoutSource>(snapshot: T, paused: boo
   latest.current = snapshot;
   const changed = key !== shown.current.key;
   const bulk = changed && bulkClose(shown.current.snapshot, snapshot);
-  const animate = changed && !bulk && (pending.current || (!paused && motionAllowed()));
+  // The first snapshot installs the restored strip. There is no old layout to capture.
+  const animate = changed && shown.current.snapshot.tabs.length > 0 && !bulk &&
+    !paused && (pending.current || motionAllowed());
 
   useLayoutEffect(() => {
     if (!changed) {
@@ -71,7 +73,7 @@ export function useTabMotion<T extends TabLayoutSource>(snapshot: T, paused: boo
       return;
     }
     if (!animate) {
-      if (bulk) {
+      if (playing.current) {
         playing.current?.skipTransition();
         playing.current = null;
         pending.current = false;
@@ -91,6 +93,7 @@ export function useTabMotion<T extends TabLayoutSource>(snapshot: T, paused: boo
     markTabTransition(true);
     let transition!: ViewTransition;
     transition = document.startViewTransition(() => {
+      if (ticket !== motion.current) return;
       flushSync(() => {
         pending.current = false;
         const next = latest.current;
@@ -109,6 +112,8 @@ export function useTabMotion<T extends TabLayoutSource>(snapshot: T, paused: boo
       });
     });
     playing.current = transition;
+    // Skipping a transition rejects ready even when its DOM update succeeded.
+    void transition.ready.catch(() => {});
     void transition.finished.finally(() => {
       if (playing.current === transition) {
         playing.current = null;

@@ -4382,7 +4382,7 @@ mod tests {
 
     #[test]
     fn an_existing_folder_stays_a_folder() {
-        let dir = std::env::temp_dir();
+        let dir = std::path::PathBuf::from("target");
         let stored = folder_from_stored(dir.to_string_lossy().as_ref());
         assert_eq!(stored, dir.to_string_lossy());
     }

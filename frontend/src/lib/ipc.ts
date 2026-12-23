@@ -1,11 +1,16 @@
 import { invoke as tauriInvoke, type InvokeArgs, type InvokeOptions } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { recordIpc } from "./performance";
+import { recordIpc, traceStartup, recordBookmarkTime } from "./performance";
 
 export { listen } from "@tauri-apps/api/event";
 
 // Passage uses timing and outcome only. Never serialize payloads or failure messages.
 export function invoke<T>(cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promise<T> {
+  if (traceStartup && !import.meta.env.DEV) recordIpc();
+  if (traceStartup && cmd === "list_bookmarks") {
+    const start = performance.now();
+    return tauriInvoke<T>(cmd, args, options).finally(() => recordBookmarkTime(performance.now() - start));
+  }
   if (!import.meta.env.DEV || cmd.startsWith("passage_")) return tauriInvoke<T>(cmd, args, options);
   recordIpc();
   const startedAt = Date.now();

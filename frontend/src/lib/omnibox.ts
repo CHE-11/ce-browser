@@ -78,20 +78,64 @@ function entry(
   };
 }
 
-/**
- * Tabs, bookmarks, and the newest history rows, with the strings and frecency a keystroke needs.
- * Built when those lists change, then scanned on each key instead of indexing them again.
- */
-export function prepareOmnibox(
-  bookmarks: { title: string; url: string }[],
-  history: HistoryItem[],
-  tabs: TabInfo[],
-  activeId: number | null,
-  workspaces: Workspace[] = [],
-  currentWorkspace = "default",
-): OmniboxEntry[] {
+/** Tab progress changes dozens of times per navigation. Only rebuild the
+ * small tab portion on demand. Index saved pages in idle slices. */
+export function createOmniboxSource(
+  bookmarks: { title: string; url: string }[], history: HistoryItem[],
+) {
+  const rows: OmniboxEntry[] = [];
+  let cursor = 0;
+  let complete = false;
+  let visits: ReturnType<typeof historyByUrl> | undefined;
   const now = Date.now();
-  const visits = historyByUrl(history);
+  function fill(limit: number) {
+    visits ??= historyByUrl(history);
+    while (cursor < bookmarks.length && cursor < limit) {
+      const bookmark = bookmarks[cursor++];
+      rows.push(
+        entry({
+          kind: "bookmark",
+          title: bookmark.title,
+          url: bookmark.url,
+          frecency: frecency(visits.get(visitKey(bookmark.url)), now),
+          inlineScore: 0.25,
+        }),
+      );
+    }
+    if (cursor < bookmarks.length || complete) return;
+    complete = true;
+    for (const item of history.slice(0, HISTORY_LIMIT)) {
+      const score = frecency(item, now);
+      rows.push(
+        entry({
+          kind: "history",
+          title: item.title,
+          url: item.url,
+          historyId: item.id,
+          frecency: score,
+          inlineScore: score + (item.typedCount > 0 ? 0.2 : 0),
+        }),
+      );
+    }
+  }
+
+  function read(tabs: TabInfo[], activeId: number | null, workspaces: Workspace[] = [], currentWorkspace = "default") {
+    if (!complete) fill(bookmarks.length);
+    const saved = rows;
+    return tabEntries(tabs, activeId, workspaces, currentWorkspace, visits!, now).concat(saved);
+  }
+
+  read.warm = () => {
+    fill(cursor + 256);
+    return complete;
+  };
+  return read;
+}
+
+function tabEntries(
+  tabs: TabInfo[], activeId: number | null, workspaces: Workspace[], currentWorkspace: string,
+  visits: ReturnType<typeof historyByUrl>, now: number,
+) {
   const workspaceName = (id: string) => workspaces.find((item) => item.id === id)?.name;
   const rows: OmniboxEntry[] = [];
   for (const tab of tabs) {
@@ -108,30 +152,6 @@ export function prepareOmnibox(
         workspace: tab.workspace !== currentWorkspace ? workspaceName(tab.workspace) : undefined,
         frecency: visited,
         inlineScore: null,
-      }),
-    );
-  }
-  for (const bookmark of bookmarks) {
-    rows.push(
-      entry({
-        kind: "bookmark",
-        title: bookmark.title,
-        url: bookmark.url,
-        frecency: frecency(visits.get(visitKey(bookmark.url)), now),
-        inlineScore: 0.25,
-      }),
-    );
-  }
-  for (const item of history.slice(0, HISTORY_LIMIT)) {
-    const score = frecency(item, now);
-    rows.push(
-      entry({
-        kind: "history",
-        title: item.title,
-        url: item.url,
-        historyId: item.id,
-        frecency: score,
-        inlineScore: score + (item.typedCount > 0 ? 0.2 : 0),
       }),
     );
   }

@@ -516,23 +516,43 @@ pub fn clean(app: &AppHandle) -> Result<(), String> {
 }
 
 pub fn scan(app: &AppHandle) {
-    if paths::storage_root().is_none() {
-        return;
+    use crate::sync_watch::{Watch, identity};
+    static WATCH: std::sync::LazyLock<Mutex<Watch>> = std::sync::LazyLock::new(Default::default);
+    let Some(root) = paths::storage_root() else { return };
+    let mut watch = WATCH.lock().unwrap_or_else(|e| e.into_inner());
+    let now = std::time::Instant::now();
+    if !watch.due(&root, now) { return; }
+    let _span = crate::debug::performance::Span("sync_scan", std::time::Instant::now());
+    // The sync operation lock serializes root changes. Discover paths before
+    // taking the machine-wide write gate, which UI edits also use.
+    let discover = watch.discover(now);
+    if discover {
+        watch.documents = watched_paths(app);
+        watch.copies = cloud_copies(&root);
     }
+    let watched = watch.documents.clone();
+    let copies = watch.copies.clone();
+    let overlap_changed = discover && overlap_signature(&overlap_views(&root)) != published_overlaps();
     let _guard = gate();
     let mut ledger = load_ledger(app);
     let mut conflicts = load_conflicts(app);
     let machine = machine_id(app);
     let mut changed = false;
-    for path in watched_paths(app) {
+    for path in watched {
         let Some(key) = relative_key(app, &path) else {
             continue;
         };
-        if conflicts
-            .items
-            .iter()
-            .any(|item| item.path == key && item.cloud.is_empty())
+        let stamp = identity(&path);
+        let conflicted = conflicts.items.iter().any(|item| item.path == key && item.cloud.is_empty());
+        if !conflicted && ledger.files.get(&key).is_some_and(|row|
+            !row.inflight && watch.unchanged(&path, stamp, &row.hash))
         {
+            crate::debug::performance::mark("sync_cached");
+            continue;
+        }
+        crate::debug::performance::mark("sync_read");
+        watch.invalidate(&path);
+        if conflicted {
             if let Some(disk) = read_doc(&path) {
                 let row = ledger.files.get(&key).cloned();
                 let newer = row.as_ref().is_some_and(|row| {
@@ -595,8 +615,13 @@ pub fn scan(app: &AppHandle) {
             continue;
         }
         let Some(disk) = read_doc(&path) else {
+            watch.retry();
             continue;
         };
+        if stamp.is_some() && stamp != identity(&path) {
+            watch.retry();
+            continue;
+        }
         let Some(row) = ledger.files.get(&key).cloned() else {
             save_base(app, &key, &disk.bytes);
             ledger.files.insert(key, row_from(&disk, &machine));
@@ -615,6 +640,9 @@ pub fn scan(app: &AppHandle) {
             continue;
         }
         if hash == row.hash {
+            if disk.stamp.revision == row.revision && disk.stamp.written_at == row.written_at {
+                watch.remember(&path, stamp, &hash);
+            }
             if disk.stamp.revision > row.revision || disk.stamp.written_at > row.written_at {
                 if let Some(slot) = ledger.files.get_mut(&key) {
                     if disk.stamp.revision > slot.revision {
@@ -672,8 +700,6 @@ pub fn scan(app: &AppHandle) {
         let _ = hold(&mut conflicts, app, &key, "", &ours, Some(&disk), &ledger);
         changed = true;
     }
-    let root = paths::data_root(app);
-    let copies = cloud_copies(&root);
     let mut live_clouds = BTreeSet::new();
     for (copy, original) in copies {
         live_clouds.insert(copy.clone());
@@ -707,13 +733,13 @@ pub fn scan(app: &AppHandle) {
         let _ = save_ledger(app, &ledger);
         let _ = save_conflicts(app, &conflicts);
     }
-    let overlap_changed = overlap_signature(&overlap_views(&root)) != published_overlaps();
     if changed || overlap_changed {
         publish(app, &conflicts.items);
     }
 }
 
 pub fn apply_pending(app: &AppHandle) {
+    if pending().is_empty() { return; }
     let waiting = {
         let _guard = gate();
         pending().clone()
@@ -2145,9 +2171,7 @@ mod tests {
 
     #[test]
     fn a_sync_stamp_does_not_make_an_overlap_different() {
-        let dir = std::env::temp_dir().join(format!("ce-overlap-match-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = crate::files::test_dir("overlap-match");
         let left = dir.join("a.json");
         let right = dir.join("b.json");
         fs::write(&left, r#"{"theme":"zinc","syncStamp":{"revision":1}}"#).unwrap();
@@ -2160,8 +2184,7 @@ mod tests {
 
     #[test]
     fn numbered_copies_of_store_files_are_overlaps() {
-        let root = std::env::temp_dir().join(format!("ce-overlap-scan-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        let root = crate::files::test_dir("overlap-scan");
         let profile = root.join("Default");
         fs::create_dir_all(&profile).unwrap();
         fs::write(profile.join("history-text.json"), "{}").unwrap();

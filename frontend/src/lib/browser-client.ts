@@ -5,6 +5,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   AdblockStats,
+  StartupSample,
   AdblockElementAction,
   AdblockElementResult,
   DebugConsoleEntry,
@@ -1594,6 +1595,18 @@ export async function chooseSavePath(defaultPath: string, name: string, extensio
 }
 
 // Bookmarks
+
+export function reportSlowRestoreFrame() {
+  return emit("ce-restore-slow-frame");
+}
+
+export function reportStartupSample(sample: StartupSample) {
+  return emit("ce-startup-sample", sample);
+}
+
+export function reportBookmarksReady() {
+  return emit("ce-bookmarks-ready");
+}
 
 export function listBookmarks() {
   return invoke<BookmarkTree>("list_bookmarks");

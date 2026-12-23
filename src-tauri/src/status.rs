@@ -5,7 +5,7 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use url::Url;
 
 use crate::{files, paths, system, tabs, webview2};
@@ -127,7 +127,6 @@ pub fn emit_status_text(app: &AppHandle, tab_id: u32, text: String) {
 pub fn tick(app: &AppHandle) {
     tabs::refresh_unresponsive(app);
     let targets = tabs::status_targets(app);
-    let open = tabs::open_page_urls(app);
     let now = Instant::now();
     let emit = {
         let mut state = lock();
@@ -151,7 +150,8 @@ pub fn tick(app: &AppHandle) {
             state.dirty = false;
             state.last_save = now;
         }
-        let due = now.saturating_duration_since(state.last_emit) >= EMIT_EVERY;
+        let interval = if crate::restore_queue::active() { Duration::from_secs(5) } else { EMIT_EVERY };
+        let due = now.saturating_duration_since(state.last_emit) >= interval;
         if due {
             state.last_emit = now;
         }
@@ -160,8 +160,10 @@ pub fn tick(app: &AppHandle) {
     if let Some(sites) = emit.0 {
         store(app, sites);
     }
-    if emit.1 {
-        publish(app, &targets, &open);
+    if emit.1 && tabs::browser_labels(app).iter().any(|label| {
+        app.get_window(label).is_some_and(|window| !window.is_minimized().unwrap_or(false))
+    }) {
+        publish(app, &targets, &tabs::open_page_urls(app));
     }
 }
 
@@ -190,12 +192,18 @@ fn store(app: &AppHandle, sites: HashMap<String, u64>) {
 }
 
 fn publish(app: &AppHandle, targets: &[tabs::StatusPageTarget], open: &[(u32, String)]) {
-    let samples = tab_samples(app, targets, open);
+    let samples = crate::debug::performance::timed("status_tabs", || {
+        tab_samples(app, targets, open)
+    });
     let (system_used, system_total) = system_memory();
-    let app_used = app_working_set();
+    let app_used = sampled_working_set();
     let (sites, session) = {
         let state = lock();
-        (state.sites.clone(), state.session.clone())
+        let sites: HashMap<_, _> = targets.iter().map(|target| site_key(&target.url))
+            .chain(open.iter().map(|(_, url)| site_key(url)))
+            .filter_map(|key| state.sites.get(&key).map(|ms| (key, *ms)))
+            .collect();
+        (sites, state.session.clone())
     };
     let mut pages: Vec<StatusPage> = targets
         .iter()
@@ -316,6 +324,7 @@ fn tab_samples(
 ) -> HashMap<u32, TabSample> {
     let mut frames: Vec<(u32, Vec<String>)> = Vec::new();
     let mut matched: HashMap<u32, Vec<u32>> = HashMap::new();
+    let awake = tabs::awake_ids(app);
     for target in targets.iter().filter(|target| target.shown) {
         let candidates = page_candidates(app, &target.url);
         let mut pids = pids_for(&frames, &candidates);
@@ -336,16 +345,14 @@ fn tab_samples(
     // One environment lists every renderer. If the on-screen pages returned nothing, ask
     // one other awake page, then match again.
     if frames.is_empty() {
-        let awake = tabs::awake_ids(app);
         for (id, _) in open {
-            if !awake.contains(id) {
+            // Each query can block for 800 ms. Only try one extra environment.
+            if matched.contains_key(id) || !awake.contains(id) {
                 continue;
             }
             if let Some(webview) = tabs::page_view(app, *id) {
                 frames.extend(webview2::renderer_frames(&webview));
-                if !frames.is_empty() {
-                    break;
-                }
+                break;
             }
         }
         if !frames.is_empty() {
@@ -371,7 +378,6 @@ fn tab_samples(
             .collect();
     }
 
-    let awake = tabs::awake_ids(app);
     for (id, url) in open {
         if matched.contains_key(id) || !awake.contains(id) {
             continue;
@@ -382,10 +388,11 @@ fn tab_samples(
         }
     }
 
+    let shared = shared_memory_tabs(open, &matched);
     let mut samples = HashMap::new();
     for target in targets.iter().filter(|target| target.shown) {
         let pids = matched.get(&target.id).cloned().unwrap_or_default();
-        let shared = memory_shared(target.id, &target.url, &pids, open, &matched);
+        let shared = shared.contains(&target.id);
         let bytes = sum_working_set(&pids);
         let (used, heap) = if bytes > 0 {
             (Some(bytes), None)
@@ -396,7 +403,7 @@ fn tab_samples(
         };
         samples.insert(target.id, TabSample { used, heap, shared });
     }
-    for (id, url) in open {
+    for (id, _) in open {
         if samples.contains_key(id) {
             continue;
         }
@@ -407,7 +414,7 @@ fn tab_samples(
         if bytes == 0 {
             continue;
         }
-        let shared = memory_shared(*id, url, &pids, open, &matched);
+        let shared = shared.contains(id);
         samples.insert(
             *id,
             TabSample {
@@ -420,23 +427,33 @@ fn tab_samples(
     samples
 }
 
-fn memory_shared(
-    id: u32,
-    url: &str,
-    pids: &[u32],
+// Count shared sites and renderer ownership once per report. Avoid parsing
+// every other tab URL again for each sampled tab.
+fn shared_memory_tabs(
     open: &[(u32, String)],
     matched: &HashMap<u32, Vec<u32>>,
-) -> bool {
-    let key = site_key(url);
-    (!key.is_empty()
-        && open
-            .iter()
-            .any(|(other, other_url)| *other != id && site_key(other_url) == key))
-        || pids.iter().any(|pid| {
-            matched
-                .iter()
-                .any(|(other, other_pids)| *other != id && other_pids.contains(pid))
-        })
+) -> HashSet<u32> {
+    let mut sites = HashMap::new();
+    let mut renderers = HashMap::new();
+    let mut shared = HashSet::new();
+    for (id, url) in open {
+        let key = site_key(url);
+        if !key.is_empty()
+            && let Some(first) = sites.insert(key, *id)
+        {
+            shared.extend([first, *id]);
+        }
+    }
+    for (&id, pids) in matched {
+        for &pid in pids {
+            if let Some(other) = renderers.insert(pid, id)
+                && other != id
+            {
+                shared.extend([other, id]);
+            }
+        }
+    }
+    shared
 }
 
 fn pids_for(frames: &[(u32, Vec<String>)], candidates: &[String]) -> Vec<u32> {
@@ -535,6 +552,23 @@ pub(crate) fn system_memory() -> (u64, u64) {
     }
     let total = status.total_phys;
     (total.saturating_sub(status.avail_phys), total)
+}
+
+// The usage worker is the sole publisher. Reuse the total without keeping
+// process handles or stale per-tab renderer identities between samples.
+fn sampled_working_set() -> u64 {
+    static LAST: Mutex<Option<(Instant, u64)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|err| err.into_inner());
+    if let Some((when, bytes)) = *last
+        && when.elapsed() < Duration::from_secs(5)
+    {
+        return bytes;
+    }
+    let bytes = crate::debug::performance::timed("status_app_memory", app_working_set);
+    if bytes > 0 {
+        *last = Some((Instant::now(), bytes));
+    }
+    bytes
 }
 
 fn app_working_set() -> u64 {
@@ -755,6 +789,23 @@ mod tests {
             &["#/newtab".to_string()]
         ));
         assert!(!fragment_matches("http://localhost:1423/#/newtab", "new"));
+    }
+
+    #[test]
+    fn sharing_requires_another_tab_with_the_same_site_or_renderer() {
+        let open = [
+            (1, "https://www.example.com/a".into()),
+            (2, "https://example.com/b".into()),
+            (3, "ce://settings".into()),
+            (4, "ce://history".into()),
+            (5, "".into()),
+            (6, "".into()),
+        ];
+        let matched = super::HashMap::from([(3, vec![8, 9]), (4, vec![9]), (5, vec![7, 7])]);
+        assert_eq!(
+            super::shared_memory_tabs(&open, &matched),
+            super::HashSet::from([1, 2, 3, 4])
+        );
     }
 
     #[test]

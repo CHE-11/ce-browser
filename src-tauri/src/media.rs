@@ -201,23 +201,9 @@ const PAGE_SCRIPT: &str = r#"(async function () {
   return { title: document.title || "", html: root.outerHTML, css: css.slice(0, 500000) };
 })()"#;
 
-fn media_tabs(app: &AppHandle) -> Vec<u32> {
-    tabs::snapshot(app)
-        .tabs
-        .into_iter()
-        .filter(|tab| {
-            tab.loaded && (tab.url.starts_with("http://") || tab.url.starts_with("https://"))
-        })
-        .map(|tab| tab.id)
-        .collect()
-}
-
 pub fn list_playing(app: &AppHandle) -> Vec<MediaElement> {
     let mut found = Vec::new();
-    for tab in tabs::snapshot(app).tabs {
-        if !tab.loaded || !(tab.url.starts_with("http://") || tab.url.starts_with("https://")) {
-            continue;
-        }
+    for tab in tabs::media_pages(app) {
         let Some(webview) = tabs::page_view(app, tab.id) else {
             continue;
         };
@@ -265,8 +251,8 @@ pub fn set_all_muted(app: &AppHandle, muted: bool) -> Result<(), String> {
           return nodes.length;
         }})()"#
     );
-    for id in media_tabs(app) {
-        let Some(webview) = tabs::page_view(app, id) else {
+    for tab in tabs::media_pages(app) {
+        let Some(webview) = tabs::page_view(app, tab.id) else {
             continue;
         };
         let _ = webview2::evaluate(&webview, &script, Duration::from_secs(3), FAILURE);

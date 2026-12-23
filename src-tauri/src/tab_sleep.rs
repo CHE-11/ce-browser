@@ -18,7 +18,7 @@ pub fn init(app: &AppHandle) {
             refresh_due(&app);
             crate::system::apply_launch(&app);
             if ticks.is_multiple_of(5) {
-                crate::system::refresh_tray(&app);
+                crate::debug::performance::timed("refresh_tray", || crate::system::refresh_tray(&app));
             }
             if crate::system::saver_active(&app) || ticks.is_multiple_of(SLEEP_EVERY) {
                 tabs::wake_pinned(&app);
@@ -28,8 +28,8 @@ pub fn init(app: &AppHandle) {
                     }
                 }
             }
-            crate::system::sync_frames(&app);
-            crate::status::tick(&app);
+            crate::debug::performance::timed("sync_frames", || crate::system::sync_frames(&app));
+            crate::debug::performance::timed("status_tick", || crate::status::tick(&app));
         }
     });
 }

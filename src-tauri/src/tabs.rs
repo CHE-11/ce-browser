@@ -31,11 +31,6 @@ const EXTENSION_POPOUT_HEIGHT: f64 = 680.0;
 const PIN_LOAD_DELAY: Duration = Duration::from_millis(1500);
 /// Building a page view blocks the main thread. A new tab's address bar gets the keyboard first.
 const NEW_TAB_VIEW_DELAY: Duration = Duration::from_millis(50);
-/// Gap between two restored pinned tabs starting to load.
-const PIN_LOAD_GAP: Duration = Duration::from_millis(750);
-/// Longest wait for a loading page before the next restored pinned tab starts anyway.
-const PIN_LOAD_WAIT: Duration = Duration::from_secs(6);
-const PIN_QUIET_POLL: Duration = Duration::from_millis(200);
 const ZOOM_LEVELS: &[f64] = &[
     0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0,
 ];
@@ -1142,6 +1137,7 @@ pub struct Tabs(Mutex<TabsState>);
 
 pub fn init(app: &AppHandle) {
     crate::engine::attach(app);
+    crate::restore_queue::monitor_frames(app);
     app.manage(Tabs(Mutex::new(TabsState {
         tabs: Vec::new(),
         windows: vec![WindowChrome::new(WINDOW, UI)],
@@ -1310,7 +1306,6 @@ pub fn emit_tabs(app: &AppHandle) {
         }
     }
     let snapshot = snapshot(app);
-    #[cfg(debug_assertions)]
     crate::debug::performance::mark("snapshot");
     let _ = app.emit("tabs-changed", &snapshot);
     session::schedule(app);
@@ -1587,7 +1582,11 @@ fn preload_new_tab(app: &AppHandle, window: &str) {
     let window = window.to_string();
     std::thread::spawn(move || {
         // Let the current tab paint before creating another WebView2 controller.
-        std::thread::sleep(Duration::from_millis(250));
+        std::thread::sleep(PIN_LOAD_DELAY);
+        if crate::panel_startup::restoring() || crate::panel_startup::recovering()
+            || crate::restore_queue::interacting() || crate::popup::any_open(&app)
+            || with_state(&app, |state| state.page_loading()) { return; }
+        let Some(_permit) = crate::restore_queue::reserve() else { return };
         let tab = OpenTab {
             window,
             background: true,
@@ -1839,7 +1838,6 @@ fn open_page_view(app: &AppHandle, id: u32, dismiss: bool) -> Result<(), String>
     let Some((label, url)) = pending else {
         return Ok(());
     };
-    #[cfg(debug_assertions)]
     let _timer = crate::debug::performance::Span("create_view", std::time::Instant::now());
     if dismiss {
         if let Some(window) = with_state(app, |state| state.tab_window(id)) {
@@ -1877,6 +1875,7 @@ pub(crate) fn build_page_view(
     label: &str,
     url: Url,
 ) -> Result<Webview, String> {
+    let navigation = Mutex::new(None::<Instant>);
     let extension_page = is_extension_url(url.as_str());
     let window_label =
         with_state(app, |state| state.tab_window(id)).unwrap_or_else(|| WINDOW.to_string());
@@ -1888,6 +1887,10 @@ pub(crate) fn build_page_view(
     let load_app = app.clone();
     let title_app = app.clone();
     let window_app = app.clone();
+    let trace_internal = crate::debug::performance::tracing() && url.origin() == paths::app_origin(app).origin();
+    if trace_internal && url.fragment().is_some_and(|route| route.split('?').next() == Some("/bookmarks")) {
+        crate::debug::performance::mark("bookmarks_build");
+    }
     let mut builder = page_builder(app, id, label, WebviewUrl::External(url))
         // Tauri's handler consumes file drops on Windows. The page needs them for its own drop zones.
         .disable_drag_drop_handler()
@@ -1919,6 +1922,13 @@ pub(crate) fn build_page_view(
                 });
             if blank_report {
                 return;
+            }
+            if crate::debug::performance::tracing() {
+                let mut start = navigation.lock().unwrap_or_else(|e| e.into_inner());
+                if loading { *start = Some(Instant::now()); }
+                if finished && let Some(at) = start.take() {
+                    drop(crate::debug::performance::Span("navigation", at));
+                }
             }
             let extension_page = is_extension_url(&url);
             let new_tab_page = url == paths::NEW_TAB;
@@ -1970,7 +1980,7 @@ pub(crate) fn build_page_view(
                 focus_active(&load_app, &owner);
             } else if first && active {
                 focus_active(&load_app, &owner);
-            } else if !active && (loading || first)
+            } else if !active && (loading || (first && !crate::restore_queue::interacting()))
                 && !with_state(&load_app, |state| state.tab_mut(id).is_some_and(|tab| tab.preloaded_new_tab))
             {
                 if crate::popup::kind(&load_app, &owner).is_some() {
@@ -2006,6 +2016,9 @@ pub(crate) fn build_page_view(
                 let Some(tab) = state.tab_mut(id) else {
                     return None;
                 };
+                if tab.title_ready && tab.info.title == title {
+                    return None;
+                }
                 tab.title_ready = true;
                 tab.info.title = if title.trim().is_empty() {
                     tab.info.url.clone()
@@ -2016,7 +2029,7 @@ pub(crate) fn build_page_view(
             });
             if let Some((url, title)) = url {
                 history::set_title(&title_app, &url, &title);
-                emit_tabs(&title_app);
+                schedule_metadata(&title_app, true);
             }
         })
         .on_new_window(move |url, features| new_window(&window_app, Some(id), url, features));
@@ -2026,9 +2039,12 @@ pub(crate) fn build_page_view(
     if extension_page && !crate::guest::minimal() {
         builder = builder.initialization_script(crate::host_extensions::EXTENSION_TAB_JS);
     }
+    if trace_internal {
+        builder = builder.initialization_script(crate::debug::performance::script());
+    }
     // A visible webview's first frame is white. Keep it off the page until the document has painted.
-    let webview = window
-        .add_child(builder, parked_position(), size)
+    let webview = crate::debug::performance::timed("add_child", ||
+        window.add_child(builder, parked_position(), size))
         .map_err(|error| error.to_string())?;
     webview2::attach_page_hooks(app, &webview, id);
     let zoom = with_state(app, |state| {
@@ -3042,7 +3058,6 @@ pub fn open_site_window(app: &AppHandle, url: &str) -> Result<String, String> {
         return Err(error);
     }
     let _ = create_tab_on(app, &label, Some(url.to_string()), false, None);
-    let _ = ensure_bookmarks_host(app, &label);
     Ok(label)
 }
 
@@ -3132,6 +3147,7 @@ pub fn create_browser_window(app: &AppHandle, label: &str) -> Result<(), String>
     let ui_view = window
         .add_child(
             base_builder(app, &ui, WebviewUrl::App("index.html".into()))
+                .initialization_script(crate::debug::performance::script())
                 .disable_drag_drop_handler()
                 .background_color(background)
                 .initialization_script(page_background_script(app))
@@ -3453,9 +3469,9 @@ fn deliver_tab(
     layout(app, &label);
     apply_device_chrome(app, &label);
     if with_state(app, |state| state.chrome(&source).is_some()) {
-        let _ = ensure_bookmarks_host(app, &source);
+        adopt_bookmarks(app, &source);
     }
-    let _ = ensure_bookmarks_host(app, label);
+    adopt_bookmarks(app, label);
     if !new_window && let Some(window) = app.get_window(label) {
         let _ = window.set_focus();
     }
@@ -5195,6 +5211,33 @@ pub fn release_settled_page(app: &AppHandle, id: u32, url: &str) {
     }
 }
 
+// One pending batch for all views. Progress alone has no session or
+// extension state to persist. Selection and navigation still publish immediately.
+fn schedule_metadata(app: &AppHandle, persist: bool) {
+    use std::sync::{OnceLock, mpsc};
+    static TX: OnceLock<mpsc::SyncSender<()>> = OnceLock::new();
+    static DIRTY: AtomicBool = AtomicBool::new(false);
+    if persist { DIRTY.store(true, Ordering::Release); }
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let app = app.clone();
+        std::thread::spawn(move || {
+            while rx.recv().is_ok() {
+                std::thread::sleep(Duration::from_millis(50));
+                let _ = rx.try_recv();
+                if DIRTY.swap(false, Ordering::AcqRel) || TAB_EMIT_HOLD.load(Ordering::SeqCst) > 0 {
+                    emit_tabs(&app);
+                } else {
+                    crate::debug::performance::mark("progress_snapshot");
+                    let _ = app.emit("tabs-changed", snapshot(&app));
+                }
+            }
+        });
+        tx
+    });
+    let _ = tx.try_send(());
+}
+
 /// Moves the load bar forward. It never goes back while one navigation runs.
 pub fn set_progress(app: &AppHandle, id: u32, progress: u8) {
     let changed = with_state(app, |state| {
@@ -5206,7 +5249,7 @@ pub fn set_progress(app: &AppHandle, id: u32, progress: u8) {
         Some(())
     });
     if changed.is_some() {
-        emit_tabs(app);
+        schedule_metadata(app, false);
     }
 }
 
@@ -5504,7 +5547,14 @@ pub fn note_user_navigation(app: &AppHandle, id: u32) {
 }
 
 pub fn update_favicon(app: &AppHandle, id: u32, favicon: Option<String>) {
-    update(app, id, |tab| tab.info.favicon = favicon);
+    if with_state(app, |state| {
+        let Some(tab) = state.tab_mut(id) else { return false };
+        if tab.info.favicon == favicon { return false; }
+        tab.info.favicon = favicon;
+        true
+    }) {
+        schedule_metadata(app, true);
+    }
 }
 
 /// Favicon bytes for this tab. A near-black glyph is redrawn on a light plate and that
@@ -5587,18 +5637,17 @@ fn select_restored(app: &AppHandle, id: u32) -> Result<(), String> {
 /// `collapse` replaces the selection with this tab. Shift- and ctrl-clicks keep the group.
 /// `load` builds a missing page view. Session restore leaves a held download unloaded.
 fn set_active(app: &AppHandle, id: u32, collapse: bool, load: bool) -> Result<(), String> {
-    #[cfg(debug_assertions)]
     let _timer = crate::debug::performance::Span("activation", std::time::Instant::now());
-    #[cfg(debug_assertions)]
-    let _category = crate::debug::performance::Span(
-        with_state(app, |state| match state.tab_mut(id) {
-            Some(tab) if tab.info.sleeping || tab.hidden => "switch_sleeping",
-            Some(tab) if tab.webview.is_some() && tab.painted => "switch_warm",
-            Some(tab) if tab.restore_address.is_some() => "switch_restored",
-            _ => "switch_new",
-        }),
-        Instant::now(),
-    );
+    let _category = (cfg!(debug_assertions) || crate::debug::performance::tracing())
+        .then(|| crate::debug::performance::Span(
+                with_state(app, |state| match state.tab_mut(id) {
+                    Some(tab) if tab.info.sleeping || tab.hidden => "switch_sleeping",
+                    Some(tab) if tab.webview.is_some() && tab.painted => "switch_warm",
+                    Some(tab) if tab.restore_address.is_some() => "switch_restored",
+                    _ => "switch_new",
+                }),
+                Instant::now(),
+            ));
     if let Some(window) = with_state(app, |state| state.tab_window(id)) {
         crate::peek::close(app, &window);
         let previous = with_state(app, |state| state.active_of(&window));
@@ -5805,12 +5854,12 @@ pub(crate) fn apply_page_bounds(
     view: &Webview,
     bounds: crate::engine::PageBounds,
     _metric: &'static str,
-) {
-    let Some(id) = crate::engine::id_from_label(view.label()) else { return };
+) -> bool {
+    let Some(id) = crate::engine::id_from_label(view.label()) else { return false };
     let previous = with_state(app, |state| state.tab_mut(id)?.applied_bounds);
     let (size, position) = bounds_changes(previous, bounds);
     if !size && !position {
-        return;
+        return false;
     }
     #[cfg(debug_assertions)]
     crate::debug::performance::mark(_metric);
@@ -5831,13 +5880,13 @@ pub(crate) fn apply_page_bounds(
             tab.applied_bounds = (sized && moved).then_some(bounds);
         }
     });
+    previous.is_none_or(|old| old.parked != bounds.parked)
 }
 
 /// Puts each painted page on screen, beside its split partner when it has one.
 /// A tab that has not painted yet leaves the browser UI showing through. A page that
 /// has already painted stays up while the next document loads.
 fn place_pages(app: &AppHandle, window: &str, resize: bool) {
-    #[cfg(debug_assertions)]
     let _timer = crate::debug::performance::Span("placement", std::time::Instant::now());
     devtools_follow(app, window);
     let (position, page_size) = page_rect(app, window);
@@ -5893,7 +5942,7 @@ fn place_pages(app: &AppHandle, window: &str, resize: bool) {
             .filter(|tab| tab.info.window == window)
             .filter(|tab| !tab.applied_bounds.is_some_and(|b| {
                 b.parked && b.width == page_size.width && b.height == page_size.height
-            }) || teams_page(&tab.info.url))
+            }))
             .filter_map(|tab| tab.webview.as_ref())
             .filter(|label| !shown.iter().any(|(item, _)| item == *label))
             .cloned()
@@ -6117,7 +6166,6 @@ pub fn refocus_window(app: &AppHandle, window: &str) {
 }
 
 fn focus_active(app: &AppHandle, window: &str) {
-    #[cfg(debug_assertions)]
     let _timer = crate::debug::performance::Span("focus", Instant::now());
     let target = with_state(app, |state| {
         let id = state.active_of(window)?;
@@ -6855,6 +6903,21 @@ pub fn open_page_urls(app: &AppHandle) -> Vec<(u32, String)> {
     })
 }
 
+/// Media scans only need loaded web pages across all windows and workspaces.
+/// Avoid cloning extension panels, groups and other unrelated snapshot data.
+pub(crate) fn media_pages(app: &AppHandle) -> Vec<TabInfo> {
+    let mut pages: Vec<_> = with_state(app, |state| {
+        state.tabs.iter().filter(|tab| {
+            !tab.shelf && tab.info.loaded && tab.webview.is_some()
+                && (tab.info.url.starts_with("https://") || tab.info.url.starts_with("http://"))
+        }).map(|tab| tab.info.clone()).collect()
+    });
+    for tab in &mut pages {
+        tab.site = paths::site_of(&tab.url);
+    }
+    pages
+}
+
 struct BookmarksTarget {
     folder: Option<String>,
 }
@@ -6873,43 +6936,23 @@ fn bookmarks_target(url: &str) -> Option<BookmarksTarget> {
     Some(BookmarksTarget { folder })
 }
 
-/// Loads the window's bookmarks page in the background when it does not have one yet.
-/// A bookmarks tab already in the window is adopted, including one restored from the session.
-pub fn ensure_bookmarks_host(app: &AppHandle, window: &str) -> Result<(), String> {
-    let existing = with_state(app, |state| state.resident_bookmarks(window));
-    if existing.is_none() {
-        preload_new_tab(app, window);
-    }
-    if let Some(id) = existing {
-        let needs_view = with_state(app, |state| {
-            state
-                .index_of(id)
-                .is_some_and(|index| state.tabs[index].webview.is_none())
-        });
-        if needs_view {
-            ensure_webview(app, id)?;
+/// Associate a saved or moved tab with its window without starting a renderer.
+fn adopt_bookmarks(app: &AppHandle, window: &str) -> Option<u32> {
+    with_state(app, |state| {
+        if let Some(id) = state.resident_bookmarks(window) {
+            return Some(id);
         }
-        return Ok(());
-    }
-    let adopted = with_state(app, |state| {
-        state
-            .tabs
-            .iter()
-            .find(|tab| tab.info.window == window && bookmarks_target(&tab.info.url).is_some())
-            .map(|tab| tab.info.id)
-    });
-    if let Some(id) = adopted {
-        with_state(app, |state| {
-            if let Some(chrome) = state.chrome_mut(window) {
-                chrome.bookmarks = Some(id);
-            }
-        });
-        let needs_view = with_state(app, |state| {
-            state
-                .index_of(id)
-                .is_some_and(|index| state.tabs[index].webview.is_none())
-        });
-        if needs_view {
+        let id = state.tabs.iter()
+            .find(|tab| tab.info.window == window && bookmarks_target(&tab.info.url).is_some())?
+            .info.id;
+        state.chrome_mut(window)?.bookmarks = Some(id);
+        Some(id)
+    })
+}
+
+fn ensure_bookmarks_host(app: &AppHandle, window: &str) -> Result<(), String> {
+    if let Some(id) = adopt_bookmarks(app, window) {
+        if with_state(app, |state| state.tab_mut(id).is_some_and(|tab| tab.webview.is_none())) {
             ensure_webview(app, id)?;
         }
         return Ok(());
@@ -6939,6 +6982,7 @@ pub fn reveal_bookmarks(
     window: &str,
     folder: Option<&str>,
 ) -> Result<u32, String> {
+    crate::debug::performance::mark("bookmarks_requested");
     ensure_bookmarks_host(app, window)?;
     let id = with_state(app, |state| state.resident_bookmarks(window))
         .ok_or("Bookmarks is not ready.")?;
@@ -7524,6 +7568,9 @@ pub fn set_pinned(app: &AppHandle, id: u32, pinned: bool) {
 /// Wakes every pinned tab that was suspended. A pinned tab with no page view yet loads too, one per
 /// call and only while no page is loading: each new page view holds up the window while it is built.
 pub fn wake_pinned(app: &AppHandle) {
+    if crate::panel_startup::recovering() || crate::panel_startup::restoring()
+        || crate::restore_queue::interacting() || crate::popup::any_open(app) { return; }
+    let Some(_permit) = crate::restore_queue::reserve() else { return };
     let (sleeping, missing) = with_state(app, |state| {
         let sleeping: Vec<u32> = state
             .tabs
@@ -7540,74 +7587,61 @@ pub fn wake_pinned(app: &AppHandle) {
         (sleeping, missing)
     });
     let mut changed = false;
-    for id in sleeping.into_iter().chain(missing) {
+    for id in sleeping {
         changed |= ready_pinned(app, id);
+    }
+    if let Some(id) = missing {
+        changed |= open_page_view(app, id, false).is_ok();
     }
     if changed {
         emit_tabs(app);
     }
 }
 
-/// Restored tabs start without a page view so the window opens at once. After the selected page
-/// has had its turn, the others load in the background, one at a time, and stay unfocused.
-/// Tabs in the current workspace go first.
+fn restore_priority(tab: &Tab, workspace: &str) -> Option<(bool, bool)> {
+    (tab.info.window == WINDOW && tab.webview.is_none() && !tab.shelf && !tab.hold_download
+        && tab.restore_address.is_some() && (tab.info.pinned || bookmarks_target(&tab.info.url).is_none()))
+        .then_some((!tab.info.pinned, tab.info.workspace != workspace))
+}
+
+fn restore_order(tabs: &[Tab], ids: &HashSet<u32>, workspace: &str) -> Vec<u32> {
+    let mut queue: Vec<_> = tabs.iter()
+        .filter(|tab| ids.contains(&tab.info.id))
+        .filter_map(|tab| Some((restore_priority(tab, workspace)?, tab.info.id)))
+        .collect();
+    queue.sort_by_key(|entry| entry.0);
+    queue.into_iter().map(|(_, id)| id).collect()
+}
+
+// A single worker owns background creation. Foreground calls can claim a tab
+// while the worker waits, so recheck ownership immediately before open_page_view.
 fn load_restored_later(app: &AppHandle, ids: Vec<u32>) {
     let app = app.clone();
     std::thread::spawn(move || {
+        let _permit = loop {
+            if let Some(permit) = crate::restore_queue::reserve() { break permit; }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        let mut pace = crate::restore_queue::Pace::new();
         std::thread::sleep(PIN_LOAD_DELAY);
-        let pending = with_state(&app, |state| {
-            let workspace = state.workspace_of(WINDOW);
-            let mut here = Vec::new();
-            let mut elsewhere = Vec::new();
-            for id in ids {
-                let Some(index) = state.index_of(id) else {
-                    continue;
-                };
-                let tab = &state.tabs[index];
-                if tab.webview.is_some() || tab.shelf || tab.hold_download {
-                    continue;
-                }
-                if tab.info.workspace == workspace {
-                    here.push(id);
-                } else {
-                    elsewhere.push(id);
-                }
-            }
-            here.extend(elsewhere);
-            here
+        let ids: HashSet<_> = ids.into_iter().collect();
+        let queue = with_state(&app, |state| {
+            restore_order(&state.tabs, &ids, &state.workspace_of(WINDOW))
         });
-        for id in pending {
-            wait_for_quiet(&app);
-            let still = with_state(&app, |state| {
-                state.index_of(id).is_some_and(|index| {
-                    let tab = &state.tabs[index];
-                    tab.info.window == WINDOW && tab.webview.is_none() && !tab.hold_download && !tab.shelf
-                })
+        for id in queue {
+            let eligible = || with_state(&app, |state| {
+                state.tab_mut(id).is_some_and(|tab| restore_priority(tab, "").is_some())
             });
-            if !still {
-                continue;
-            }
-            // Leave menus open. This tab is not being selected.
+            if !eligible() { continue; }
+            if !pace.wait(&app, || with_state(&app, |state| state.page_loading())) { break; }
+            if !eligible() { continue; }
+            let started = Instant::now();
             if open_page_view(&app, id, false).is_ok() {
                 emit_tabs(&app);
             }
-            std::thread::sleep(PIN_LOAD_GAP);
+            std::thread::sleep(pace.next_gap(started.elapsed()));
         }
     });
-}
-
-/// Waits while a popup is open, since building a page view closes it, and while a page is still
-/// loading, up to `PIN_LOAD_WAIT`.
-fn wait_for_quiet(app: &AppHandle) {
-    let started = Instant::now();
-    loop {
-        let popup = crate::popup::any_open(app);
-        let loading = with_state(app, |state| state.page_loading());
-        if !popup && (!loading || started.elapsed() >= PIN_LOAD_WAIT) {
-            return;
-        }
-        std::thread::sleep(PIN_QUIET_POLL);
-    }
 }
 
 /// A pinned tab keeps its page view and comes back if it was suspended.
@@ -9691,7 +9725,6 @@ pub fn schedule_resize(app: &AppHandle, label: &str, dpi_changed: bool) {
 }
 
 pub fn layout(app: &AppHandle, window_label: &str) {
-    #[cfg(debug_assertions)]
     let _timer = crate::debug::performance::Span("layout", std::time::Instant::now());
     let Some(window) = app.get_window(window_label) else {
         return;
@@ -10073,6 +10106,7 @@ pub fn session_tabs(app: &AppHandle) -> SessionState {
 }
 
 pub struct RestoreState {
+    pub startup_home: Option<String>,
     pub tabs: Vec<SessionTab>,
     pub active: Option<usize>,
     pub groups: Vec<TabGroup>,
@@ -10081,18 +10115,19 @@ pub struct RestoreState {
     pub split: Option<(usize, usize, f64)>,
 }
 
-/// Restored tabs get their entry back but no page view until they are selected.
+/// Publish the complete strip before starting the foreground and then queued pages.
 pub fn restore(app: &AppHandle, restored: RestoreState) -> Result<(), String> {
     // Both open and update publish a full snapshot. Keep incomplete strips
     // (and their session saves) private, including on early error returns.
     let hold = TabEmitHold::new();
+    let home = restored.startup_home.clone();
     let result = restore_metadata(app, restored);
     drop(hold);
     flush_held_tab_emit(app);
     let (target, ids) = result?;
-    let shown = match target {
-        Some(id) => select_restored(app, id),
-        None => create_tab(app, None, false, None).map(|_| ()),
+    let shown = match (home, target) {
+        (None, Some(id)) => select_restored(app, id),
+        (home, _) => create_tab(app, home, false, None).map(|_| ()),
     };
     if !crate::panel_startup::recovering() {
         load_restored_later(app, ids);
@@ -10151,6 +10186,7 @@ fn restore_metadata(app: &AppHandle, restored: RestoreState) -> Result<(Option<u
         memberships.push((id, tab.group_id));
         ids.push(id);
     }
+    adopt_bookmarks(app, WINDOW);
     // Groups are attached once every tab exists. Attaching them while tabs open would drop
     // each group that has no tab yet.
     with_state(app, |state| {
@@ -10209,7 +10245,6 @@ fn restore_metadata(app: &AppHandle, restored: RestoreState) -> Result<(Option<u
             .or_else(|| ids.iter().find(|id| in_workspace(id)))
             .copied()
     });
-    #[cfg(debug_assertions)]
     crate::debug::performance::mark("metadata_ready");
     Ok((target, ids))
 }
@@ -11636,7 +11671,7 @@ mod tests {
 
     #[test]
     fn one_folder_keeps_one_debugging_port() {
-        let dir = std::env::temp_dir().join("ce-browser-debugging-port-test");
+        let dir = std::path::PathBuf::from("target/ce-browser-debugging-port-test");
         let first = browser_args(&dir);
         assert_eq!(browser_args(&dir), first);
         let port = debugging_port(&dir).expect("a free port");
@@ -11874,6 +11909,45 @@ mod tests {
         tab.info.url = url.to_string();
         tab.info.pinned = true;
         tab
+    }
+
+    #[test]
+    fn representative_pin_queues_preserve_order_and_skip_foreground_and_bookmarks() {
+        for count in [5, 10, 15] {
+            let mut tabs = vec![tab(99, None, DEFAULT_WORKSPACE)];
+            for id in 1..=count {
+                tabs.push(pinned_url(&format!("https://{id}.example"), id));
+            }
+            let mut manager = tab(100, None, DEFAULT_WORKSPACE);
+            manager.info.url = "ce://bookmarks".into();
+            tabs.push(manager);
+            for tab in &mut tabs {
+                tab.restore_address = Some(tab.info.url.clone());
+                tab.webview = None;
+            }
+            tabs[2].webview = Some("tab-2".into());
+            let ids = tabs.iter().map(|t| t.info.id).collect();
+            let expected: Vec<u32> = (1..=count).filter(|i| *i != 2).chain([99]).collect();
+            assert_eq!(restore_order(&tabs, &ids, DEFAULT_WORKSPACE), expected);
+        }
+    }
+
+    #[test]
+    fn restore_priority_skips_promoted_moved_and_cancelled_tabs() {
+        let mut pin = pinned_url("https://pin.example", 1);
+        pin.webview = None;
+        pin.restore_address = Some(pin.info.url.clone());
+        let mut ordinary = tab(2, None, DEFAULT_WORKSPACE);
+        ordinary.webview = None;
+        ordinary.restore_address = Some(ordinary.info.url.clone());
+        assert!(restore_priority(&pin, "other").unwrap() < restore_priority(&ordinary, DEFAULT_WORKSPACE).unwrap());
+        pin.webview = Some("tab-1".into());
+        assert_eq!(restore_priority(&pin, ""), None);
+        pin.webview = None;
+        pin.info.window = "other".into();
+        assert_eq!(restore_priority(&pin, ""), None);
+        ordinary.restore_address = None;
+        assert_eq!(restore_priority(&ordinary, ""), None);
     }
 
     #[test]

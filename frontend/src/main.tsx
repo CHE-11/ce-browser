@@ -1,6 +1,6 @@
 import "./lib/console-capture";
 import { lazy, Profiler, StrictMode, Suspense } from "react";
-import { startPerformanceTracking, recordCommit } from "./lib/performance";
+import { startPerformanceTracking, recordCommit, traceStartup } from "./lib/performance";
 import { createRoot } from "react-dom/client";
 import { applyAppearance, applyFont, noteWindowsScheme, readAppearance, readFont } from "./lib/appearance";
 import { getUserStyles, getWindowsColorScheme, onUserStylesChanged, onWindowsColorScheme } from "./lib/browser-client";
@@ -37,21 +37,26 @@ const BookmarksPage = lazy(() => import("./features/Bookmarks/Bookmarks.page").t
 const BoardsPage = lazy(() => import("./built_in_extensions/boards/page/Boards.page").then((module) => ({ default: module.BoardsPage })));
 const HistoryPage = lazy(() => import("./features/History/History.page").then((module) => ({ default: module.HistoryPage })));
 
-if (import.meta.env.DEV) startPerformanceTracking();
-const appearance = readAppearance();
-applyAppearance(appearance.theme, appearance.colorMode);
-applyFont(readFont());
-applyZoom(readZoom());
+// Vite can re-evaluate this entry after an edit. A webview owns one root,
+// one set of performance observers and one set of appearance listeners.
+const existingRoot = import.meta.hot?.data.reactRoot as ReturnType<typeof createRoot> | undefined;
+if (!existingRoot) {
+  if (import.meta.env.DEV || traceStartup) startPerformanceTracking();
+  const appearance = readAppearance();
+  applyAppearance(appearance.theme, appearance.colorMode);
+  applyFont(readFont());
+  applyZoom(readZoom());
 
-void getWindowsColorScheme()
-  .then((scheme) => noteWindowsScheme(scheme))
-  .catch(() => undefined);
-void onWindowsColorScheme((scheme) => noteWindowsScheme(scheme));
+  void getWindowsColorScheme()
+    .then((scheme) => noteWindowsScheme(scheme))
+    .catch(() => undefined);
+  void onWindowsColorScheme((scheme) => noteWindowsScheme(scheme));
 
-void getUserStyles()
-  .then((styles) => applyUserStyles(styles.css))
-  .catch(() => undefined);
-void onUserStylesChanged((styles) => applyUserStyles(styles.css));
+  void getUserStyles()
+    .then((styles) => applyUserStyles(styles.css))
+    .catch(() => undefined);
+  void onUserStylesChanged((styles) => applyUserStyles(styles.css));
+}
 
 const GuestBrowser = lazy(() => import("./features/Guest/Guest.page").then(m => ({ default: m.GuestPage })));
 const GuestStart = lazy(() => import("./features/Guest/GuestStart.page").then(m => ({ default: m.GuestStartPage })));
@@ -141,7 +146,9 @@ if (!root) {
 
 // A website could frame the app origin to reach the browser commands. Framed copies render nothing.
 if (window.top === window.self) {
-  createRoot(root).render(
+  const reactRoot = existingRoot ?? createRoot(root);
+  if (import.meta.hot) import.meta.hot.data.reactRoot = reactRoot;
+  reactRoot.render(
     <StrictMode>
       <Suspense fallback={<div id="route-loading" className="size-full" aria-busy="true" />}>
         {import.meta.env.DEV ? <Profiler id="app" onRender={recordCommit}><App /></Profiler> : <App />}

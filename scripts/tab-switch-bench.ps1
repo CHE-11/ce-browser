@@ -73,6 +73,8 @@ $expression = @'
         count: times.length,
         medianMs: (times[mid] + times[Math.floor((times.length - 1) / 2)]) / 2,
         p95Ms: times[Math.ceil(times.length * 0.95) - 1],
+        worstMs: times.at(-1),
+        over50Ms: times.filter(ms => ms > 50).length,
       };
     }
     return result;

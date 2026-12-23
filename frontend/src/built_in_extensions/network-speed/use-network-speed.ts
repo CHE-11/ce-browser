@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { networkSpeed } from "@/lib/browser-client";
+import { pollVisible } from "@/lib/visible-poll";
+import { sameFields } from "@/lib/tab-render";
 import type { NetworkSpeed } from "@type/browser";
 
 const EMPTY: NetworkSpeed = {
@@ -23,28 +25,15 @@ export function useNetworkSpeed() {
 
   useEffect(() => {
     let gone = false;
-    let pending = false;
-    const tick = () => {
-      if (pending) {
-        return;
+    const stop = pollVisible(async () => {
+      const next = await networkSpeed().catch(() => null);
+      if (next && !gone) {
+        setSpeed(previous => sameFields(previous, next) ? previous : next);
       }
-      pending = true;
-      void networkSpeed()
-        .then((next) => {
-          if (!gone) {
-            setSpeed(next);
-          }
-        })
-        .catch(() => {})
-        .finally(() => {
-          pending = false;
-        });
-    };
-    tick();
-    const timer = window.setInterval(tick, 1000);
+    }, 1000);
     return () => {
       gone = true;
-      window.clearInterval(timer);
+      stop();
     };
   }, []);
 

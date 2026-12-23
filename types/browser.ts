@@ -1,3 +1,11 @@
+/** Timing pairs contain age at dispatch and duration, both in microseconds. */
+export type StartupSample = {
+  counters: [commits: number, ipc: number, tasks: number, blockedUs: number, maxInputUs: number, bookmarksUs: number];
+  frames: [number, number][];
+  inputs: [number, number][];
+  pointers: [number, number][];
+};
+
 export type TabInfo = {
   id: number;
   /** Display URL. Internal pages use `ce://<page>`. */

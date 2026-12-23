@@ -7,7 +7,9 @@ param(
     [string]$Url = "https://example.com",
     [ValidateRange(1, 500)][int]$Tabs = 1,
     [ValidateRange(2, 10000)][int]$Switches = 100,
-    [ValidateRange(0, 120)][int]$IdleSeconds = 0
+    [ValidateRange(0, 120)][int]$IdleSeconds = 0,
+    [ValidateRange(0, 2147483647)][int]$TraceProcessId = 0,
+    [ValidateRange(1, 120)][int]$SampleSeconds = 60
 )
 
 $ErrorActionPreference = "Stop"
@@ -15,7 +17,7 @@ $root = Split-Path -Parent $PSScriptRoot
 $passage = Join-Path $root "scripts\passage.ps1"
 
 function Read-TreeUsage([int]$Root) {
-    $all = Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, WorkingSetSize, UserModeTime, KernelModeTime
+    $all = Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, WorkingSetSize, UserModeTime, KernelModeTime, ReadTransferCount, WriteTransferCount, Name
     $ids = [System.Collections.Generic.HashSet[int]]::new()
     [void]$ids.Add($Root)
     $changed = $true
@@ -32,14 +34,61 @@ function Read-TreeUsage([int]$Root) {
     }
     $sum = [int64]0
     $ticks = @{}
+    $transfers = @{}
+    $webviews = 0
     foreach ($proc in $all) {
         if ($ids.Contains([int]$proc.ProcessId)) {
             $sum += [int64]$proc.WorkingSetSize
+            if ($proc.Name -eq "msedgewebview2.exe") { $webviews++ }
+            $transfers[[int]$proc.ProcessId] = @([int64]$proc.ReadTransferCount, [int64]$proc.WriteTransferCount)
             $ticks[[int]$proc.ProcessId] = [int64]$proc.UserModeTime + [int64]$proc.KernelModeTime
         }
     }
     if (!$ticks.ContainsKey($Root)) { throw "Browser process exited during measurement" }
-    return @{ bytes = $sum; ticks = $ticks; at = [Diagnostics.Stopwatch]::GetTimestamp() }
+    return @{ bytes = $sum; ticks = $ticks; transfers = $transfers; webviews = $webviews; at = [Diagnostics.Stopwatch]::GetTimestamp() }
+}
+
+# This path also works with a running optimized build. It opens no tabs,
+# requires no Passage endpoint and emits only aggregate numeric samples.
+if ($TraceProcessId) {
+    $before = Read-TreeUsage $TraceProcessId
+    $origin = $before.at
+    $started = [Diagnostics.Stopwatch]::StartNew()
+    while ($started.Elapsed.TotalSeconds -lt $SampleSeconds) {
+        Start-Sleep -Milliseconds 1000
+        $after = Read-TreeUsage $TraceProcessId
+        $seconds = ($after.at - $before.at) / [Diagnostics.Stopwatch]::Frequency
+        $cpu = $read = $written = [long]0
+        foreach ($id in $after.ticks.Keys) {
+            if (!$before.ticks.ContainsKey($id)) { continue }
+            $cpu += $after.ticks[$id] - $before.ticks[$id]
+            $read += $after.transfers[$id][0] - $before.transfers[$id][0]
+            $written += $after.transfers[$id][1] - $before.transfers[$id][1]
+        }
+        $gpu = $null
+        try {
+            $engines = Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -Property Name, UtilizationPercentage
+            foreach ($engine in $engines) {
+                if ($engine.Name -match '^pid_(\d+)_' -and $after.ticks.ContainsKey([int]$Matches[1])) {
+                    $gpu = [Math]::Max([double]$gpu, [double]$engine.UtilizationPercentage)
+                }
+            }
+        } catch { $gpu = $null }
+        [pscustomobject]@{
+            # Timestamp the process sample itself. GPU queries can finish much later.
+            intervalStartMs = [Math]::Round(($before.at - $origin) * 1000 / [Diagnostics.Stopwatch]::Frequency, 3)
+            elapsedMs = [Math]::Round(($after.at - $origin) * 1000 / [Diagnostics.Stopwatch]::Frequency, 3)
+            cpuOneCorePercent = [Math]::Round($cpu / 1e5 / $seconds, 2)
+            busiestGpuEnginePercent = $gpu
+            readBytes = $read
+            writtenBytes = $written
+            workingSetBytes = $after.bytes
+            processes = $after.ticks.Count
+            webview2Processes = $after.webviews
+        } | ConvertTo-Json -Compress
+        $before = $after
+    }
+    return
 }
 
 function Measure-IdleUsage([int]$Root, [string]$Phase) {

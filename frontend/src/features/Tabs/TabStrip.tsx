@@ -28,11 +28,21 @@ function useOverflow(element: HTMLElement | null) {
     }
     const measure = () => setOverflowing(element.scrollWidth > element.clientWidth + 1);
     measure();
-    const resize = new ResizeObserver(measure);
+    // A single commit can change dozens of tab classes. Read geometry once.
+    let frame = 0;
+    const schedule = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        measure();
+      });
+    };
+    const resize = new ResizeObserver(schedule);
     resize.observe(element);
-    const mutate = new MutationObserver(measure);
+    const mutate = new MutationObserver(schedule);
     mutate.observe(element, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
     return () => {
+      cancelAnimationFrame(frame);
       resize.disconnect();
       mutate.disconnect();
     };

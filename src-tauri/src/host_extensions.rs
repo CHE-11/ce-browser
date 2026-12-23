@@ -387,10 +387,10 @@ pub fn start(app: &AppHandle) {
     }
     let app = app.clone();
     std::thread::spawn(move || {
-        reconcile_permissions(&app);
-        sync_backgrounds(&app);
-        sync_page_toolbars(&app);
-        refresh_webviews(&app);
+        crate::debug::performance::timed("extension_permissions", || reconcile_permissions(&app));
+        crate::debug::performance::timed("extension_workers", || sync_backgrounds(&app));
+        crate::debug::performance::timed("extension_toolbars", || sync_page_toolbars(&app));
+        crate::debug::performance::timed("extension_views", || refresh_webviews(&app));
     });
 }
 
@@ -2244,18 +2244,20 @@ fn sync_backgrounds(app: &AppHandle) {
     if crate::panel_startup::recovering() {
         return;
     }
-    let wanted: HashSet<String> = state(app)
+    let records = state(app);
+    let wanted: HashSet<String> = records
         .iter()
+        .filter(|record| record.enabled)
         .filter_map(|record| {
             let loaded = load_record(app, record)?;
-            if record.enabled && !loaded.manifest.background.is_empty() {
+            if !loaded.manifest.background.is_empty() {
                 Some(record.id.clone())
             } else {
                 None
             }
         })
         .collect();
-    for record in state(app) {
+    for record in records {
         if !wanted.contains(&record.id) {
             close_background(app, &record.id);
         }
@@ -2416,10 +2418,10 @@ pub fn note_downloads(app: &AppHandle) {
 }
 
 fn broadcast(app: &AppHandle, event: &str) {
-    let backgrounds: Vec<String> = state(app)
-        .iter()
-        .filter(|record| record.enabled)
-        .map(|record| background_label(&record.id))
+    let labels: Vec<_> = app.state::<HostExtensions>().0.lock().expect("host extensions lock")
+        .records.iter().filter(|record| record.enabled)
+        .map(|record| background_label(&record.id)).collect();
+    let backgrounds: Vec<String> = labels.into_iter()
         .filter(|label| app.get_webview(label).is_some())
         .collect();
     if backgrounds.is_empty() {

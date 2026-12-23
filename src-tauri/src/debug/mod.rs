@@ -1,6 +1,5 @@
 #[cfg(debug_assertions)]
 mod passage;
-#[cfg(debug_assertions)]
 pub(crate) mod performance;
 #[cfg(debug_assertions)]
 mod protocol;

@@ -206,6 +206,9 @@ pub fn start(app: &AppHandle) {
     crate::sync_conflicts::prepare(app);
     let app = app.clone();
     let _ = thread::Builder::new().name("sync".into()).spawn(move || {
+        if crate::restore_queue::active() {
+            thread::sleep(Duration::from_secs(3));
+        }
         loop {
             thread::sleep(Duration::from_secs(1));
             {

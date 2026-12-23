@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type DragEvent, type MouseEvent, type RefObject } from "react";
+import { memo, useMemo, useLayoutEffect, useRef, useState, type DragEvent, type MouseEvent, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import { ChevronsRight, Folder } from "lucide-react";
 import { BookmarkDivider } from "@/components/BookmarkDivider";
@@ -88,12 +88,13 @@ function useFittedCount(
   slotRef: RefObject<HTMLDivElement | null>,
   chevronRef: RefObject<HTMLButtonElement | null>,
 ) {
-  const signature = `${dividerKey}|${textSize ?? ""}|${padding ?? ""}|${iconSize}|${height}|${folderIcons ? 1 : 0}|${items.map(itemSignature).join("\n")}`;
+  const signature = useMemo(() => `${dividerKey}|${textSize ?? ""}|${padding ?? ""}|${iconSize}|${height}|${folderIcons ? 1 : 0}|${items.map(itemSignature).join("\n")}`, [dividerKey, textSize, padding, iconSize, height, folderIcons, items]);
+  const initial = Math.min(32, items.length);
   const widths = useRef(new Map<string, number>());
   const fontsApplied = useRef("");
   const itemsRef = useRef(items);
-  const visibleRef = useRef(items.length);
-  const [visibleCount, setVisibleCount] = useState(items.length);
+  const visibleRef = useRef(initial);
+  const [visibleCount, setVisibleCount] = useState(initial);
   itemsRef.current = items;
   visibleRef.current = visibleCount;
 
@@ -101,9 +102,9 @@ function useFittedCount(
   if (seen.current !== signature) {
     seen.current = signature;
     widths.current.clear();
-    if (visibleCount !== items.length) {
-      visibleRef.current = items.length;
-      setVisibleCount(items.length);
+    if (visibleCount !== initial) {
+      visibleRef.current = initial;
+      setVisibleCount(initial);
     }
   }
 
@@ -142,15 +143,20 @@ function useFittedCount(
           widths.current.set(id, width);
         }
       }
-      if (currentItems.some((node) => !widths.current.has(node.id))) {
-        setCount(currentItems.length, sync);
-        return;
-      }
       const gap = Number.parseFloat(getComputedStyle(slot).columnGap) || 0;
       const marker = slot.querySelector<HTMLElement>("#bookmarks-bar-drop-end");
       const reserved = marker ? marker.getBoundingClientRect().width + gap : 0;
-      const measured = currentItems.map((node) => widths.current.get(node.id) ?? 0);
+      const measured: number[] = [];
+      for (const node of currentItems) {
+        const width = widths.current.get(node.id);
+        if (width === undefined) break;
+        measured.push(width);
+      }
       const withoutChevron = fitCount(measured, Math.max(0, slotWidth(slot, chevron, false) - reserved), gap);
+      if (withoutChevron === measured.length && measured.length < currentItems.length) {
+        setCount(Math.min(currentItems.length, measured.length + 32), sync);
+        return;
+      }
       const count =
         withoutChevron === currentItems.length
           ? currentItems.length
@@ -159,7 +165,15 @@ function useFittedCount(
     };
 
     measure(false);
-    const observer = new ResizeObserver(() => measure(true));
+    // Avoid changing an observed parent's layout inside its delivery callback.
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        measure(true);
+      });
+    });
     observer.observe(slot);
     if (slot.parentElement) {
       observer.observe(slot.parentElement);
@@ -177,6 +191,7 @@ function useFittedCount(
     }
     return () => {
       alive = false;
+      cancelAnimationFrame(frame);
       observer.disconnect();
     };
   }, [signature, visibleCount, dropMarker, slotRef, chevronRef]);
@@ -225,10 +240,9 @@ export function openBookmarkLink(url: string, activeId: number | null, settings:
   return false;
 }
 
-export function BookmarksBar({ tree, activeId, activePinned = false, textSize, padding, iconSize, height, folderIcons = true, align, divider }: BookmarksBarProps) {
+export const BookmarksBar = memo(function BookmarksBar({ tree, activeId, activePinned = false, textSize, padding, iconSize, height, folderIcons = true, align, divider }: BookmarksBarProps) {
   const { settings } = useSettingsState();
   const items = tree?.bar.children ?? [];
-  const icons = useSiteFavicons(items.map((node) => node.url));
   const icon = metric(iconSize, CHROME.bookmarksBarIconSize);
   const barHeight = metric(height, CHROME.bookmarksBarHeight);
   const iconStyle = remBox(icon);
@@ -279,6 +293,7 @@ export function BookmarksBar({ tree, activeId, activePinned = false, textSize, p
     chevronRef,
   );
   const shown = items.slice(0, visibleCount);
+  const icons = useSiteFavicons(shown.map((node) => node.url));
 
   const openFolder = (event: MouseEvent<HTMLElement>, node: BookmarkNode) => {
     if (drag.dragged.current) {
@@ -470,4 +485,4 @@ export function BookmarksBar({ tree, activeId, activePinned = false, textSize, p
       ) : null}
     </div>
   );
-}
+});

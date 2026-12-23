@@ -56,13 +56,13 @@ impl PageEngine for WebView2Engine {
         let Some(webview) = crate::tabs::page_view(app, id) else {
             return;
         };
-        crate::tabs::apply_page_bounds(app, &webview, bounds, "remote_write");
-        // Moving a controller offscreen leaves document.visibilityState "visible".
-        // Hide Teams without suspending it. Always restore on display, even if the
-        // hidden tab navigated to a different origin in the meantime.
-        if !bounds.parked || crate::tabs::tab_page_url(app, id).is_some_and(|url| crate::tabs::teams_page(&url)) {
+        if crate::tabs::apply_page_bounds(app, &webview, bounds, "remote_write") {
+            // Offscreen geometry alone leaves document.visibilityState visible.
+            // Only change visibility on transitions. Do not suspend live pages.
             let _ = webview.with_webview(move |platform| unsafe {
-                let _ = platform.controller().SetIsVisible(!bounds.parked);
+                crate::debug::performance::timed("controller_visibility", || {
+                    let _ = platform.controller().SetIsVisible(!bounds.parked);
+                });
             });
         }
     }

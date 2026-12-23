@@ -79,3 +79,145 @@ test("insets ignore transient zero headers and preserve hidden bars", () => {
   assert.notEqual(insetKey(82, 5, 2, 0), insetKey(82, 5, 2, 20));
   assert.notEqual(insetKey(82, 5, 2, 0), insetKey(82, 2, 5, 0));
 });
+
+test("unchanged rows survive updates and moves while stale fields are replaced", () => {
+  const { reuseTabRows } = loadHelper("tab-render");
+  const tabs = [{id: 1, title: "A"}, {id: 2, title: "B"}];
+  assert.equal(reuseTabRows(tabs, structuredClone(tabs)), tabs);
+  const moved = reuseTabRows(tabs, [{id: 2, title: "B"}, {id: 1, title: "C"}]);
+  assert.equal(moved[0], tabs[1]);
+  assert.notEqual(moved[1], tabs[0]);
+  assert.equal(moved[1].title, "C");
+  assert.equal(reuseTabRows(moved, []).length, 0);
+});
+
+test("windowed columns and variable-height grids reach the last row without mounting the tree", () => {
+  const { bookmarkRange } = loadHelper("bookmark-window");
+  for (const count of [10000, 50000]) {
+    for (const columns of [1, 3, 7]) {
+      const sizes = new Map([[1, 80], [14, 60]]);
+      const total = Math.ceil(count / columns) * 40 + 60;
+      for (const y of [0, 125, 35000, total / 2, total - 400]) {
+        const {start, end, before, after} = bookmarkRange(count, columns, 40, y, 400, sizes);
+        assert.equal(start % columns, 0);
+        assert.ok(before <= y && total - after >= y + 400);
+        assert.ok(end - start <= columns * 28);
+        if (!y) assert.equal(start, 0);
+        if (y === total - 400) assert.equal(end, count);
+      }
+    }
+  }
+  assert.equal(bookmarkRange(0, 1, 40, 0, 400, new Map()).end, 0);
+});
+
+test("50k indexed bookmarks preserve nested paths, matching, edits and tree order", () => {
+  const { indexBookmarks } = loadHelper("bookmark-window");
+  const links = Array.from({length: 50000}, (_, id) => ({
+    id: String(id), title: "Title " + id, url: "https://example.org/" + id,
+  }));
+  const folder = {id: "nested", children: links};
+  const tree = {
+    bar: {id: "bar", children: [{id: "separator", separator: true}, folder]},
+    other: {id: "other", children: [{id: "last", title: "title 49999", url: "https://other.example"}]},
+  };
+  const index = indexBookmarks(tree);
+  assert.equal(index.parents.get("49999").index, 49999);
+  assert.equal(index.parents.get("separator").parentId, "bar");
+  assert.deepEqual(Array.from(index.roots(["49999", "nested", "last", "0"])), ["nested", "last"]);
+  assert.deepEqual(Array.from(index.roots(["nested", "bar", "separator", "last"])), ["bar", "last"]);
+  assert.deepEqual(Array.from(index.paths.get("nested"), n => n.id), ["bar", "nested"]);
+  assert.equal(index.search("   "), null);
+  assert.deepEqual(Array.from(index.search(" TITLE 49999 "), h => h.node.id), ["49999", "last"]);
+  assert.equal(index.search("EXAMPLE.ORG").length, 50000);
+  assert.equal(index.search("/49999")[0].folders[1], folder);
+  folder.children = links.slice(0, -1);
+  assert.equal(indexBookmarks(tree).search("49999").length, 1);
+});
+
+test("omnibox warming preserves ordering and refreshes only tab entries", () => {
+  const { createOmniboxSource } = loadHelper("omnibox", { require: () => ({}), URL });
+  const links = Array.from({length: 10000}, (_, i) => ({title: "Saved " + i, url: "https://example.org/" + i}));
+  const source = createOmniboxSource(links, []);
+  assert.equal(source.warm(), false);
+  const tabs = [{id: 1, title: "First", url: "https://one.example", workspace: "default"}];
+  const first = source(tabs, null);
+  assert.equal(source.warm(), true);
+  const next = source([{...tabs[0], title: "Updated"}], null);
+  assert.equal(next.length, links.length + 1);
+  assert.equal(next[0].title, "Updated");
+  assert.equal(first[1], next[1]);
+  assert.equal(next.at(-1).title, "Saved 9999");
+  assert.equal(source(tabs, 1).length, links.length);
+});
+
+test("media eligibility includes other workspaces and excludes internal or suspended pages", () => {
+  const { hasMediaPages } = loadHelper("visible-poll");
+  const tabs = [
+    { loaded: true, url: "ce://bookmarks" },
+    { loaded: false, url: "https://example.invalid" },
+  ];
+  assert.equal(hasMediaPages({ tabs }), false);
+  tabs.push({ loaded: true, window: "main-2", workspace: "other", url: "http://example.invalid" });
+  assert.equal(hasMediaPages({ tabs }), true);
+});
+
+test("hidden controls stop polling and slow reads cannot overlap", async () => {
+  let tick, change, finish;
+  const document = {
+    hidden: true,
+    addEventListener: (_, listener) => { change = listener; },
+    removeEventListener: (_, listener) => { assert.equal(listener, change); change = undefined; },
+  };
+  const window = {
+    setInterval: callback => { tick = callback; return 5; },
+    clearInterval: () => { tick = undefined; },
+  };
+  const { pollVisible } = loadHelper("visible-poll", { document, window });
+  let calls = 0;
+  const stop = pollVisible(() => {
+    calls++;
+    return new Promise(resolve => { finish = resolve; });
+  }, 2000);
+  assert.equal(calls, 0);
+  document.hidden = false;
+  change();
+  tick();
+  tick();
+  assert.equal(calls, 1);
+  document.hidden = true;
+  change();
+  assert.equal(tick, undefined);
+  finish();
+  await Promise.resolve();
+  document.hidden = false;
+  change();
+  assert.equal(calls, 2);
+  stop();
+  finish();
+  assert.equal(tick, undefined);
+  assert.equal(change, undefined);
+});
+
+test("trace counters count each call once and bound input timings without content", () => {
+  const { startupSampler } = loadHelper("startup-sample");
+  const sampler = startupSampler();
+  const totals = { commits: 2, ipc: 7, longTasks: 1, blockedMs: 1.5 };
+  sampler.frame(10);
+  sampler.frame(27);
+  sampler.resetFrame();
+  sampler.frame(500);
+  sampler.input(460, 455, true);
+  sampler.input(470, 465, true);
+  for (let i = 0; i < 200; i++) sampler.input(490, 485, false);
+  const first = sampler.flush(500, totals, 42, 9);
+  assert.deepEqual([...first.counters], [2, 7, 1, 1500, 42000, 9000]);
+  assert.equal(first.inputs.length, 32);
+  assert.deepEqual([...first.inputs[0]], [10000, 5000]);
+  assert.equal(first.pointers.length, 1);
+  assert.equal(first.frames.length, 1);
+  assert.deepEqual([...first.frames[0]], [473000, 17000]);
+  totals.ipc++;
+  const second = sampler.flush(1500, totals, 0, 9);
+  assert.deepEqual([...second.counters], [0, 1, 0, 0, 0, 0]);
+  assert.equal(second.frames.length + second.inputs.length + second.pointers.length, 0);
+});

@@ -996,7 +996,8 @@ fn install_tray(app: &AppHandle) -> Result<(), String> {
         crate::profile_icons::default_png(),
     ))
     .map_err(|error| error.to_string())?;
-    let menu = tray_menu(app)?;
+    let entries = tabs::recent_tabs(app);
+    let menu = tray_menu(app, &entries)?;
     let tray = TrayIconBuilder::new()
         .icon(icon)
         .menu(&menu)
@@ -1024,14 +1025,15 @@ fn install_tray(app: &AppHandle) -> Result<(), String> {
         })
         .build(app)
         .map_err(|error| error.to_string())?;
+    *TRAY_ENTRIES.lock().unwrap_or_else(|e| e.into_inner()) = entries;
     let _ = TRAY.set(tray);
     Ok(())
 }
 
-fn tray_menu(app: &AppHandle) -> Result<tauri::menu::Menu<tauri::Wry>, String> {
+fn tray_menu(app: &AppHandle, entries: &[(u32, String)]) -> Result<tauri::menu::Menu<tauri::Wry>, String> {
     use tauri::menu::{Menu, MenuItem};
     let mut items: Vec<MenuItem<tauri::Wry>> = Vec::new();
-    for (id, title) in tabs::recent_tabs(app) {
+    for (id, title) in entries {
         let label: String = title.chars().take(80).collect();
         if let Ok(item) = MenuItem::with_id(app, format!("tab-{id}"), label, true, None::<&str>) {
             items.push(item);
@@ -1051,12 +1053,20 @@ fn tray_menu(app: &AppHandle) -> Result<tauri::menu::Menu<tauri::Wry>, String> {
     Menu::with_items(app, &refs).map_err(|error| error.to_string())
 }
 
+static TRAY_ENTRIES: std::sync::Mutex<Vec<(u32, String)>> = std::sync::Mutex::new(Vec::new());
+
 pub fn refresh_tray(app: &AppHandle) {
     let Some(tray) = TRAY.get() else {
         return;
     };
-    if let Ok(menu) = tray_menu(app) {
-        let _ = tray.set_menu(Some(menu));
+    let entries = tabs::recent_tabs(app);
+    if *TRAY_ENTRIES.lock().unwrap_or_else(|e| e.into_inner()) == entries {
+        return;
+    }
+    if let Ok(menu) = tray_menu(app, &entries)
+        && tray.set_menu(Some(menu)).is_ok()
+    {
+        *TRAY_ENTRIES.lock().unwrap_or_else(|e| e.into_inner()) = entries;
     }
 }
 

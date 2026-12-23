@@ -49,10 +49,15 @@ static ANNOUNCED: Mutex<String> = Mutex::new(String::new());
 pub fn start(app: &AppHandle) {
     let app = app.clone();
     thread::spawn(move || {
-        let mut next_check = std::time::Instant::now() + FIRST_CHECK;
+        let started = std::time::Instant::now();
+        let mut next_check = started + FIRST_CHECK;
         loop {
             thread::sleep(Duration::from_secs(5));
-            crate::extensions::apply_profile_updates(&app);
+            if crate::panel_startup::recovering() || (started.elapsed() < Duration::from_secs(45)
+                && (crate::restore_queue::active() || crate::panel_startup::restoring())) {
+                continue;
+            }
+            crate::debug::performance::timed("extension_maintenance", || crate::extensions::apply_profile_updates(&app));
             if std::time::Instant::now() < next_check {
                 continue;
             }

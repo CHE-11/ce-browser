@@ -3,47 +3,44 @@ import { Clapperboard, Volume2, VolumeX } from "lucide-react";
 import { listMedia, setAllMediaMuted } from "@/lib/browser-client";
 import { focusRing } from "@/lib/focus-ring";
 import { cn } from "@/lib/cn";
-import type { MediaElement } from "@type/browser";
+import { useMediaPagesAvailable } from "@/lib/use-browser";
+import { pollVisible } from "@/lib/visible-poll";
 import { ToolButton } from "../ToolButton";
 
 function useMediaItems() {
-  const [items, setItems] = useState<MediaElement[]>([]);
+  const available = useMediaPagesAvailable();
+  const [muted, setMuted] = useState<boolean | null>(null);
   const ticket = useRef(0);
 
   const refresh = useCallback(() => {
     const id = ++ticket.current;
     return listMedia().then((next) => {
       if (id === ticket.current) {
-        setItems(next);
+        setMuted(next.length ? next.every(item => item.muted) : null);
       }
       return next;
     });
   }, []);
 
   useEffect(() => {
-    const load = () => {
-      if (!document.hidden) {
-        void refresh().catch(() => undefined);
-      }
-    };
-    load();
-    const timer = window.setInterval(load, 2000);
-    document.addEventListener("visibilitychange", load);
+    if (!available) {
+      setMuted(null);
+      return;
+    }
+    const stop = pollVisible(() => refresh().catch(() => undefined), 2000);
     return () => {
       ticket.current += 1;
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", load);
+      stop();
     };
-  }, [refresh]);
+  }, [available, refresh]);
 
-  return { items, refresh };
+  return { muted, refresh };
 }
 
 export function MediaHubButton() {
-  const { items, refresh } = useMediaItems();
+  const { muted, refresh } = useMediaItems();
   const [forced, setForced] = useState<boolean | null>(null);
-  const count = items.length;
-  const allMuted = forced ?? (count > 0 && items.every((item) => item.muted));
+  const allMuted = forced ?? muted ?? false;
 
   const toggleMute = () => {
     const next = !allMuted;
@@ -62,7 +59,7 @@ export function MediaHubButton() {
       activeTab={undefined}
       needsPage={false}
       corner={
-        count > 0 ? (
+        muted !== null ? (
           <button
             id="address-media-hub-mute"
             type="button"

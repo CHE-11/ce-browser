@@ -6,6 +6,7 @@ import { activateTab, closePopup, controlMedia, listMedia, setAllMediaMuted } fr
 import { cn } from "@/lib/cn";
 import { focusRing } from "@/lib/focus-ring";
 import { hostOf } from "@/lib/format";
+import { pollVisible } from "@/lib/visible-poll";
 import type { MediaElement } from "@type/browser";
 
 export function MediaHub() {
@@ -15,7 +16,7 @@ export function MediaHub() {
   useEffect(() => {
     let gone = false;
     const load = () => {
-      void listMedia()
+      return listMedia()
         .then((next) => {
           if (!gone) {
             setItems(next);
@@ -28,11 +29,10 @@ export function MediaHub() {
           }
         });
     };
-    load();
-    const timer = window.setInterval(load, 1000);
+    const stop = pollVisible(load, 1000);
     return () => {
       gone = true;
-      window.clearInterval(timer);
+      stop();
     };
   }, []);
 

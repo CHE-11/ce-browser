@@ -77,7 +77,7 @@ import { cn } from "../../lib/cn";
 import { useHostExtensions } from "@/lib/use-browser";
 import { hostToolbarIds, movedToolbarOrder, splitToolbar } from "../../lib/toolbar-pin";
 import { httpNeedsConfirm } from "../../lib/http-confirm";
-import { buildSuggestions, createCommandSuggestions, inlineCompletion, looksLikeUrl, prepareOmnibox } from "../../lib/omnibox";
+import { buildSuggestions, createCommandSuggestions, inlineCompletion, looksLikeUrl, createOmniboxSource } from "../../lib/omnibox";
 import { parsePaletteQuery } from "@/lib/paletteSearch";
 import { usePaletteCommands } from "@/lib/usePaletteCommands";
 import { flattenBookmarks, useUpdateStatus, type WindowTabsState } from "../../lib/use-browser";
@@ -327,19 +327,21 @@ export function AddressBar({ snapshot, bookmarks, downloads, history, extensions
   }, [text, selectionTick]);
 
   const bookmarkLinks = useMemo(() => flattenBookmarks(bookmarks), [bookmarks]);
-  const omniboxIndex = useMemo(
-    () =>
-      prepareOmnibox(
-        bookmarkLinks,
-        history,
-        snapshot.windowTabs,
-        activeId,
-        snapshot.workspaces,
-        snapshot.workspace,
-      ),
-    [activeId, bookmarkLinks, history, snapshot.windowTabs, snapshot.workspace, snapshot.workspaces],
-  );
-  const bookmarked = !!activeTab && bookmarkLinks.some((link) => link.url === activeTab.url);
+  const source = useMemo(() => createOmniboxSource(bookmarkLinks, history), [bookmarkLinks, history]);
+  useEffect(() => {
+    let ticket: number;
+    const warm = () => {
+      if (!source.warm()) ticket = requestIdleCallback(warm);
+    };
+    // Coalesce history changes during a burst of page loads.
+    const timer = window.setTimeout(() => { ticket = requestIdleCallback(warm); }, 1200);
+    return () => {
+      clearTimeout(timer);
+      if (ticket !== undefined) cancelIdleCallback(ticket);
+    };
+  }, [source]);
+  const savedUrls = useMemo(() => new Set(bookmarkLinks.map(link => link.url)), [bookmarkLinks]);
+  const bookmarked = !!activeTab && savedUrls.has(activeTab.url);
   const micOrigin = activeTab ? pageOrigin(activeTab.url) : "";
   const micGrant = grants.find((grant) => grant.origin === micOrigin && grant.kind === "microphone");
   const micPermitted = micGrant?.state === "allow" || micGrant?.state === "session";
@@ -971,6 +973,7 @@ export function AddressBar({ snapshot, bookmarks, downloads, history, extensions
     const input = inputRef.current;
     const atEnd = !input || input.selectionStart === value.length;
     const parsed = parsePaletteQuery(value);
+    const omniboxIndex = source(snapshot.windowTabs, activeId, snapshot.workspaces, snapshot.workspace);
     const completion = !parsed.filter && inserted && atEnd ? inlineCompletion(value, omniboxIndex) : null;
     const shown = completion ?? value;
     const tab = activeRef.current;

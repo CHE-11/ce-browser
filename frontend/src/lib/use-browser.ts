@@ -1,3 +1,5 @@
+import { reuseTabRows } from "./tab-render";
+import { hasMediaPages } from "./visible-poll";
 import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import type { BookmarkNode, BookmarkTree, BrowserSettings, ClosedEntry, PageRules, ScriptFile, TabsSnapshot } from "../../../types/browser";
@@ -71,13 +73,27 @@ function publishLive<T>(slot: LiveSlot<T>, value: T | null, error: string | null
  * A later subscriber sees the value on its first render.
  */
 function useLiveValue<T>(key: string, load: () => Promise<T>, subscribe: (handler: (value: T) => void) => Promise<UnlistenFn>) {
+  return useSelectedLiveValue(key, load, subscribe, identity<T>);
+}
+
+function identity<T>(value: T) {
+  return value;
+}
+
+function useSelectedLiveValue<T, Selected>(
+  key: string,
+  load: () => Promise<T>,
+  subscribe: (handler: (value: T) => void) => Promise<UnlistenFn>,
+  select: (value: T) => Selected,
+) {
   const slot = liveSlot<T>(key);
-  const [value, setValue] = useState<T | null>(slot.value);
+  const [value, setValue] = useState<Selected | null>(() =>
+    slot.value === null ? null : select(slot.value));
   const [error, setError] = useState<string | null>(slot.error);
 
   useEffect(() => {
     const listener = (next: T | null, nextError: string | null) => {
-      setValue(next);
+      setValue(next === null ? null : select(next));
       setError(nextError);
     };
     slot.listeners.add(listener);
@@ -104,7 +120,7 @@ function useLiveValue<T>(key: string, load: () => Promise<T>, subscribe: (handle
     return () => {
       slot.listeners.delete(listener);
     };
-  }, [key, load, subscribe, slot]);
+  }, [key, load, subscribe, slot, select]);
 
   /** The first load finished, with a value or an error. */
   const loaded = value !== null || error !== null;
@@ -131,7 +147,10 @@ function currentWindowLabel() {
 }
 
 function subscribeTabs(handler: (snapshot: TabsSnapshot) => void): Promise<UnlistenFn> {
-  const tabs = onTabsChanged(handler);
+  const tabs = onTabsChanged((next) => {
+    const current = liveSlot<TabsSnapshot>("tabs").value;
+    handler(current ? { ...next, tabs: reuseTabRows(current.tabs, next.tabs) } : next);
+  });
   const layout = onSidePanelsLayout((next) => {
     const current = liveSlot<TabsSnapshot>("tabs").value;
     if (!current) {
@@ -148,6 +167,11 @@ function subscribeTabs(handler: (snapshot: TabsSnapshot) => void): Promise<Unlis
     stopTabs();
     stopLayout();
   });
+}
+
+export function useMediaPagesAvailable() {
+  const { value, error } = useSelectedLiveValue("tabs", listTabs, subscribeTabs, hasMediaPages);
+  return value ?? (error !== null);
 }
 
 export function useTabs() {
@@ -231,52 +255,71 @@ export function useBookmarks() {
   return useBookmarksState().tree;
 }
 
-/**
- * Cached site icons for `urls`, keyed by `faviconKey`. Hosts the backend has not seen yet are
- * fetched in the background and fill in as they arrive.
- */
+// One subscription and at most one in-flight lookup per host per webview.
+const iconCache = new Map<string, string>();
+const pendingIcons = new Set<string>();
+const iconListeners = new Set<(host: string, data: string) => void>();
+let observingIcons = false;
+
+function publishIcon(host: string, data: string) {
+  if (iconCache.get(host) === data) return;
+  if (iconCache.size >= 512) iconCache.delete(iconCache.keys().next().value!);
+  iconCache.set(host, data);
+  for (const listener of iconListeners) listener(host, data);
+}
+
 export function useSiteFavicons(urls: (string | null | undefined)[]) {
   const [icons, setIcons] = useState<Record<string, string>>({});
-  const byHost = new Map<string, string>();
-  for (const url of urls) {
-    const host = faviconKey(url);
-    if (host && url && !byHost.has(host)) {
-      byHost.set(host, url);
-    }
-  }
-  const requestKey = [...byHost.values()].sort().join("\n");
-  const requested = useMemo(() => (requestKey ? requestKey.split("\n") : []), [requestKey]);
-
+  const requestKey = urls.join("\n");
   useEffect(() => {
-    let disposed = false;
-    const unlisten = onFaviconsChanged((icon) => {
-      if (!disposed) {
-        setIcons((current) => (current[icon.host] === icon.dataUrl ? current : { ...current, [icon.host]: icon.dataUrl }));
+    if (!observingIcons) {
+      observingIcons = true;
+      void onFaviconsChanged(({ host, dataUrl }) => publishIcon(host, dataUrl))
+        .catch(() => { observingIcons = false; });
+    }
+    const wanted = new Map<string, string>();
+    for (const url of requestKey.split("\n")) {
+      const host = faviconKey(url);
+      if (host && !wanted.has(host)) wanted.set(host, url);
+    }
+    let frame = 0;
+    const changes = new Map<string, string>();
+    const receive = (host: string, data: string) => {
+      if (!wanted.has(host)) return;
+      changes.set(host, data);
+      if (!frame) frame = requestAnimationFrame(() => {
+        frame = 0;
+        const patch = Object.fromEntries(changes);
+        changes.clear();
+        setIcons(previous => ({ ...previous, ...patch }));
+      });
+    };
+    iconListeners.add(receive);
+    const cached: Record<string, string> = {};
+    const missing: string[] = [];
+    for (const host of wanted.keys()) {
+      const data = iconCache.get(host);
+      if (data) cached[host] = data;
+      else if (!pendingIcons.has(host)) {
+        pendingIcons.add(host);
+        missing.push(host);
       }
-    });
-    return () => {
-      disposed = true;
-      void unlisten.then((stop) => stop());
-    };
-  }, []);
-
-  useEffect(() => {
-    if (requested.length === 0) {
-      return;
     }
-    let disposed = false;
-    siteFavicons(requested)
-      .then((found) => {
-        if (!disposed) {
-          setIcons((current) => ({ ...current, ...found }));
+    setIcons(cached);
+    if (missing.length) {
+      void siteFavicons(missing.map(host => wanted.get(host)!)).then(found => {
+        for (const [host, data] of Object.entries(found)) {
+          if (!iconCache.has(host)) publishIcon(host, data);
         }
-      })
-      .catch(() => undefined);
+      }).catch(() => {}).finally(() => {
+        for (const host of missing) pendingIcons.delete(host);
+      });
+    }
     return () => {
-      disposed = true;
+      iconListeners.delete(receive);
+      cancelAnimationFrame(frame);
     };
-  }, [requested]);
-
+  }, [requestKey]);
   return icons;
 }
 

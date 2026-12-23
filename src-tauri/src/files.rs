@@ -399,6 +399,23 @@ fn wide(value: &OsStr) -> Vec<u16> {
     value.encode_wide().chain(std::iter::once(0)).collect()
 }
 
+/// Reserve a fresh directory under this crate's build output. Never reuse a
+/// previous process's files, even when Windows recycles its process ID.
+#[cfg(test)]
+pub(crate) fn test_dir(name: &str) -> PathBuf {
+    let parent = PathBuf::from("target").join("test-fixtures");
+    fs::create_dir_all(&parent).unwrap();
+    for suffix in 0.. {
+        let path = parent.join(format!("{name}-{}-{suffix}", std::process::id()));
+        match fs::create_dir(&path) {
+            Ok(()) => return path,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => panic!("cannot create test directory: {error}"),
+        }
+    }
+    unreachable!()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -410,12 +427,7 @@ mod tests {
         count: u32,
     }
 
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("ce-files-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
+    use super::test_dir as scratch;
 
     fn hold_open(path: &Path, for_ms: u64) -> std::thread::JoinHandle<()> {
         let file = fs::OpenOptions::new()

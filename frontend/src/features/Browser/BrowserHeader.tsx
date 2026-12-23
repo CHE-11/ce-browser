@@ -1,4 +1,4 @@
-import type { RefObject } from "react";
+import { useMemo, type RefObject } from "react";
 import type { BookmarkTree, BrowserSettings, DownloadItem, ExtensionInfo, HistoryItem, TabInfo } from "@type/browser";
 import type { WindowTabsState } from "@/lib/use-browser";
 import { FindBar } from "@/components/FindBar";
@@ -60,6 +60,7 @@ export function BrowserHeader({
   activeTab,
   onCloseFind,
 }: BrowserHeaderProps) {
+  const divider = useMemo(() => verticalDividerMetrics(settings), [settings]);
   const hostBarId = settings?.hostBookmarksBar ?? "";
   const hostBar = useHostExtensions().extensions.find(
     (extension) => extension.id === hostBarId && extension.enabled && extension.surfaces.bookmarksBar,
@@ -94,7 +95,7 @@ export function BrowserHeader({
           height={settings?.bookmarksBarHeight}
           folderIcons={settings?.bookmarksBarFolderIcons ?? true}
           align={settings?.bookmarksBarAlign}
-          divider={verticalDividerMetrics(settings)}
+          divider={divider}
         />
       ) : null}
       {findTab !== null ? (

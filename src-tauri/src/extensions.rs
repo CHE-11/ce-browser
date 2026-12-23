@@ -2261,7 +2261,7 @@ mod tests {
 
     #[test]
     fn paused_inventory_keeps_held_and_unreadable_packages_inactive() {
-        let root = std::env::temp_dir().join(format!("ce-ext-paused-{}", std::process::id()));
+        let root = crate::files::test_dir("ext-paused");
         let held = root.join(held_name("sample"));
         fs::create_dir_all(&held).unwrap();
         fs::write(
@@ -2293,9 +2293,7 @@ mod tests {
 
     #[test]
     fn manifest_reads_the_surfaces_the_browser_hosts() {
-        let dir = std::env::temp_dir().join(format!("ce-ext-manifest-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = crate::files::test_dir("ext-manifest");
         fs::write(
             dir.join("manifest.json"),
             r#"{
@@ -2362,8 +2360,7 @@ mod tests {
 
     #[test]
     fn a_held_extension_folder_comes_back() {
-        let root = std::env::temp_dir().join(format!("ce-ext-hold-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        let root = crate::files::test_dir("ext-hold");
         let live = root.join("Bitwarden-2");
         fs::create_dir_all(&live).unwrap();
         fs::write(live.join("manifest.json"), "{}").unwrap();
