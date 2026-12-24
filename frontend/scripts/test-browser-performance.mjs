@@ -72,6 +72,60 @@ test("a background update invalidates only the changed tab", () => {
   assert.equal(sameFields({ active: false }, { active: true }), false);
 });
 
+test("status bar and bottom toolbar reserve their combined height only once", () => {
+  const { bottomInset, insetKey } = loadHelper("browser-insets");
+  assert.equal(bottomInset(0, 0), 0);
+  assert.equal(bottomInset(20, 0), 20);
+  assert.equal(bottomInset(0, 32), 32);
+  assert.equal(bottomInset(20, 32), 52);
+  assert.equal(bottomInset(20, 32) - bottomInset(0, 32), 20);
+  assert.equal(insetKey(80, 0, 0, bottomInset(20.25, 31.5)), insetKey(80, 0, 0, 52));
+});
+
+test("status bar retains unique known controls and appends new controls in default order", () => {
+  const { statusOrder } = loadHelper("../features/Browser/status-bar-order");
+  const ids = ["find", "ui-zoom-out", "ui-zoom-reset", "ui-zoom-in", "page-zoom-out", "page-zoom-reset", "page-zoom-in"];
+  assert.deepEqual([...statusOrder()], ids);
+  assert.deepEqual([...statusOrder(["status-bar-hide", "find", "hide"])], ids);
+  assert.deepEqual([...statusOrder(["page-zoom-in", "old", "find", "find"])], [ids[6], ...ids.slice(0, 6)]);
+  assert.deepEqual([...statusOrder([...ids].reverse())], [...ids].reverse());
+});
+
+test("status widgets preserve empty layouts, visibility, spacers and legacy zoom preferences", () => {
+  const legacy = loadHelper("../features/Browser/status-bar-order");
+  const { layout, widget, resetLayout } = loadHelper("status-widgets", {
+    require: name => name.endsWith("status-bar-order") ? legacy : {},
+  });
+  const defaults = layout(resetLayout);
+  assert.deepEqual(Array.from(defaults, w => w.id), ["find", "hover", "downloads", "ads", "memory", "tabs", "ui", "page"]);
+  assert.equal(defaults[2].visibility, "active");
+  assert.equal(layout({ statusWidgets: [] }).length, 0);
+  assert.equal(layout({ statusBarOrder: ["page-zoom-in", "find"] })[0].id, "page");
+  const custom = [
+    { ...widget("clock"), display: "icon", visibility: "hidden" },
+    widget("space-a"), widget("space-b"), widget("line-a"),
+  ];
+  const saved = layout({ statusWidgets: [...custom, widget("unknown"), widget("clock")] });
+  assert.equal(JSON.stringify(saved), JSON.stringify(custom));
+  assert.equal(layout({ statusWidgets: [{ ...widget("downloads"), visibility: "old" }] })[0].visibility, "active");
+});
+
+test("every status control can cross the gap and move without changing the saved order", () => {
+  const { moveControl, statusOrder } = loadHelper("../features/Browser/status-bar-order");
+  const ids = statusOrder();
+  const original = [...ids];
+  const mids = [25, 710, 750, 790, 840, 880, 920];
+  for (const [from, id] of ids.entries()) {
+    assert.equal(moveControl(ids, from, mids, mids[from]), ids);
+    for (const [to, x] of mids.entries()) {
+      const next = moveControl(ids, from, mids, x + (to > from ? 1 : -1));
+      assert.equal(next[to], id);
+      assert.deepEqual([...next].filter(item => item !== id), original.filter(item => item !== id));
+    }
+  }
+  assert.deepEqual([...ids], original);
+});
+
 test("insets ignore transient zero headers and preserve hidden bars", () => {
   const { insetKey } = loadHelper("browser-insets");
   assert.equal(insetKey(0, 0, 0, 0), null);

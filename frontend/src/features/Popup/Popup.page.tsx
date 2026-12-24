@@ -6,6 +6,7 @@ import { HttpConfirm } from "@/features/AddressBar/HttpConfirm";
 import { AddressBarExtensionPopover } from "@/features/AddressBar/AddressBarExtensionPopover";
 import { PopupFrame } from "@/components/PopupFrame";
 import { StatusPopover } from "@/components/StatusPopover";
+import { StatusBarContextMenu } from "../Browser/StatusBarContextMenu";
 import { Toast } from "@/components/Toast";
 import { onPopupHide, onPopupShow, popupCurrent } from "@lib/browser-client";
 import { PopupHostContext, type PopupHostState } from "@lib/popup-host";
@@ -246,6 +247,8 @@ function PopupContent({ popup, params }: PopupPageProps) {
       return <AddressBarEllipsisMenu />;
     case "extensions-menu":
       return <AddressBarExtensionPopover />;
+    case "status-bar":
+      return <StatusBarContextMenu params={params} />;
     case "status":
       return <StatusPopover />;
     case "omnibox":

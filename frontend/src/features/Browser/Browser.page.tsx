@@ -5,11 +5,12 @@ import { leaveTab } from "@/lib/tab-hover";
 import { hostToolbarIds, splitToolbar } from "@/lib/toolbar-pin";
 import { toolbarSide } from "@/lib/toolbar-side";
 import { useTabs, useBookmarks, useDownloads, useHistory, useExtensions, useHostExtensions, useAppearanceState } from "@/lib/use-browser";
-import { useRef, useState, useEffect, useLayoutEffect } from "react";
-import { insetKey, readToolbarHeight, rememberToolbarHeight } from "@/lib/browser-insets";
+import { useCallback, useRef, useState, useEffect, useLayoutEffect } from "react";
+import { bottomInset, insetKey, readToolbarHeight, rememberToolbarHeight } from "@/lib/browser-insets";
 import type { PopupKind } from "@type/browser";
 import { BrowserBody } from "./BrowserBody";
 import { BrowserHeader } from "./BrowserHeader";
+import { StatusBar } from "./StatusBar";
 import { ExtensionsToolbar } from "../Extensions/ExtensionsToolbar";
 import { openTabOverview } from "../Tabs/TabOverview";
 
@@ -30,6 +31,7 @@ export function BrowserPage() {
   const headerRef = useRef<HTMLDivElement>(null);
   const sidebarRef = useRef<HTMLElement>(null);
   const toolbarRef = useRef<HTMLElement>(null);
+  const statusRef = useRef<HTMLElement>(null);
   const [findTab, setFindTab] = useState<number | null>(null);
   const [findToken, setFindToken] = useState(0);
   const [findAllToken, setFindAllToken] = useState(0);
@@ -117,30 +119,28 @@ export function BrowserPage() {
     }
   }, [snapshot.tabs, findTab]);
 
+  const toggleFind = useCallback(() => {
+    const current = activeIdRef.current;
+    if (current === undefined) return;
+    const openOn = findTabRef.current;
+    if (openOn !== null) void clearFind(openOn);
+    if (openOn === current) {
+      setFindTab(null);
+      return;
+    }
+    setFindTab(current);
+    setFindToken((token) => token + 1);
+  }, []);
+
   useEffect(() => {
     /** Centred across the window, `top` px down. */
     const centered = (kind: PopupKind, top: number, params = "") =>
       void openPopup(kind, { x: 0, y: 0, width: window.innerWidth, height: top - 4 }, { params, placement: "bottom-center" });
     const unlisten = onBrowserCommand((command) => {
       switch (command) {
-        case "find": {
-          const current = activeIdRef.current;
-          if (current === undefined) {
-            break;
-          }
-          const openOn = findTabRef.current;
-          if (openOn === current) {
-            void clearFind(current);
-            setFindTab(null);
-            break;
-          }
-          if (openOn !== null) {
-            void clearFind(openOn);
-          }
-          setFindTab(current);
-          setFindToken((token) => token + 1);
+        case "find":
+          toggleFind();
           break;
-        }
         case "find-all": {
           const current = activeIdRef.current;
           if (current === undefined) {
@@ -176,7 +176,7 @@ export function BrowserPage() {
     return () => {
       void unlisten.then((stop) => stop());
     };
-  }, []);
+  }, [toggleFind]);
 
   const reportedInsets = useRef("");
   const lastToolbarHeight = useRef(initialToolbarHeight);
@@ -198,7 +198,10 @@ export function BrowserPage() {
       const resultsWidth = results ? Math.ceil(results.getBoundingClientRect().width) : 0;
       const left = sidebar + (toolSide === "left" ? toolWidth : 0);
       const right = (toolSide === "right" ? toolWidth : 0) + resultsWidth;
-      const bottom = toolSide === "bottom" ? toolHeight : 0;
+      const bottom = bottomInset(
+        statusRef.current?.getBoundingClientRect().height ?? 0,
+        toolSide === "bottom" ? toolBox?.height ?? 0 : 0,
+      );
       if (toolbarReady && settings && !snapshot.fullscreen) {
         const height = showTopToolbar ? toolHeight : 0;
         if (height !== lastToolbarHeight.current && (!showTopToolbar || height > 0)) {
@@ -234,6 +237,7 @@ export function BrowserPage() {
     if (toolbarRef.current) {
       observer.observe(toolbarRef.current);
     }
+    if (statusRef.current) observer.observe(statusRef.current);
     const results = document.getElementById("find-results");
     if (results) {
       observer.observe(results);
@@ -242,7 +246,7 @@ export function BrowserPage() {
       observer.disconnect();
       cancelAnimationFrame(frame);
     };
-  }, [vertical, snapshot.fullscreen, showToolStrip, showTopToolbar, toolbarReady, toolSide, settings, findPanel, findShown]);
+  }, [vertical, snapshot.fullscreen, showTools, showTopToolbar, toolbarReady, toolSide, settings, findPanel, findShown]);
 
   const showBookmarksBar = settings?.showBookmarksBar ?? true;
 
@@ -284,6 +288,9 @@ export function BrowserPage() {
       />
       {showTools && toolSide === "bottom" ? (
         <ExtensionsToolbar ref={toolbarRef} side="bottom" activeTab={activeTab} extensions={extensions} settings={settings} />
+      ) : null}
+      {settings?.showStatusBar && !snapshot.fullscreen ? (
+        <StatusBar barRef={statusRef} activeTab={activeTab} settings={settings} onFind={toggleFind} />
       ) : null}
     </div>
   );

@@ -175,7 +175,7 @@ function Flag({ id, title, className, children }: { id: string; title: string; c
   );
 }
 
-function useStatus() {
+export function useStatus() {
   const [status, setStatus] = useState<LiveStatus | null>(null);
   useEffect(() => {
     const unlisten = onStatusChanged((next) => {
@@ -188,7 +188,7 @@ function useStatus() {
   return status;
 }
 
-function useHoverText(tabId: number | null) {
+export function useHoverText(tabId: number | null) {
   const [hover, setHover] = useState<{ tabId: number; text: string } | null>(null);
   useEffect(() => {
     const unlisten = onStatusText((next) => setHover(next));
@@ -226,7 +226,7 @@ function useDownloadRate(downloads: { state: string; receivedBytes: number }[]) 
   return { downloading: active.length > 0, rate };
 }
 
-function formatDuration(ms: number) {
+export function formatDuration(ms: number) {
   const total = Math.max(0, Math.floor(ms / 1000));
   const hours = Math.floor(total / 3600);
   const minutes = Math.floor((total % 3600) / 60);
@@ -240,7 +240,7 @@ function formatDuration(ms: number) {
   return `${seconds}s`;
 }
 
-function formatBytes(bytes: number) {
+export function formatBytes(bytes: number) {
   if (!Number.isFinite(bytes) || bytes < 0) {
     return "0 B";
   }
@@ -265,7 +265,7 @@ function formatPair(used: number, total: number) {
   return `${formatBytes(used)}/${formatBytes(total)}`;
 }
 
-function formatRate(bytesPerSecond: number) {
+export function formatRate(bytesPerSecond: number) {
   if (bytesPerSecond >= 1024 * 1024) {
     return `${(bytesPerSecond / (1024 * 1024)).toFixed(1)} MB/s`;
   }

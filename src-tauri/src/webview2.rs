@@ -4598,6 +4598,14 @@ fn attach_accelerators(
                     if history_search {
                         return Ok(());
                     }
+                    // Auto-repeat must not flip the bar back while the key is held.
+                    if action == shortcuts::Action::ToggleStatusBar {
+                        let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+                        args.PhysicalKeyStatus(&mut status)?;
+                        if status.WasKeyDown.as_bool() {
+                            return args.SetHandled(true);
+                        }
+                    }
                     args.SetHandled(true)?;
                     match &own {
                         Some(label) if is_devtools_action(action) && !crate::guest::minimal() => {

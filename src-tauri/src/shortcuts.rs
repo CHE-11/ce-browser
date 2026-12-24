@@ -32,6 +32,7 @@ pub enum Action {
     Bookmark,
     ToggleBookmarksBar,
     ToggleTools,
+    ToggleStatusBar,
     Downloads,
     Find,
     FindAll,
@@ -96,10 +97,11 @@ pub fn action_for(key: u32, ctrl: bool, shift: bool, alt: bool, target: Target) 
         return Some(Action::ClosePeek);
     }
     let token = chord_token(key, ctrl, shift, alt)?;
-    if let Some(action) = binding_action(&token) {
-        return Some(action);
+    let action = binding_action(&token)?;
+    if action == Action::ToggleStatusBar && crate::guest::minimal() {
+        return None;
     }
-    None
+    Some(action)
 }
 
 /// WebView2 raises accelerator keys on the main thread; the work runs off it.
@@ -211,6 +213,10 @@ pub fn run(app: &AppHandle, action: Action) -> Result<(), String> {
             settings.show_tools_toolbar = !settings.show_tools_toolbar
         })
         .map(|_| ()),
+        Action::ToggleStatusBar => settings::update(app, |settings| {
+            settings.show_status_bar = !settings.show_status_bar
+        })
+        .map(|_| ()),
         Action::ZoomIn | Action::ZoomOut | Action::ZoomReset => {
             let change = match action {
                 Action::ZoomIn => "in",
@@ -318,6 +324,7 @@ fn category_of(action: &str) -> &'static str {
         | "command-palette"
         | "bookmark"
         | "toggle-bookmarks-bar"
+        | "toggle-status-bar"
         | "toggle-tools" => "Address bar and bookmarks",
         "reload" | "reload-key" | "back" | "forward" | "find" | "find-all" | "zoom-in"
         | "zoom-in-shift" | "zoom-out" | "zoom-reset" | "devtools" | "inspect" => "Page",
@@ -407,13 +414,20 @@ pub fn effective(saved: &[ShortcutBinding]) -> Vec<ShortcutBinding> {
         let unbound_by_default = defaults
             .iter()
             .any(|item| item.action == binding.action && item.keys.is_empty());
-        if binding.keys.is_empty() && !unbound_by_default {
+        if binding.keys.is_empty() && !unbound_by_default && binding.action != "toggle-status-bar" {
             continue;
         }
         rows.push(with_category(binding.clone()));
     }
-    for binding in defaults {
+    for mut binding in defaults {
         if !saved.iter().any(|item| item.action == binding.action) {
+            // A new single-key default must not take over a saved chord's first key.
+            // Leave the action available in the editor for a replacement binding.
+            if binding.action == "toggle-status-bar"
+                && saved.iter().any(|row| row.keys.first() == binding.keys.first())
+            {
+                binding.keys.clear();
+            }
             rows.push(with_category(binding));
         }
     }
@@ -592,6 +606,7 @@ fn action_from(action: &str) -> Option<Action> {
         "bookmark" => Action::Bookmark,
         "toggle-bookmarks-bar" => Action::ToggleBookmarksBar,
         "toggle-tools" => Action::ToggleTools,
+        "toggle-status-bar" => Action::ToggleStatusBar,
         "downloads" => Action::Downloads,
         "find" => Action::Find,
         "find-all" => Action::FindAll,
@@ -674,6 +689,7 @@ pub fn defaults() -> Vec<ShortcutBinding> {
             "ctrl+shift+b",
         ),
         bind("toggle-tools", "Show or hide tools", "ctrl+shift+t"),
+        bind("toggle-status-bar", "Show or hide status bar", "ctrl+shift+s"),
         bind("downloads", "Downloads", "ctrl+j"),
         bind("find", "Find in page", "ctrl+f"),
         bind("find-all", "Find in all tabs", "ctrl+shift+f"),
@@ -829,6 +845,39 @@ mod tests {
                 |row| row.action == "command-palette" && row.keys == vec!["ctrl+k".to_string()]
             )
         );
+    }
+
+    #[test]
+    fn status_bar_shortcut_defaults_and_customization() {
+        let token = chord_token(0x53, true, true, false).unwrap();
+        assert_eq!(token, "ctrl+shift+s");
+        let old = super::bind("new-tab", "New tab", "ctrl+shift+n");
+        let rows = effective(std::slice::from_ref(&old));
+        let row = rows.iter().find(|row| row.action == "toggle-status-bar").unwrap();
+        assert_eq!(row.keys, [token]);
+        assert_eq!(row.category, super::category_of("toggle-tools"));
+        assert_eq!(action_from(&row.action), Some(Action::ToggleStatusBar));
+        assert!(!super::allowed_in_guest(Action::ToggleStatusBar));
+
+        let custom = super::bind("toggle-status-bar", "", "alt+shift+s");
+        let mut saved = normalize_saved(&[old, custom]);
+        assert_eq!(effective(&saved).iter().find(|r| r.action == "toggle-status-bar").unwrap().keys, ["alt+shift+s"]);
+        saved.retain(|row| row.action != "toggle-status-bar");
+        let reset = effective(&saved);
+        assert!(reset.iter().any(|r| r.action == "toggle-status-bar" && r.keys == ["ctrl+shift+s"]));
+        assert!(reset.iter().any(|r| r.action == "new-tab" && r.keys == ["ctrl+shift+n"]));
+    }
+
+    #[test]
+    fn status_bar_default_respects_existing_shortcuts_and_chords() {
+        for keys in ["ctrl+shift+s", "ctrl+shift+s t"] {
+            let saved = super::bind("new-tab", "New tab", keys);
+            let rows = effective(std::slice::from_ref(&saved));
+            assert!(rows.iter().any(|r| r.action == "new-tab" && r.keys == saved.keys));
+            for list in [rows.clone(), effective(&normalize_saved(&rows))] {
+                assert!(list.iter().any(|r| r.action == "toggle-status-bar" && r.keys.is_empty()));
+            }
+        }
     }
 
     #[test]

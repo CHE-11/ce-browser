@@ -5,6 +5,7 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import type { BookmarkNode, BookmarkTree, BrowserSettings, ClosedEntry, PageRules, ScriptFile, TabsSnapshot } from "../../../types/browser";
 import { applyFontPreview, applyThemePreview, publishAppearance, publishFont } from "./appearance";
 import { applyChromeMetrics } from "./chrome-metrics";
+import { formatKeys } from "./shortcut-keys";
 import {
   listDatasets,
   onDatasetsChanged,
@@ -21,6 +22,7 @@ import {
   listExtensions,
   listHistory,
   listRecentlyClosed,
+  listShortcuts,
   listTabs,
   onBookmarksChanged,
   onDownloadsChanged,
@@ -33,6 +35,7 @@ import {
   onPageRulesChanged,
   onScriptingChanged,
   onSettingsChanged,
+  onShortcutsChanged,
   onSidePanelsLayout,
   onTabsChanged,
   onUpdateStatus,
@@ -401,6 +404,15 @@ export function useDatasets() {
 export function useSettingsState() {
   const { value, loaded } = useLiveValue("settings", getSettings, onSettingsChanged);
   return { settings: value, loaded };
+}
+
+/** Only advertise the first matching action, as the native shortcut dispatcher does. */
+export function useShortcutLabel(action: string) {
+  const { value } = useLiveValue("shortcuts", listShortcuts, onShortcutsChanged);
+  const binding = value?.find(row => row.action === action);
+  if (!binding?.keys.length) return "";
+  const keys = binding.keys.join(" ");
+  return value?.find(row => row.keys.join(" ") === keys) === binding ? formatKeys(binding.keys) : "";
 }
 
 export function usePageRules(): PageRules | null {

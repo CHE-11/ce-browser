@@ -45,6 +45,7 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
   { id: "settings-backdrop", label: "Window backdrop", section: "settings-appearance", keywords: "mica acrylic transparency" },
   { id: "settings-theme", label: "Theme", section: "settings-appearance", keywords: "colors nord dracula slate stone paper graphite ink fog plain line soft lift sharp contrast border shadow" },
   { id: "settings-font", label: "Font", section: "settings-appearance", keywords: "typeface inter source sans roboto nunito atkinson plex serif segoe" },
+  { id: "settings-status-bar", label: "Show status bar", section: "settings-appearance", keywords: "bottom bar hide visibility shortcut ctrl+shift+s zoom find in page rearrange controls reset status bar layout" },
   { id: "settings-ui-zoom", label: "Browser UI size", section: "settings-appearance", keywords: "zoom scale" },
   { id: "settings-page-zoom", label: "Web page zoom", section: "settings-appearance", keywords: "default zoom" },
   { id: "settings-toast-position", label: "Toast position", section: "settings-appearance", keywords: "notification undo message corner" },

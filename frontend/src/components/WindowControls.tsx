@@ -3,6 +3,7 @@ import { Copy, Minus, Square, X } from "lucide-react";
 import { closeWindow, isWindowMaximized, minimizeWindow, onWindowResized, toggleMaximizeWindow } from "../lib/browser-client";
 import { cn } from "../lib/cn";
 import { focusRow } from "../lib/focus-ring";
+import { useOnline } from "../lib/useOnline";
 
 const buttonClass = cn(
   "inline-flex h-full w-11 items-center justify-center text-zinc-300 transition-colors hover:bg-zinc-800 hover:text-zinc-100 [&_svg]:size-3.5",
@@ -10,6 +11,7 @@ const buttonClass = cn(
 );
 
 export function WindowControls() {
+  const online = useOnline();
   const [maximized, setMaximized] = useState(false);
 
   useEffect(() => {
@@ -23,6 +25,15 @@ export function WindowControls() {
 
   return (
     <div id="window-controls" className="flex h-full shrink-0 items-stretch">
+      {!online && (
+        <span
+          id="window-offline-chip"
+          role="status"
+          className="mr-2 self-center rounded-full bg-red-500/20 px-2 py-0.5 text-[10px] font-semibold tracking-wide text-red-300"
+        >
+          OFFLINE
+        </span>
+      )}
       <button id="window-minimize" type="button" title="Minimize" aria-label="Minimize" className={buttonClass} onClick={() => void minimizeWindow()}>
         <Minus aria-hidden />
       </button>

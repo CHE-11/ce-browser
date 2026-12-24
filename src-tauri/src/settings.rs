@@ -442,6 +442,43 @@ fn normalize_file_handlers(handlers: Vec<FileHandler>) -> Vec<FileHandler> {
     kept
 }
 
+fn default_status_bar_order() -> Vec<String> {
+    [
+        "find",
+        "ui-zoom-out",
+        "ui-zoom-reset",
+        "ui-zoom-in",
+        "page-zoom-out",
+        "page-zoom-reset",
+        "page-zoom-in",
+    ]
+    .map(String::from)
+    .into()
+}
+
+fn read_status_bar_order<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    let serde_json::Value::Array(items) = serde_json::Value::deserialize(deserializer)? else {
+        return Ok(default_status_bar_order());
+    };
+    Ok(items.into_iter().filter_map(|id| match id {
+        serde_json::Value::String(id) => Some(id),
+        _ => None,
+    }).collect())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusWidget {
+    pub id: String,
+    pub display: String,
+    pub visibility: String,
+}
+
+fn read_widgets<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<StatusWidget>>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).ok())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct BrowserSettings {
@@ -578,6 +615,12 @@ pub struct BrowserSettings {
     /// The status bar under every page. An older file omits this, so the bar stays on.
     #[serde(default = "default_true")]
     pub show_status_bar: bool,
+    #[serde(default = "default_status_bar_order", deserialize_with = "read_status_bar_order")]
+    pub status_bar_order: Vec<String>,
+    #[serde(default, deserialize_with = "read_widgets")]
+    pub status_widgets: Option<Vec<StatusWidget>>,
+    pub status_clock_24: bool,
+    pub status_notes: String,
     /// Memory, time and the other status readings. Off leaves the version and zoom.
     #[serde(default = "default_true")]
     pub status_stats: bool,
@@ -1677,6 +1720,10 @@ impl Default for BrowserSettings {
             bookmark_editor_last_place: None,
             legacy_bookmark_size: None,
             show_status_bar: true,
+            status_bar_order: default_status_bar_order(),
+            status_widgets: None,
+            status_clock_24: false,
+            status_notes: String::new(),
             status_stats: true,
             theme: "zinc".into(),
             color_mode: "dark".into(),
@@ -2129,6 +2176,7 @@ impl BrowserSettings {
             self.home_page = defaults.home_page;
         }
         self.ui_zoom = ((self.ui_zoom.clamp(80, 150) + 2) / 5) * 5;
+        self.status_bar_order = toolbar_order(&self.status_bar_order, &defaults.status_bar_order);
         self.page_zoom = snap_page_zoom(self.page_zoom);
         self.print_editor = self.print_editor.normalize();
         self.page_markdown = self.page_markdown.normalize();
@@ -3831,7 +3879,37 @@ mod tests {
         assert!(loaded.accelerate_downloads);
         assert!(loaded.download_name_template.is_empty());
         assert!(loaded.show_status_bar);
+        assert_eq!(loaded.status_bar_order, super::default_status_bar_order());
         assert!(loaded.status_stats);
+    }
+
+    #[test]
+    fn status_bar_order_repairs_only_invalid_entries_and_round_trips() {
+        let loaded: super::BrowserSettings = serde_json::from_value(serde_json::json!({
+            "showStatusBar": false, "statusStats": false, "uiZoom": 115,
+            "statusBarOrder": ["page-zoom-in", "obsolete", 17, "find", "find"]
+        })).unwrap();
+        let saved = loaded.normalize();
+        assert_eq!(saved.status_bar_order, [
+            "page-zoom-in", "find", "ui-zoom-out", "ui-zoom-reset",
+            "ui-zoom-in", "page-zoom-out", "page-zoom-reset",
+        ]);
+        let json = serde_json::to_value(&saved).unwrap();
+        assert_eq!(json["statusBarOrder"][0], "page-zoom-in");
+        let restored = serde_json::from_value::<super::BrowserSettings>(json).unwrap().normalize();
+        assert_eq!(restored.status_bar_order, saved.status_bar_order);
+        assert!(!restored.show_status_bar && !restored.status_stats);
+        assert_eq!(restored.ui_zoom, 115);
+    }
+
+    #[test]
+    fn status_bar_order_accepts_malformed_and_empty_lists() {
+        for order in [serde_json::json!(null), serde_json::json!("bad"), serde_json::json!([])] {
+            let loaded: super::BrowserSettings = serde_json::from_value(serde_json::json!({
+                "statusBarOrder": order, "showStatusBar": false
+            })).unwrap();
+            assert_eq!(loaded.normalize().status_bar_order, super::default_status_bar_order());
+        }
     }
 
     #[test]

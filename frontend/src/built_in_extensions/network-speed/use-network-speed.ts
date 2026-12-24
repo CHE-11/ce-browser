@@ -20,10 +20,11 @@ const EMPTY: NetworkSpeed = {
 };
 
 /** Polls the adapter about once a second. A sample already in flight is left to finish. */
-export function useNetworkSpeed() {
+export function useNetworkSpeed(enabled = true) {
   const [speed, setSpeed] = useState<NetworkSpeed>(EMPTY);
 
   useEffect(() => {
+    if (!enabled) return;
     let gone = false;
     const stop = pollVisible(async () => {
       const next = await networkSpeed().catch(() => null);
@@ -35,7 +36,7 @@ export function useNetworkSpeed() {
       gone = true;
       stop();
     };
-  }, []);
+  }, [enabled]);
 
   return speed;
 }

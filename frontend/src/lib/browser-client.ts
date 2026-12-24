@@ -521,6 +521,10 @@ export function showNotice(message: string) {
   return invoke<void>("show_notice", { message });
 }
 
+export function pageScroll(id: number, top = false) {
+  return invoke<import("@type/browser").PageScroll>("page_scroll", { id, top });
+}
+
 export function readingStats(id: number) {
   return invoke<ReadingStats>("reading_stats", { id });
 }

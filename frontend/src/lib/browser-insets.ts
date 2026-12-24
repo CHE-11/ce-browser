@@ -1,3 +1,8 @@
+/** Round the combined height once so fractional scales don't leave a gap. */
+export function bottomInset(statusHeight: number, bottomToolbarHeight: number) {
+  return Math.ceil(statusHeight + bottomToolbarHeight);
+}
+
 /** Ignore the initial unmeasured header. Zero side and bottom bars are valid. */
 export function insetKey(top: number, left: number, right: number, bottom: number) {
   if (top < 1) return null;

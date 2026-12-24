@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Bot, LoaderCircle, MoveDiagonal2, Send, X } from "lucide-react";
 import { Markdown } from "@/components/Markdown";
 import { useChatResize } from "@/lib/useChatResize";
@@ -13,6 +13,17 @@ type CollectionChatProps =
   | { kind: "Boards"; context: string }
   | { kind: "Bookmarks"; summary: string; onResults: (count: number | null) => void };
 
+function RunningSeconds({ startedAt }: { startedAt: number }) {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const tick = () => setSeconds((performance.now() - startedAt) / 1000);
+    tick();
+    const interval = window.setInterval(tick, 100);
+    return () => window.clearInterval(interval);
+  }, [startedAt]);
+  return <>{seconds.toFixed(1)}s</>;
+}
+
 export function CollectionChat(props: CollectionChatProps) {
   const { kind } = props;
   const resize = useChatResize();
@@ -20,7 +31,8 @@ export function CollectionChat(props: CollectionChatProps) {
   const [model, setModel] = useState("");
   const [draft, setDraft] = useState("");
   const [messages, setMessages] = useState<Message[]>([]);
-  const [busy, setBusy] = useState(false);
+  const [timing, setTiming] = useState<{ startedAt: number } | { elapsedSeconds: number } | null>(null);
+  const busy = timing !== null && "startedAt" in timing;
   const [error, setError] = useState("");
 
   const send = async () => {
@@ -29,7 +41,8 @@ export function CollectionChat(props: CollectionChatProps) {
     const next = [...messages, { role: "user" as const, text: question }];
     setMessages(next);
     setDraft("");
-    setBusy(true);
+    const start = performance.now();
+    setTiming({ startedAt: start });
     setError("");
     const transcript = (props.kind === "Bookmarks" ? messages : next)
       .map((message) => `${message.role === "user" ? "User" : "Assistant"}: ${message.text}`).join("\n\n").slice(-3500);
@@ -48,7 +61,7 @@ export function CollectionChat(props: CollectionChatProps) {
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
-      setBusy(false);
+      setTiming({ elapsedSeconds: (performance.now() - start) / 1000 });
     }
   };
 
@@ -87,9 +100,16 @@ export function CollectionChat(props: CollectionChatProps) {
                 Model
               </label>
               <ModelPicker id={`${kind.toLowerCase()}-chat-model`} value={model} onChange={setModel} />
-              <p id="bookmarks-chat-summary" className="mt-2 text-xs tabular-nums text-zinc-400" aria-live="polite">
-                {props.summary}
-              </p>
+              <div id="bookmarks-chat-stats" className="mt-2 flex items-start justify-between gap-2 text-xs tabular-nums text-zinc-400">
+                <p id="bookmarks-chat-summary" className="min-w-0" aria-live="polite">
+                  {props.summary}
+                </p>
+                {timing && (
+                  <span id="bookmarks-chat-elapsed" role="timer" aria-label="Elapsed time" className="shrink-0">
+                    {busy ? <RunningSeconds startedAt={timing.startedAt} /> : `${timing.elapsedSeconds.toFixed(1)}s`}
+                  </span>
+                )}
+              </div>
             </div>
           )}
           <div className="flex-1 space-y-3 overflow-y-auto p-3" aria-live="polite">

@@ -773,6 +773,7 @@ export type PeekInfo = {
 export type ProfileMode = { ephemeral: boolean; minimal: boolean };
 
 export type BrowserCommand =
+  | `status-action:${string}`
   | "guest-print"
   | "exit-guest"
   | `address-action:${string}`
@@ -806,6 +807,7 @@ export type PopupKind =
   | "address-overflow"
   | "extensions-menu"
   | "status"
+  | "status-bar"
   | "omnibox"
   | "command-palette"
   | "extension"
@@ -1284,6 +1286,10 @@ export type BrowserSettings = {
   bookmarkEditorLastPlace: BookmarkEditorLastPlace | null;
   /** The status bar under every page. */
   showStatusBar: boolean;
+  statusBarOrder: string[];
+  statusWidgets: StatusWidget[] | null;
+  statusClock24: boolean;
+  statusNotes: string;
   /** Memory, time and the other status readings. Off leaves the version and zoom. */
   statusStats: boolean;
   theme: string;
@@ -1535,6 +1541,14 @@ export type StatusSnapshot = {
   batterySaver: boolean;
   pages: StatusPage[];
 };
+
+export type StatusWidget = {
+  id: string;
+  display: "both" | "icon" | "text";
+  visibility: "always" | "active" | "hidden";
+};
+
+export type PageScroll = number;
 
 export type StatusText = {
   tabId: number;

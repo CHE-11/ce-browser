@@ -1769,6 +1769,20 @@ async fn show_notice(app: AppHandle, window: Window, message: String) {
 }
 
 #[tauri::command]
+async fn page_scroll(app: AppHandle, id: u32, top: bool) -> Result<u8, String> {
+    blocking(move || {
+        let view = tabs::page_view(&app, id).ok_or("Page unavailable")?;
+        let script = if top {
+            "window.scrollTo({top:0,behavior:'instant'}); 0"
+        } else {
+            "(()=>{const e=document.scrollingElement||document.documentElement;return Math.round(100*e.scrollTop/Math.max(1,e.scrollHeight-e.clientHeight))})()"
+        };
+        let value = webview2::evaluate(&view, script, std::time::Duration::from_secs(2), "Scroll position unavailable")?;
+        Ok(value.as_f64().unwrap_or_default().clamp(0., 100.) as u8)
+    }).await
+}
+
+#[tauri::command]
 async fn reading_stats(app: AppHandle, id: u32) -> Result<tools::ReadingStats, String> {
     blocking(move || tools::page_reading(&app, id)).await
 }
@@ -3466,6 +3480,7 @@ pub fn run() {
             ask_ai,
             rewrite_page_context,
             show_notice,
+            page_scroll,
             reading_stats,
             network_speed,
             run_speed_test,

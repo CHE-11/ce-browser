@@ -27,11 +27,12 @@ import { useToolStatus, errorText, usePageToolRequests } from "../use-page-tool"
 
 
 type PageCaptureButtonProps = {
+  statusOnly?: boolean;
   activeTab: TabInfo | undefined;
   settings: BrowserSettings | null;
 };
 
-export function PageCaptureButton({ activeTab, settings }: PageCaptureButtonProps) {
+export function PageCaptureButton({ activeTab, settings, statusOnly }: PageCaptureButtonProps) {
   const buttonRef = useRef<HTMLButtonElement>(null);
   const [status, setStatus] = useToolStatus();
   const [recording, setRecording] = useState<RecordingStatus | null>(null);
@@ -39,7 +40,7 @@ export function PageCaptureButton({ activeTab, settings }: PageCaptureButtonProp
   settingsRef.current = settings;
 
   const showPopover = (params: URLSearchParams) => {
-    const anchor = buttonRef.current;
+    const anchor = statusOnly ? document.getElementById("status-screenshot") : buttonRef.current;
     if (anchor) {
       void openPopup("page-capture", anchor, { params: params.toString() });
     }
@@ -178,6 +179,7 @@ export function PageCaptureButton({ activeTab, settings }: PageCaptureButtonProp
 
   usePageToolRequests("page-capture", (request) => void run(request));
 
+  if (statusOnly) return null;
   const busy = status === "busy" || recording?.running === true;
   const label = recording?.running
     ? `Recording · ${recording.secondsLeft}s`

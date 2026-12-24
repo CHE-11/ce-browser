@@ -2,6 +2,9 @@ import { useEffect, useState } from "react";
 import { Check, Minus, Plus, RotateCcw } from "lucide-react";
 import { IconButton } from "@/components/IconButton";
 import { Toggle } from "@/components/Toggle";
+import { DEFAULT_STATUS_ORDER } from "@/features/Browser/status-bar-order";
+import { resetLayout } from "@/lib/status-widgets";
+import { useShortcutLabel } from "@/lib/use-browser";
 import { COLOR_MODE_OPTIONS, DEFAULT_FONT, FONTS, THEMES, normalizeFont, resolveMode, themeSurfaceStyle } from "@/lib/appearance";
 import { backdropSupport, getUserStyles, sendFontPreview, sendThemePreview, showUserStyles } from "@/lib/browser-client";
 import { cn } from "@/lib/cn";
@@ -38,6 +41,10 @@ const STYLES_LABEL = "Custom styles files";
 const STYLES_HINT =
   "styles.css for this profile. The starter rules are commented out, so uncomment them to change the theme. The file loads when the browser opens.";
 const UI_ZOOM_LABEL = "Browser UI size";
+const STATUS_LABEL = "Show status bar";
+const STATUS_HINT = "Right-click to customize widgets. Hold Ctrl and drag to rearrange them.";
+const STATUS_RESET = "Reset status bar layout";
+const STATUS_SEARCH = ["bottom bar", "hide", "show", "visibility", "shortcut", "zoom", "find in page", "rearrange controls", "rearranging controls", STATUS_RESET];
 const UI_ZOOM_HINT = "Scales tabs, toolbars, ce:// pages, extension popups, side panels and extension pages. Ctrl+scroll on the toolbar changes this size.";
 const PAGE_ZOOM_LABEL = "Web page zoom";
 const PAGE_ZOOM_HINT = "Default size for websites. Ctrl +/- and Ctrl+scroll change the page you are on. Ctrl 0 returns to this size.";
@@ -54,6 +61,8 @@ const TOAST_POSITIONS: { value: ToastPosition; label: string }[] = [
 
 export function AppearanceSection({ settings, query, onUpdate, onError, onMatch }: SettingsSectionProps) {
   const [userCssPath, setUserCssPath] = useState("");
+  const statusKeys = useShortcutLabel("toggle-status-bar");
+  const statusHint = statusKeys ? `Press ${statusKeys} to show or hide the status bar. ${STATUS_HINT}` : STATUS_HINT;
 
   useEffect(() => {
     void getUserStyles()
@@ -85,6 +94,9 @@ export function AppearanceSection({ settings, query, onUpdate, onError, onMatch 
     "Show in File Explorer",
     UI_ZOOM_LABEL,
     UI_ZOOM_HINT,
+    STATUS_LABEL,
+    statusHint,
+    ...STATUS_SEARCH,
     settings.uiZoom !== DEFAULT_ZOOM ? "Reset" : "",
     "Decrease browser UI size",
     "Increase browser UI size",
@@ -145,6 +157,19 @@ export function AppearanceSection({ settings, query, onUpdate, onError, onMatch 
       <ThemePicker settings={settings} onUpdate={onUpdate} />
       <FontPicker settings={settings} onUpdate={onUpdate} />
       <UserStyles path={userCssPath} onError={onError} />
+      <Row id="settings-status-bar" setting="showStatusBar" label={STATUS_LABEL} hint={statusHint} search={STATUS_SEARCH}>
+        <button
+          id="settings-status-bar-reset-layout"
+          type="button"
+          className="inline-flex h-7 items-center gap-1.5 rounded-md border border-zinc-700 px-2 text-xs hover:bg-zinc-800 disabled:opacity-40"
+          disabled={!settings.statusWidgets && !settings.statusClock24 && DEFAULT_STATUS_ORDER.every((id, index) => settings.statusBarOrder[index] === id)}
+          onClick={() => onUpdate(resetLayout)}
+        >
+          <RotateCcw className="size-3.5" aria-hidden />
+          {STATUS_RESET}
+        </button>
+        <Toggle id="settings-status-bar-toggle" checked={settings.showStatusBar} onChange={showStatusBar => onUpdate({ showStatusBar })} />
+      </Row>
       <Row
         id="settings-ui-zoom" setting="uiZoom"
         label={UI_ZOOM_LABEL}

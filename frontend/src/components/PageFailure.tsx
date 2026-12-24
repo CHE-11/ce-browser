@@ -4,6 +4,7 @@ import type { TabFailure, TabInfo } from "@type/browser";
 import { allowCertificate, goBack, navigate, reload } from "../lib/browser-client";
 import { cn } from "../lib/cn";
 import { hostOf } from "../lib/format";
+import { useOnline } from "../lib/useOnline";
 import { Button } from "./Button";
 
 type PageFailureProps = {
@@ -12,20 +13,6 @@ type PageFailureProps = {
   className?: string;
   style?: CSSProperties;
 };
-
-function useOnline() {
-  const [online, setOnline] = useState(() => navigator.onLine);
-  useEffect(() => {
-    const update = () => setOnline(navigator.onLine);
-    window.addEventListener("online", update);
-    window.addEventListener("offline", update);
-    return () => {
-      window.removeEventListener("online", update);
-      window.removeEventListener("offline", update);
-    };
-  }, []);
-  return online;
-}
 
 /** Words to search for when an address can't be reached: the host and the path. */
 function searchWords(url: string) {
