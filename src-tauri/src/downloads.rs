@@ -567,13 +567,16 @@ fn place(
             let main_app = app.clone();
             let _ = app.run_on_main_thread(move || {
                 let (args, deferral, operation) = held.into_inner();
-                match probed {
-                    Ok(total) => {
+                let transfer = probed
+                    .ok()
+                    .and_then(|total| create_partial(&path).ok().map(|partial| (total, partial)));
+                match transfer {
+                    Some((total, partial)) => {
                         let _ = unsafe { args.SetCancel(true) };
                         let _ = unsafe { deferral.Complete() };
-                        start_accelerated(&main_app, &probe_url, path, total, cookie, agent);
+                        start_accelerated(&main_app, &probe_url, partial, total, cookie, agent);
                     }
-                    Err(_) => {
+                    None => {
                         let _ = unsafe {
                             args.SetResultFilePath(&HSTRING::from(path.to_string_lossy().as_ref()))
                         };
@@ -1326,6 +1329,40 @@ fn accelerated(app: &AppHandle, id: u32) -> bool {
     item(app, id).is_ok_and(|item| item.accelerated)
 }
 
+/// Reserve the working file before cancelling WebView2. Never truncate a previous transfer.
+fn create_partial(destination: &Path) -> std::io::Result<PathBuf> {
+    // Let WebView2 handle Save As replacements.
+    if destination.try_exists()? {
+        return Err(std::io::ErrorKind::AlreadyExists.into());
+    }
+    let mut name = destination.as_os_str().to_owned();
+    name.push(".part");
+    let path = PathBuf::from(name);
+    std::fs::File::create_new(&path)?;
+    Ok(path)
+}
+
+/// The history path follows the file on disk. Older transfers already use their final name.
+fn finish_partial(item: &mut DownloadItem) -> std::io::Result<()> {
+    let path = Path::new(&item.path);
+    let destination = path.with_extension("");
+    if path.extension().is_some_and(|ext| ext == "part")
+        && destination
+            .file_name()
+            .is_some_and(|name| name == item.file_name.as_str())
+    {
+        // Don't overwrite a file that appeared while the transfer was running.
+        unsafe {
+            windows::Win32::Storage::FileSystem::MoveFileW(
+                &HSTRING::from(path.as_os_str()),
+                &HSTRING::from(destination.as_os_str()),
+            )?;
+        }
+        item.path = destination.to_string_lossy().into_owned();
+    }
+    Ok(())
+}
+
 fn start_accelerated(
     app: &AppHandle,
     url: &str,
@@ -1336,7 +1373,7 @@ fn start_accelerated(
 ) {
     let ranges = accelerator::split_ranges(total, CONNECTIONS);
     let file_name = path
-        .file_name()
+        .file_stem()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
     let id = with_state(app, |state| {
@@ -1390,18 +1427,18 @@ fn launch(app: &AppHandle, id: u32) {
         return;
     }
     job.failed.store(false, Ordering::Relaxed);
-    let file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .read(true)
-        .open(&item.path);
+    let file = OpenOptions::new().write(true).read(true).open(&item.path);
     let Ok(file) = file else {
         job.running.store(false, Ordering::Relaxed);
         mark_interrupted(app, id, false);
         return;
     };
     if let Some(total) = item.total_bytes {
-        let _ = file.set_len(total);
+        if file.set_len(total).is_err() {
+            job.running.store(false, Ordering::Relaxed);
+            mark_interrupted(app, id, true);
+            return;
+        }
     }
     let indexes: Vec<usize> = item
         .ranges
@@ -1411,6 +1448,7 @@ fn launch(app: &AppHandle, id: u32) {
         .map(|(index, _)| index)
         .collect();
     if indexes.is_empty() {
+        drop(file);
         job.running.store(false, Ordering::Relaxed);
         mark_completed(app, id);
         return;
@@ -1424,6 +1462,7 @@ fn launch(app: &AppHandle, id: u32) {
         let left = left.clone();
         std::thread::spawn(move || {
             pump(&app, id, index, &file, &job);
+            drop(file);
             if left.fetch_sub(1, Ordering::AcqRel) == 1 {
                 job.running.store(false, Ordering::Relaxed);
                 settle_job(&app, id);
@@ -1525,8 +1564,17 @@ fn settle_job(app: &AppHandle, id: u32) {
 fn mark_completed(app: &AppHandle, id: u32) {
     with_state(app, |state| {
         if let Some(item) = state.items.iter_mut().find(|item| item.id == id) {
-            item.state = COMPLETED.into();
-            item.can_resume = false;
+            match finish_partial(item) {
+                Ok(()) => {
+                    item.state = COMPLETED.into();
+                    item.can_resume = false;
+                }
+                Err(error) => {
+                    eprintln!("downloads: could not finalize download {id}: {error}");
+                    item.state = INTERRUPTED.into();
+                    item.can_resume = Path::new(&item.path).is_file();
+                }
+            }
             item.received_bytes = item.total_bytes.unwrap_or(item.received_bytes);
             item.finished_at = Some(now_ms());
         }
@@ -1595,6 +1643,36 @@ mod tests {
         DownloadItem, adopt_local, cancels_restore_download, computer_name, download_owns_abort,
         on_this_computer, restore_loads, session_address, should_leave_download_navigation,
     };
+
+    #[test]
+    fn partial_download_survives_restart_and_destination_conflicts() {
+        let root = crate::files::test_dir("partial-download");
+        let destination = root.join("archive.tar.gz");
+        let partial = super::create_partial(&destination).unwrap();
+        assert_eq!(partial, root.join("archive.tar.gz.part"));
+        std::fs::write(&partial, b"data").unwrap();
+        assert!(super::create_partial(&destination).is_err());
+        assert!(!destination.exists());
+        let mut item = DownloadItem {
+            file_name: "archive.tar.gz".into(),
+            path: partial.to_string_lossy().into_owned(),
+            state: super::PAUSED.into(),
+            accelerated: true,
+            total_bytes: Some(4),
+            received_bytes: 2,
+            ..Default::default()
+        };
+        super::settle_unfinished(&mut item);
+        assert!(item.can_resume);
+        std::fs::write(&destination, b"other").unwrap();
+        assert!(super::finish_partial(&mut item).is_err());
+        assert_eq!(std::fs::read(&destination).unwrap(), b"other");
+        std::fs::rename(&destination, root.join("other")).unwrap();
+        super::finish_partial(&mut item).unwrap();
+        assert_eq!(item.path, destination.to_string_lossy());
+        assert!(!partial.exists());
+        assert_eq!(std::fs::read(destination).unwrap(), b"data");
+    }
 
     #[test]
     fn interrupted_downloads_reopen_with_only_valid_resume_candidates() {
