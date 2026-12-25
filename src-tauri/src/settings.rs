@@ -146,12 +146,15 @@ pub const STYLE_METRIC_KEYS: &[&str] = &[
     "bookmarksBarMenuPadding",
     "bookmarksBarMenuIconSize",
     "bookmarksBarMenuWidth",
+    "bookmarkEditorSize",
     "bookmarkEditorTextSize",
     "bookmarkEditorPadding",
     "bookmarkEditorRowPadding",
     "bookmarkEditorIconSize",
     "bookmarkEditorListHeight",
+    "bookmarkEditorSmallWidth",
     "bookmarkEditorWidth",
+    "bookmarkEditorLargeWidth",
     "menuTextSize",
     "menuPadding",
     "menuHeight",
@@ -586,6 +589,9 @@ pub struct BrowserSettings {
     /// Width of the bookmarks bar context menu, in CSS pixels at 100% UI size.
     #[serde(default = "default_bookmarks_bar_menu_width")]
     pub bookmarks_bar_menu_width: u32,
+    /// Active width preset of the bookmark editor: `small`, `medium`, or `large`.
+    #[serde(default = "default_bookmark_editor_size")]
+    pub bookmark_editor_size: String,
     /// Text size of the bookmark editor, in rem.
     #[serde(default = "default_bookmark_editor_text_size")]
     pub bookmark_editor_text_size: f32,
@@ -601,9 +607,15 @@ pub struct BrowserSettings {
     /// Height of the place list in the bookmark editor, in rem.
     #[serde(default = "default_bookmark_editor_list_height")]
     pub bookmark_editor_list_height: f32,
-    /// Width of the bookmark editor, in CSS pixels at 100% UI size.
+    /// Small width of the bookmark editor, in CSS pixels at 100% UI size.
+    #[serde(default = "default_bookmark_editor_small_width")]
+    pub bookmark_editor_small_width: u32,
+    /// Medium width of the bookmark editor, in CSS pixels at 100% UI size.
     #[serde(default = "default_bookmark_editor_width")]
     pub bookmark_editor_width: u32,
+    /// Large width of the bookmark editor, in CSS pixels at 100% UI size.
+    #[serde(default = "default_bookmark_editor_large_width")]
+    pub bookmark_editor_large_width: u32,
     /// Where the editor last saved a bookmark. The next new bookmark goes beside it.
     /// An older file omits this, so the first bookmark still lands at the end of the bar.
     #[serde(default)]
@@ -1711,12 +1723,15 @@ impl Default for BrowserSettings {
             bookmark_divider_shape: default_divider_shape(),
             bookmarks_bar_menu_icon_size: default_bookmarks_bar_menu_icon_size(),
             bookmarks_bar_menu_width: default_bookmarks_bar_menu_width(),
+            bookmark_editor_size: default_bookmark_editor_size(),
             bookmark_editor_text_size: default_bookmark_editor_text_size(),
             bookmark_editor_padding: default_bookmark_editor_padding(),
             bookmark_editor_row_padding: default_bookmark_editor_row_padding(),
             bookmark_editor_icon_size: default_bookmark_editor_icon_size(),
             bookmark_editor_list_height: default_bookmark_editor_list_height(),
+            bookmark_editor_small_width: default_bookmark_editor_small_width(),
             bookmark_editor_width: default_bookmark_editor_width(),
+            bookmark_editor_large_width: default_bookmark_editor_large_width(),
             bookmark_editor_last_place: None,
             legacy_bookmark_size: None,
             show_status_bar: true,
@@ -2048,8 +2063,20 @@ impl BrowserSettings {
             LIST_HEIGHT_REM,
             defaults.bookmark_editor_list_height,
         );
+        if !matches!(
+            self.bookmark_editor_size.as_str(),
+            "small" | "medium" | "large"
+        ) {
+            self.bookmark_editor_size = default_bookmark_editor_size();
+        }
+        self.bookmark_editor_small_width = self
+            .bookmark_editor_small_width
+            .clamp(PANEL_WIDTH_PX.0, PANEL_WIDTH_PX.1);
         self.bookmark_editor_width = self
             .bookmark_editor_width
+            .clamp(PANEL_WIDTH_PX.0, PANEL_WIDTH_PX.1);
+        self.bookmark_editor_large_width = self
+            .bookmark_editor_large_width
             .clamp(PANEL_WIDTH_PX.0, PANEL_WIDTH_PX.1);
         self.bookmark_editor_last_place = self
             .bookmark_editor_last_place
@@ -3156,8 +3183,20 @@ fn default_bookmark_editor_list_height() -> f32 {
     24.0
 }
 
+fn default_bookmark_editor_size() -> String {
+    "medium".into()
+}
+
+fn default_bookmark_editor_small_width() -> u32 {
+    320
+}
+
 fn default_bookmark_editor_width() -> u32 {
     400
+}
+
+fn default_bookmark_editor_large_width() -> u32 {
+    520
 }
 
 fn default_menu_height() -> f32 {
@@ -4150,12 +4189,15 @@ mod tests {
         assert_eq!(loaded.bookmarks_bar_height, 1.5);
         assert_eq!(loaded.bookmark_folder_icon_size, 1.0);
         assert_eq!(loaded.bookmarks_bar_menu_width, 280);
+        assert_eq!(loaded.bookmark_editor_size, "medium");
         assert_eq!(loaded.bookmark_editor_text_size, 0.75);
         assert_eq!(loaded.bookmark_editor_padding, 0.5);
         assert_eq!(loaded.bookmark_editor_row_padding, 0.5);
         assert_eq!(loaded.bookmark_editor_icon_size, 1.0);
         assert_eq!(loaded.bookmark_editor_list_height, 24.0);
+        assert_eq!(loaded.bookmark_editor_small_width, 320);
         assert_eq!(loaded.bookmark_editor_width, 400);
+        assert_eq!(loaded.bookmark_editor_large_width, 520);
         assert!(loaded.bookmark_editor_last_place.is_none());
         assert_eq!(loaded.menu_text_size, 0.875);
         assert_eq!(loaded.menu_padding, 0.625);
@@ -4219,6 +4261,40 @@ mod tests {
             .expect("folder place");
         assert_eq!(place.parent_id, "f9");
         assert!(place.bookmark_id.is_empty());
+    }
+
+    #[test]
+    fn bookmark_editor_size_and_widths_normalize_and_copy() {
+        let legacy: super::BrowserSettings =
+            serde_json::from_str(r#"{"bookmarkEditorWidth":450}"#).expect("settings parse");
+        let legacy = legacy.normalize();
+        assert_eq!(legacy.bookmark_editor_size, "medium");
+        assert_eq!(legacy.bookmark_editor_small_width, 320);
+        assert_eq!(legacy.bookmark_editor_width, 450);
+        assert_eq!(legacy.bookmark_editor_large_width, 520);
+
+        let clamped: super::BrowserSettings = serde_json::from_str(
+            r#"{"bookmarkEditorSize":"huge","bookmarkEditorSmallWidth":100,"bookmarkEditorLargeWidth":9000}"#,
+        )
+        .expect("settings parse");
+        let clamped = clamped.normalize();
+        assert_eq!(clamped.bookmark_editor_size, "medium");
+        assert_eq!(clamped.bookmark_editor_small_width, 240);
+        assert_eq!(clamped.bookmark_editor_large_width, 720);
+
+        let current = serde_json::to_value(super::BrowserSettings::default()).expect("current");
+        let source = serde_json::json!({
+            "bookmarkEditorSize": "large",
+            "bookmarkEditorSmallWidth": 300,
+            "bookmarkEditorWidth": 420,
+            "bookmarkEditorLargeWidth": 580
+        });
+        let merged = super::overlay_style_metrics(current, source.as_object().expect("source"))
+            .expect("overlay");
+        assert_eq!(merged.bookmark_editor_size, "large");
+        assert_eq!(merged.bookmark_editor_small_width, 300);
+        assert_eq!(merged.bookmark_editor_width, 420);
+        assert_eq!(merged.bookmark_editor_large_width, 580);
     }
 
     #[test]

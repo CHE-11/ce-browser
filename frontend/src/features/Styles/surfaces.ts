@@ -1,3 +1,4 @@
+import { BOOKMARK_EDITOR_SIZE_OPTIONS, bookmarkEditorSize } from "@/lib/bookmark-size";
 import { bookmarksBarAlign, BOOKMARKS_BAR_ALIGN_OPTIONS } from "@/lib/bookmarks-bar-align";
 import {
   BOOKMARK_DIVIDER_LINE_OPTIONS,
@@ -24,12 +25,14 @@ export type StyleChoiceKey =
   | "bookmarksBarDividerLine"
   | "bookmarksBarDividerShape"
   | "bookmarkDividerLine"
-  | "bookmarkDividerShape";
+  | "bookmarkDividerShape"
+  | "bookmarkEditorSize";
 
 export type StyleChoice = {
   key: StyleChoiceKey;
   label: string;
   hint: string;
+  defaultValue?: string;
   options: { value: string; label: string }[];
 };
 
@@ -72,6 +75,8 @@ export function styleChoiceValue(settings: BrowserSettings, key: StyleChoiceKey)
       return bookmarkDividerLine(settings.bookmarkDividerLine);
     case "bookmarkDividerShape":
       return bookmarkDividerShape(settings.bookmarkDividerShape);
+    case "bookmarkEditorSize":
+      return bookmarkEditorSize(settings.bookmarkEditorSize);
   }
 }
 
@@ -87,6 +92,8 @@ export function withStyleChoice(settings: BrowserSettings, key: StyleChoiceKey, 
       return { ...settings, bookmarkDividerLine: bookmarkDividerLine(value) };
     case "bookmarkDividerShape":
       return { ...settings, bookmarkDividerShape: bookmarkDividerShape(value) };
+    case "bookmarkEditorSize":
+      return { ...settings, bookmarkEditorSize: bookmarkEditorSize(value) };
   }
 }
 
@@ -217,13 +224,24 @@ export const STYLE_SURFACES: StyleSurface[] = [
     id: "bookmark-editor",
     label: "Bookmark editor",
     hint: "The panel for naming a bookmark and choosing where it sits.",
+    choices: [
+      {
+        key: "bookmarkEditorSize",
+        label: "Default size",
+        hint: "Active width preset. Switching Small, Medium, or Large in the editor updates this too.",
+        defaultValue: "medium",
+        options: BOOKMARK_EDITOR_SIZE_OPTIONS,
+      },
+    ],
     controls: [
       rem("bookmarkEditorTextSize", "Text", TEXT, text),
       rem("bookmarkEditorPadding", "Padding", "Space around the name, list, and buttons, in rem.", pad),
       rem("bookmarkEditorRowPadding", "Row padding", SIDE, pad),
       rem("bookmarkEditorIconSize", "Icon", "Favicon size in the place list, in rem.", icon),
       rem("bookmarkEditorListHeight", "List height", "Height of the place list, in rem.", CHROME_LIMITS.listHeight),
-      px("bookmarkEditorWidth", "Width", "Editor width in pixels at 100% browser UI size.", CHROME_LIMITS.panelWidth),
+      px("bookmarkEditorSmallWidth", "Small width", "Small editor width in pixels at 100% browser UI size.", CHROME_LIMITS.panelWidth),
+      px("bookmarkEditorWidth", "Medium width", "Medium editor width in pixels at 100% browser UI size.", CHROME_LIMITS.panelWidth),
+      px("bookmarkEditorLargeWidth", "Large width", "Large editor width in pixels at 100% browser UI size.", CHROME_LIMITS.panelWidth),
     ],
   },
   {

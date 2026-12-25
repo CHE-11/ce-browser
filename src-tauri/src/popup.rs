@@ -927,10 +927,10 @@ fn open_at(
     if depth == 0 {
         emit_change(app, Some(request.kind), Some(request.params));
     }
-    if request.replace && depth > 0 {
-        // Parking the menu that had the keyboard hands it to the browser window. That blur
-        // would close this stack before the new popup is on screen. Hold the menu under it.
-        focus_level(app, window, depth - 1);
+    if request.replace && request.focus {
+        // Parking the old menu returns focus to the browser. Keep focus in the stack
+        // while the replacement measures, using the replacement itself at the root.
+        focus_level(app, window, depth.saturating_sub(1));
     }
     Ok(true)
 }

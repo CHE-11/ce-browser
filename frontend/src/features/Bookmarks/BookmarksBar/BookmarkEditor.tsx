@@ -1,14 +1,15 @@
 import { Button } from "@/components/Button";
 import { PopupFrame } from "@/components/PopupFrame";
-import { bookmarkEditorFrameStyle } from "@/lib/bookmark-size";
+import { bookmarkEditorFrameStyle, bookmarkEditorSize, bookmarkEditorWidth } from "@/lib/bookmark-size";
 import { findBookmark, addBookmark, updateBookmark, moveBookmark, closePopup, deleteBookmark, saveSettings } from "@/lib/browser-client";
 import { CHROME, CHROME_LIMITS, metric } from "@/lib/chrome-metrics";
 import { bookmarkContains, findBookmarkParent, findFolder, useBookmarksState, useSettingsState } from "@/lib/use-browser";
-import { BookmarkEditorLastPlace, BookmarkNode, BookmarkTree } from "@type/browser";
+import { BookmarkEditorLastPlace, BookmarkEditorSize, BookmarkNode, BookmarkTree } from "@type/browser";
 import { ChevronsDownUp, ChevronsUpDown, TrashIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 import { BookmarkEditorCompose, BookmarkEditorComposeDialog, BookmarkEditorContextMenu, type BookmarkEditorMenuTarget } from "./BookmarkEditorContextMenu";
 import { BookmarkPlace, BookmarkPlacePicker } from "./BookmarkEditorPlacePicker";
+import { BookmarkEditorSizeToggle } from "./BookmarkEditorSizeToggle";
 
 type BookmarkEditorProps = {
   url: string;
@@ -87,7 +88,11 @@ export function BookmarkEditor({ url, title, batch }: BookmarkEditorProps) {
   const savedHeight = metric(settings?.bookmarkEditorListHeight, CHROME.bookmarkEditorListHeight);
   const [dragHeight, setDragHeight] = useState<number | null>(null);
   const listHeight = dragHeight ?? savedHeight;
-  const width = metric(settings?.bookmarkEditorWidth, CHROME.bookmarkEditorWidth);
+  const savedSize = bookmarkEditorSize(settings?.bookmarkEditorSize);
+  const [pickedSize, setPickedSize] = useState<BookmarkEditorSize | null>(null);
+  const pendingSize = useRef<BookmarkEditorSize | null>(null);
+  const size = pickedSize ?? savedSize;
+  const width = bookmarkEditorWidth(settings, size);
   const [bookmark, setBookmark] = useState<BookmarkNode | null>(null);
   const [created, setCreated] = useState(false);
   const [name, setName] = useState(batchMode ? BATCH_FOLDER : title);
@@ -202,6 +207,13 @@ export function BookmarkEditor({ url, title, batch }: BookmarkEditorProps) {
   }, [savedHeight]);
 
   useEffect(() => {
+    if (pendingSize.current === null || pendingSize.current === savedSize) {
+      pendingSize.current = null;
+      setPickedSize(null);
+    }
+  }, [savedSize]);
+
+  useEffect(() => {
     if (!bookmark || !tree) {
       return;
     }
@@ -281,6 +293,29 @@ export function BookmarkEditor({ url, title, batch }: BookmarkEditorProps) {
       const saved = await saveSettings({ ...current, bookmarkEditorListHeight: next });
       if (settingsRef.current === current) {
         settingsRef.current = saved;
+      }
+    });
+    rememberChain.current = run;
+  };
+
+  const onSizeChange = (next: BookmarkEditorSize) => {
+    pendingSize.current = next;
+    setPickedSize(next);
+    const run = rememberChain.current.catch(() => undefined).then(async () => {
+      const current = settingsRef.current;
+      if (!current || bookmarkEditorSize(current.bookmarkEditorSize) === next) {
+        if (pendingSize.current === next) {
+          pendingSize.current = null;
+        }
+        return;
+      }
+      const saved = await saveSettings({ ...current, bookmarkEditorSize: next });
+      if (settingsRef.current === current) {
+        settingsRef.current = saved;
+      }
+    }).finally(() => {
+      if (pendingSize.current === next) {
+        pendingSize.current = null;
       }
     });
     rememberChain.current = run;
@@ -509,9 +544,12 @@ export function BookmarkEditor({ url, title, batch }: BookmarkEditorProps) {
           void save();
         }}
       >
-        <h2 id="bookmark-editor-title" className="font-semibold">
-          {batchMode ? "Bookmark all" : created ? "Bookmark added" : "Edit bookmark"}
-        </h2>
+        <div id="bookmark-editor-header" className="flex flex-wrap items-center justify-between gap-x-[0.5em] gap-y-[0.25em]">
+          <h2 id="bookmark-editor-title" className="font-semibold">
+            {batchMode ? "Bookmark all" : created ? "Bookmark added" : "Edit bookmark"}
+          </h2>
+          <BookmarkEditorSizeToggle value={size} onChange={onSizeChange} />
+        </div>
         <label id="bookmark-editor-name-label" className="flex flex-col gap-[0.25em] text-[0.8em] text-zinc-400">
           {batchMode ? "Folder" : "Name"}
           <input

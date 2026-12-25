@@ -4,7 +4,13 @@ import { BookmarkDivider } from "@/components/BookmarkDivider";
 import { IconButton } from "@/components/IconButton";
 import { Menu, MenuItem } from "@/components/Menu";
 import { horizontalDividerMetrics, verticalDividerMetrics } from "@/lib/bookmark-divider";
-import { bookmarkEditorFrameStyle, bookmarkItemStyle } from "@/lib/bookmark-size";
+import {
+  BOOKMARK_EDITOR_SIZE_OPTIONS,
+  bookmarkEditorFrameStyle,
+  bookmarkEditorSize,
+  bookmarkEditorWidth,
+  bookmarkItemStyle,
+} from "@/lib/bookmark-size";
 import { bookmarksBarAlign, bookmarksBarAlignClass } from "@/lib/bookmarks-bar-align";
 import {
   CHROME,
@@ -260,6 +266,8 @@ function BookmarkEditorPreview({ settings }: { settings: BrowserSettings }) {
     padding: CHROME.bookmarkEditorRowPadding,
   });
   const icon = remBox(settings.bookmarkEditorIconSize);
+  const size = bookmarkEditorSize(settings.bookmarkEditorSize);
+  const width = bookmarkEditorWidth(settings, size);
   const rows = [
     { id: "news", label: "News", folder: false },
     { id: "work", label: "Work", folder: true },
@@ -269,11 +277,27 @@ function BookmarkEditorPreview({ settings }: { settings: BrowserSettings }) {
     <div
       id="styles-preview-bookmark-editor"
       className={cn(frameClass, "flex flex-col bg-zinc-900 text-zinc-100")}
-      style={{ ...frame, width: `${settings.bookmarkEditorWidth / 16}rem` }}
+      style={{ ...frame, width: `${width / 16}rem` }}
     >
-      <h2 id="styles-preview-bookmark-editor-title" className="font-semibold">
-        Bookmark added
-      </h2>
+      <div id="styles-preview-bookmark-editor-header" className="flex flex-wrap items-center justify-between gap-x-[0.5em] gap-y-[0.25em]">
+        <h2 id="styles-preview-bookmark-editor-title" className="font-semibold">
+          Bookmark added
+        </h2>
+        <div id="styles-preview-bookmark-editor-size" className="inline-flex shrink-0 gap-0.5 rounded-md border border-zinc-700 bg-zinc-950 p-0.5">
+          {BOOKMARK_EDITOR_SIZE_OPTIONS.map((option) => (
+            <span
+              id={`styles-preview-bookmark-editor-size-${option.value}`}
+              key={option.value}
+              className={cn(
+                "inline-flex h-[1.75em] items-center rounded px-[0.55em] text-[0.75em] font-medium",
+                size === option.value ? "bg-zinc-700 text-zinc-100" : "text-zinc-400",
+              )}
+            >
+              {option.label}
+            </span>
+          ))}
+        </div>
+      </div>
       <label id="styles-preview-bookmark-editor-name-label" className="flex flex-col gap-[0.25em] text-[0.8em] text-zinc-400">
         Name
         <span

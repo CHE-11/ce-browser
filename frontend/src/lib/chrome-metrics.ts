@@ -1,6 +1,6 @@
 import type { CSSProperties } from "react";
 import type { BrowserSettings } from "@type/browser";
-import { BOOKMARK_SIZE } from "./bookmark-size";
+import { BOOKMARK_EDITOR_WIDTH, BOOKMARK_SIZE } from "./bookmark-size";
 import { TAB_SIZE } from "./tab-size";
 
 /** Defaults and limits. They match `BrowserSettings::normalize` in settings.rs. */
@@ -59,7 +59,9 @@ export const CHROME = {
   bookmarkEditorRowPadding: 0.5,
   bookmarkEditorIconSize: 1,
   bookmarkEditorListHeight: 24,
-  bookmarkEditorWidth: 400,
+  bookmarkEditorSmallWidth: BOOKMARK_EDITOR_WIDTH.small,
+  bookmarkEditorWidth: BOOKMARK_EDITOR_WIDTH.medium,
+  bookmarkEditorLargeWidth: BOOKMARK_EDITOR_WIDTH.large,
   menuTextSize: 0.875,
   menuPadding: 0.625,
   menuHeight: 2.25,

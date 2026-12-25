@@ -106,7 +106,7 @@ export function StylesPage() {
     }
     let next = { ...draft };
     for (const choice of surface.choices ?? []) {
-      next = withStyleChoice(next, choice.key, choice.options[0].value);
+      next = withStyleChoice(next, choice.key, choice.defaultValue ?? choice.options[0].value);
     }
     for (const control of surface.controls) {
       next[control.key] = CHROME[control.key];

@@ -1164,6 +1164,9 @@ export type ToolbarSide = "top" | "right" | "bottom" | "left";
 /** Where folders and bookmarks sit on the bookmarks bar. */
 export type BookmarksBarAlign = "left" | "center" | "right";
 
+/** Width preset of the bookmark editor. */
+export type BookmarkEditorSize = "small" | "medium" | "large";
+
 /** The bookmark the editor last placed, or the folder created after it. */
 export type BookmarkEditorLastPlace = {
   parentId: string;
@@ -1267,6 +1270,8 @@ export type BrowserSettings = {
   bookmarksBarMenuIconSize: number;
   /** Width of the bookmarks bar context menu, in CSS pixels at 100% UI size. */
   bookmarksBarMenuWidth: number;
+  /** Active width preset of the bookmark editor. */
+  bookmarkEditorSize: BookmarkEditorSize;
   /** Text size of the bookmark editor, in rem. */
   bookmarkEditorTextSize: number;
   /** Padding around the bookmark editor, in rem. */
@@ -1277,8 +1282,12 @@ export type BrowserSettings = {
   bookmarkEditorIconSize: number;
   /** Height of the place list in the bookmark editor, in rem. */
   bookmarkEditorListHeight: number;
-  /** Width of the bookmark editor, in CSS pixels at 100% UI size. */
+  /** Small width of the bookmark editor, in CSS pixels at 100% UI size. */
+  bookmarkEditorSmallWidth: number;
+  /** Medium width of the bookmark editor, in CSS pixels at 100% UI size. */
   bookmarkEditorWidth: number;
+  /** Large width of the bookmark editor, in CSS pixels at 100% UI size. */
+  bookmarkEditorLargeWidth: number;
   /**
    * Bookmark the editor last saved. A new bookmark is placed beside it.
    * Null when the editor has not saved one yet. An older file omits this.

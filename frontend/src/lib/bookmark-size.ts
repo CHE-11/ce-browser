@@ -1,4 +1,41 @@
+import type { BookmarkEditorSize, BrowserSettings } from "@type/browser";
 import type { CSSProperties } from "react";
+
+/** Default widths of the bookmark editor presets, in CSS pixels at 100% UI size. */
+export const BOOKMARK_EDITOR_WIDTH = {
+  small: 320,
+  medium: 400,
+  large: 520,
+} as const;
+
+export const BOOKMARK_EDITOR_SIZE_OPTIONS: { value: BookmarkEditorSize; label: string }[] = [
+  { value: "small", label: "Small" },
+  { value: "medium", label: "Medium" },
+  { value: "large", label: "Large" },
+];
+
+/** An older settings file omits this. Anything else stays medium. */
+export function bookmarkEditorSize(value: string | null | undefined): BookmarkEditorSize {
+  if (value === "small" || value === "large") {
+    return value;
+  }
+  return "medium";
+}
+
+/** Width of the bookmark editor in pixels at 100% UI size for `size`. */
+export function bookmarkEditorWidth(
+  settings: Partial<BrowserSettings> | null | undefined,
+  size: BookmarkEditorSize = bookmarkEditorSize(settings?.bookmarkEditorSize),
+): number {
+  const raw =
+    size === "small"
+      ? settings?.bookmarkEditorSmallWidth
+      : size === "large"
+        ? settings?.bookmarkEditorLargeWidth
+        : settings?.bookmarkEditorWidth;
+  const fallback = BOOKMARK_EDITOR_WIDTH[size];
+  return typeof raw === "number" && Number.isFinite(raw) ? raw : fallback;
+}
 
 /** Defaults and limits in rem. They match `BrowserSettings::normalize` in settings.rs. */
 export const BOOKMARK_SIZE = {
