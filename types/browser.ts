@@ -852,7 +852,16 @@ export type PopupKind =
   | "font-picker"
   | "profile-switcher"
   | "permission"
-  | "shopping-saved";
+  | "shopping-saved"
+  | "closing";
+
+export type ClosingPhase = "syncing" | "backing-up" | "copying-files" | "error";
+
+export type ClosingDialogState = {
+  phase: ClosingPhase;
+  problem: string | null;
+  profileTitle: string;
+};
 
 /** Windows app theme. Sites that support `prefers-color-scheme` follow this. */
 export type WindowsColorScheme = "light" | "dark";

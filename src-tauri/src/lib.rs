@@ -707,6 +707,21 @@ async fn popup_current(app: AppHandle, webview: Webview) -> Option<PopupShow> {
 }
 
 #[tauri::command]
+async fn closing_state() -> Option<closing::ClosingDialogState> {
+    closing::current_state()
+}
+
+#[tauri::command]
+async fn closing_dialog_dismiss() {
+    closing::dismiss();
+}
+
+#[tauri::command]
+async fn closing_dialog_measured(app: AppHandle, width: f64, height: f64) {
+    closing::standalone_measured(&app, width, height);
+}
+
+#[tauri::command]
 async fn detach_tab(app: AppHandle, id: u32) -> Result<(), String> {
     tabs::detach_tab(&app, id)
 }
@@ -3201,6 +3216,15 @@ pub fn run() {
                 }
                 return;
             }
+            if label == closing::WINDOW_LABEL {
+                if matches!(
+                    event,
+                    WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed
+                ) {
+                    closing::dismiss();
+                }
+                return;
+            }
             if popup::is_popup_label(&label) {
                 if matches!(event, WindowEvent::ScaleFactorChanged { .. }) {
                     popup::rescaled(window.app_handle(), &label);
@@ -3344,6 +3368,9 @@ pub fn run() {
             set_popup_pinned,
             resize_popup,
             popup_current,
+            closing_state,
+            closing_dialog_dismiss,
+            closing_dialog_measured,
             capture_page_png,
             copy_page_png,
             capture_region,

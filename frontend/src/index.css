@@ -541,6 +541,15 @@ html[data-toast="true"] #root {
   }
 }
 
+@keyframes closing-progress-sweep {
+  0% {
+    transform: translate3d(-100%, 0, 0);
+  }
+  100% {
+    transform: translate3d(260%, 0, 0);
+  }
+}
+
 /* Mica or Acrylic behind the browser UI. Toolbars let it show through; page views stay opaque. */
 html[data-backdrop],
 html[data-backdrop] body,

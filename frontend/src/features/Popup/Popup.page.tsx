@@ -7,6 +7,7 @@ import { AddressBarExtensionPopover } from "@/features/AddressBar/AddressBarExte
 import { PopupFrame } from "@/components/PopupFrame";
 import { StatusPopover } from "@/components/StatusPopover";
 import { StatusBarContextMenu } from "../Browser/StatusBarContextMenu";
+import { ClosingDialog } from "../Browser/ClosingDialog";
 import { Toast } from "@/components/Toast";
 import { onPopupHide, onPopupShow, popupCurrent } from "@lib/browser-client";
 import { PopupHostContext, type PopupHostState } from "@lib/popup-host";
@@ -77,7 +78,13 @@ type PopupPageProps = {
  * their own route. */
 export function PopupPage({ guest, ...props }: PopupPageProps & { guest?: boolean }) {
   if (guest) return props.popup === "host" ? <PopupHost appearanceReady /> : <RoutedPopup {...props} />;
+  if (props.popup === "closing") return <ClosingStandalone params={props.params} />;
   return <ProfilePopup {...props} />;
+}
+
+function ClosingStandalone({ params }: { params: URLSearchParams }) {
+  useAppearanceState();
+  return <RoutedPopup popup="closing" params={params} />;
 }
 
 function ProfilePopup({ popup, params }: PopupPageProps) {
@@ -337,6 +344,8 @@ function PopupContent({ popup, params }: PopupPageProps) {
       return <FontPicker />;
     case "profile-switcher":
       return <ProfileSwitcher />;
+    case "closing":
+      return <ClosingDialog params={params} />;
     default:
       return <UnknownPopup />;
   }

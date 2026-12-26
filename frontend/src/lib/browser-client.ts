@@ -122,6 +122,7 @@ import type {
   PopupRect,
   PopupRequest,
   PopupShow,
+  ClosingDialogState,
   FontPreview,
   ProfileMode,
   ThemePreview,
@@ -1403,6 +1404,25 @@ export function onPopupHide(handler: () => void): Promise<UnlistenFn> {
 
 export function onPopupChanged(handler: (change: PopupChange) => void): Promise<UnlistenFn> {
   return listen<PopupChange>("popup-changed", (event) => handler(event.payload));
+}
+
+/** Current state of the exit save/backup dialog, if one is open. */
+export function getClosingState() {
+  return invoke<ClosingDialogState | null>("closing_state");
+}
+
+export function onClosingState(handler: (state: ClosingDialogState) => void): Promise<UnlistenFn> {
+  return listen<ClosingDialogState>("closing-state", (event) => handler(event.payload));
+}
+
+/** Skips waiting during shutdown save, or dismisses the backup error dialog. */
+export function dismissClosingDialog() {
+  return invoke<void>("closing_dialog_dismiss");
+}
+
+/** Reports the measured CSS size of the standalone closing dialog window. */
+export function closingDialogMeasured(width: number, height: number) {
+  return invoke<void>("closing_dialog_measured", { width, height });
 }
 
 export function sendOmniboxState(state: OmniboxState) {

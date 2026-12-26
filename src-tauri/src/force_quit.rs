@@ -179,7 +179,7 @@ fn task_dialog(
 }
 
 /// The pressed button, or `None` when comctl32 v6 is not loaded.
-pub fn show_task_dialog(config: &TASKDIALOGCONFIG) -> Option<i32> {
+fn show_task_dialog(config: &TASKDIALOGCONFIG) -> Option<i32> {
     let module = unsafe { LoadLibraryW(w!("comctl32.dll")) }.ok()?;
     let proc = unsafe { GetProcAddress(module, s!("TaskDialogIndirect")) }?;
     let show: TaskDialogIndirect = unsafe { std::mem::transmute(proc) };

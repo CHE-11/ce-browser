@@ -207,6 +207,8 @@ struct Level {
     ext_url: Option<String>,
     /// The popup asked to stay open when focus leaves it. Escape or its own close still close it.
     pinned: bool,
+    /// Modal dialog owned by the backend (such as shutdown save). Only `close_modal` closes it.
+    modal: bool,
 }
 
 impl Level {
@@ -768,6 +770,31 @@ fn toggles(app: &AppHandle, window: &str, key: &str) -> bool {
     })
 }
 
+/// Opens a centered modal popup over `window`. It stays open until `close_modal` is called.
+pub fn open_modal(app: &AppHandle, window: &str, kind: &str, params: &str) -> Result<(), String> {
+    let anchor = browser_bounds(app, window).ok_or("The browser window is missing.")?;
+    let request = PopupRequest {
+        kind: kind.to_string(),
+        params: params.to_string(),
+        anchor: PopupRect::default(),
+        placement: "center".into(),
+        focus: true,
+        child: false,
+        replace: false,
+        min_width: 0.0,
+    };
+    open_at_inner(app, window, anchor, request, 0, true).map(|_| ())
+}
+
+fn has_modal(app: &AppHandle, window: &str) -> bool {
+    with(app, |state| {
+        state
+            .stacks
+            .get(window)
+            .is_some_and(|stack| stack.levels.iter().any(|level| level.modal))
+    })
+}
+
 fn open_at(
     app: &AppHandle,
     window: &str,
@@ -775,16 +802,32 @@ fn open_at(
     request: PopupRequest,
     depth: usize,
 ) -> Result<bool, String> {
+    open_at_inner(app, window, anchor, request, depth, false)
+}
+
+fn open_at_inner(
+    app: &AppHandle,
+    window: &str,
+    anchor: Bounds,
+    request: PopupRequest,
+    depth: usize,
+    modal: bool,
+) -> Result<bool, String> {
+    if !modal && has_modal(app, window) {
+        return Ok(false);
+    }
     if crate::guest::minimal() && !crate::guest::allows_popup(&request.kind) {
         return Ok(false);
     }
     let key = format!("{}?{}", request.kind, request.params);
     // Hovering the folder list must not replace the rename or add-folder popup sitting on top of it.
-    if let Some(label) = editor_kept_open(app, window, depth, &request.kind) {
+    if !modal
+        && let Some(label) = editor_kept_open(app, window, depth, &request.kind)
+    {
         focus_popup(app, &label);
         return Ok(true);
     }
-    if depth == 0 && request.focus && toggles(app, window, &key) {
+    if !modal && depth == 0 && request.focus && toggles(app, window, &key) {
         close_all(app, window, true);
         with(app, |state| {
             if let Some(stack) = state.stacks.get_mut(window) {
@@ -885,7 +928,8 @@ fn open_at(
                 size: None,
                 shown: false,
                 ext_url: ext_url.as_ref().map(|url| url.as_str().to_string()),
-                pinned: false,
+                pinned: modal,
+                modal,
             });
         }
     });
@@ -1384,8 +1428,17 @@ fn blank(app: &AppHandle, label: &str) {
 }
 
 /// Closes every popup of `window` (a browser window or one of its popups). `refocus` puts the
-/// keyboard back on the page when one of them had it.
+/// keyboard back on the page when one of them had it. Modal popups stay open until `close_modal`.
 pub fn close_all(app: &AppHandle, window: &str, refocus: bool) {
+    close_all_inner(app, window, refocus, false);
+}
+
+/// Closes a modal popup opened with `open_modal`.
+pub fn close_modal(app: &AppHandle, window: &str) {
+    close_all_inner(app, window, false, true);
+}
+
+fn close_all_inner(app: &AppHandle, window: &str, refocus: bool, force_modal: bool) {
     let window = owner_of(window);
     if app.try_state::<Popups>().is_none() {
         return;
@@ -1393,6 +1446,9 @@ pub fn close_all(app: &AppHandle, window: &str, refocus: bool) {
     let closed = with(app, |state| {
         let stack = state.stacks.get_mut(&window)?;
         if stack.levels.is_empty() {
+            return None;
+        }
+        if !force_modal && stack.levels.iter().any(|level| level.modal) {
             return None;
         }
         let levels: Vec<Level> = stack.levels.drain(..).collect();
@@ -1416,7 +1472,13 @@ pub fn close_all(app: &AppHandle, window: &str, refocus: bool) {
 fn close_from(app: &AppHandle, window: &str, depth: usize) {
     let closed = with(app, |state| {
         let stack = state.stacks.get_mut(window)?;
-        (stack.levels.len() > depth).then(|| stack.levels.drain(depth..).collect::<Vec<_>>())
+        if stack.levels.len() <= depth {
+            return None;
+        }
+        if stack.levels[depth..].iter().any(|level| level.modal) {
+            return None;
+        }
+        Some(stack.levels.drain(depth..).collect::<Vec<_>>())
     });
     if let Some(levels) = closed {
         park_levels(app, window, &levels, None);
