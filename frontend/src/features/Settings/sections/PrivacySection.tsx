@@ -19,6 +19,8 @@ const EXCEPTIONS_LABEL = "Sites that may use http";
 const EXCEPTIONS_EMPTY = "No exceptions.";
 const INDEX_LABEL = "Index page text";
 const INDEX_HINT = "Saves page text on this computer so history search can match words from the page.";
+const AUTOFILL_LABEL = "Remember text inputs";
+const AUTOFILL_HINT = "Saves text typed into fields and offers suggestions across the browser and websites.";
 
 export function PrivacySection({ settings, query, onUpdate, onMatch }: SettingsSectionProps) {
   const [httpsDraft, setHttpsDraft] = useState("");
@@ -35,6 +37,11 @@ export function PrivacySection({ settings, query, onUpdate, onMatch }: SettingsS
     EXCEPTIONS_EMPTY,
     INDEX_LABEL,
     INDEX_HINT,
+    AUTOFILL_LABEL,
+    AUTOFILL_HINT,
+    "autofill",
+    "autocomplete",
+    "webview",
     "Add",
     httpsDraft,
     ...settings.httpsExceptions,
@@ -65,6 +72,19 @@ export function PrivacySection({ settings, query, onUpdate, onMatch }: SettingsS
           id="settings-index-page-text-toggle"
           checked={settings.indexPageText}
           onChange={(indexPageText) => onUpdate({ indexPageText })}
+        />
+      </Row>
+      <Row
+        id="settings-form-autofill"
+        setting="formAutofill"
+        label={AUTOFILL_LABEL}
+        hint={AUTOFILL_HINT}
+        search={["autofill", "autocomplete", "webview"]}
+      >
+        <Toggle
+          id="settings-form-autofill-toggle"
+          checked={settings.formAutofill}
+          onChange={(formAutofill) => onUpdate({ formAutofill })}
         />
       </Row>
       <HttpsExceptions settings={settings} draft={httpsDraft} setDraft={setHttpsDraft} onUpdate={onUpdate} />

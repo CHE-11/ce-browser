@@ -1418,6 +1418,8 @@ export type BrowserSettings = {
   httpsExceptions: string[];
   /** Save page text on this computer so history search can match words from the page. */
   indexPageText: boolean;
+  /** Save and suggest text typed into fields across the browser and websites. */
+  formAutofill: boolean;
   /** Ctrl+Tab order: `strip` follows the tab strip, `recent` goes to the last used tab first. */
   tabCycleOrder: "strip" | "recent";
   /** In recent order, Ctrl+Tab shows a switcher with thumbnails until Ctrl is released. */

@@ -806,6 +806,9 @@ pub struct BrowserSettings {
     /// Save page text on this computer so history search can match words from the page.
     #[serde(default = "default_true")]
     pub index_page_text: bool,
+    /// Save and suggest text typed into fields across the browser and websites.
+    #[serde(default)]
+    pub form_autofill: bool,
     /// Ctrl+Tab order: `strip` follows the tab strip, `recent` goes to the last used tab first.
     #[serde(default = "default_tab_cycle_order")]
     pub tab_cycle_order: String,
@@ -1798,6 +1801,7 @@ impl Default for BrowserSettings {
             https_only: false,
             https_exceptions: Vec::new(),
             index_page_text: true,
+            form_autofill: false,
             tab_cycle_order: default_tab_cycle_order(),
             tab_switcher: true,
             tab_hover_preview: true,
@@ -2843,6 +2847,7 @@ pub fn reload_profile(app: &AppHandle, allow_new: bool) -> Result<(), String> {
         crate::tabs::apply_ui_zoom(app, previous_ui_zoom, loaded.ui_zoom);
     }
     let _ = app.emit("settings-changed", &loaded);
+    crate::webview2::apply_general_autofill(app, loaded.form_autofill);
     crate::tabs::apply_page_background(app);
     crate::tabs::apply_audio_all(app);
     crate::tabs::place_all_toasts(app);
@@ -2883,6 +2888,7 @@ fn store_guest(app: &AppHandle, settings: BrowserSettings) -> Result<BrowserSett
         crate::tabs::apply_ui_zoom(app, previous_ui_zoom, saved.ui_zoom);
     }
     let _ = app.emit("settings-changed", &saved);
+    crate::webview2::apply_general_autofill(app, saved.form_autofill);
     crate::tabs::apply_page_background(app);
     crate::tabs::apply_audio_all(app);
     crate::tabs::place_all_toasts(app);
@@ -2954,6 +2960,7 @@ pub fn store(
         crate::tabs::apply_ui_zoom(app, previous_ui_zoom, saved.ui_zoom);
     }
     let _ = app.emit("settings-changed", &saved);
+    crate::webview2::apply_general_autofill(app, saved.form_autofill);
     crate::tabs::apply_page_background(app);
     crate::tabs::apply_audio_all(app);
     crate::tabs::place_all_toasts(app);
@@ -3961,6 +3968,14 @@ mod tests {
         assert!(!loaded.https_only);
         assert!(loaded.https_exceptions.is_empty());
         assert!(loaded.index_page_text);
+        assert!(!loaded.form_autofill);
+    }
+
+    #[test]
+    fn explicit_form_autofill_opt_in_survives_normalization() {
+        let loaded: super::BrowserSettings =
+            serde_json::from_str(r#"{"formAutofill":true}"#).expect("settings parse");
+        assert!(loaded.normalize().form_autofill);
     }
 
     #[test]

@@ -389,6 +389,23 @@ pub fn apply_site_color_scheme(app: &AppHandle) {
     }
 }
 
+/// Turns WebView2 general form and text-input autofill on or off across every open webview.
+pub fn apply_general_autofill(app: &AppHandle, enabled: bool) {
+    for webview in app.webviews().into_values() {
+        let _ = webview.with_webview(move |platform| unsafe {
+            let Ok(core) = core(&platform) else {
+                return;
+            };
+            if let Ok(settings) = core
+                .Settings()
+                .and_then(|settings| settings.cast::<ICoreWebView2Settings4>())
+            {
+                let _ = settings.SetIsGeneralAutofillEnabled(enabled);
+            }
+        });
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HostScheme {
     Light,

@@ -114,6 +114,7 @@ pub fn lock(settings: &mut BrowserSettings) {
     settings.fingerprint_shield = true;
     settings.https_only = true;
     settings.index_page_text = false;
+    settings.form_autofill = false;
     settings.adblock.enabled = true;
     settings.sync_folder.clear();
     settings.sync_revision = 0;
@@ -222,6 +223,7 @@ mod tests {
         settings.fingerprint_shield = false;
         settings.https_only = false;
         settings.index_page_text = true;
+        settings.form_autofill = true;
         settings.adblock.enabled = false;
         settings.strip_tracking = false;
         settings.sync_folder = "C:\\sync".into();
@@ -240,6 +242,7 @@ mod tests {
         assert!(settings.strip_tracking);
         assert!(settings.adblock.enabled);
         assert!(!settings.index_page_text);
+        assert!(!settings.form_autofill);
         assert!(!settings.shopping_saved_prompt);
         assert!(settings.sync_folder.is_empty());
     }

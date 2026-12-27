@@ -808,6 +808,7 @@ const COPY_PARTS: &[PartSpec] = &[
             "httpsOnly",
             "httpsExceptions",
             "indexPageText",
+            "formAutofill",
         ],
         ..bare("privacy")
     },
