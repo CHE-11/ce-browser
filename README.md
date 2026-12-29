@@ -1,32 +1,246 @@
 # ce-browser
-**This is a work in progress and is not yet ready for mass use. I use it as a daily driver and it is stable enough for me to use.**
 
-I have tried nearly every browser out there and continue to be disappointed. Some are bloated, slow, and buggy. Others are missing features, have poor extensibility, or just plain ugly. 
+**ce-browser is a work in progress.** I use it as my daily browser on Windows, but I’m not ready to recommend it to everyone yet.
 
-The goal with this project is:
-- fast
-- lightweight
-- secure
-- privacy focused
-- easy to use and familiar
-- easy to develop for and extend
-- easy to customize 
-- cross platform
-- accountless sync (bring your own sync provider)
-- open source
--
+I’ve tried just about every browser I can find. Some feel bloated, run slowly, or have too many bugs. Others are missing features I use every day, are hard to customize, or are just plain ugly. So I started building the browser I wanted to use.
 
+I want ce-browser to be fast, lightweight, secure, and private by default. It should feel familiar the first time you open it, be easy to make your own, and give developers a simple way to build extensions. You can already sync your profiles through a provider you use without creating a ce-browser account.
 
-## Running
+Cross-platform support and an open-source release are longer-term goals. Today, ce-browser runs on **Windows only**, and the source is available under the [ce-browser Non-Commercial License](LICENSE.md).
+
+*The rest of this README is AI-generated.*
+
+---
+
+## Getting started
+
+Download the Windows x64 installer from [GitHub Releases](https://github.com/CHE-11/ce-browser/releases/latest). If you’re working from a checkout, see [Development](#development).
+
+- Press **Ctrl+K** to search tabs, bookmarks, history, and browser commands.
+- Press **Ctrl+/** to see keyboard shortcuts. Open `ce://shortcuts` to change them.
+- Open `ce://settings` to configure the browser, `ce://styles` to change its appearance, or `ce://extensions` to choose which tools appear on each toolbar.
+- To use the same profiles on another PC, follow [Profiles and sync](#profiles-and-sync).
+
+## Profiles and sync
+
+Each profile has its own bookmarks, history, settings, session, downloads list, and extensions. **Settings > Profiles** lets you create profiles or export and import an encrypted profile file. Cookies stay on the computer.
+
+### Sync through your own provider
+
+ce-browser works with a folder that your sync provider keeps up to date across computers. You don’t need a ce-browser account. The **Default** profile controls the sync folder for all profiles.
+
+1. On the PC with the profiles you want to share, open **Settings > Sync** in the Default profile.
+2. Choose **Create** and pick a dedicated empty folder inside your provider’s sync directory. ce-browser moves your profiles there.
+3. Wait for your provider to finish copying the folder to the other PC.
+4. On the other PC, **export any local profiles you want to keep first**. In **Settings > Sync**, choose **Select** and open the synced folder. This switches to the profiles in that folder and removes the profiles stored in the browser’s local app data.
+
+ce-browser reads and writes local copies of profile JSON files and syncs changes in the background. Extension files and board images live in the shared folder. Check **Settings > Sync** for progress, errors, and conflicts.
+
+### Storage and backups
+
+| Location | Contents |
+| --- | --- |
+| `%APPDATA%\com.ce.browser` or the selected sync folder | `profiles.json` and a folder for each profile, starting with `Default` |
+| Each profile folder | Files such as `settings.json`, `bookmarks.json`, `history.json`, and `session.json`, plus the `extensions` folder |
+| `%LOCALAPPDATA%\com.ce.browser` | The installed app’s WebView2 data, including cookies and logins, and the `sync-live` working copies |
+| `_backups_` in the sync folder | ZIP backups created when the last browser window closes. Each PC keeps its newest 50 backups. Board images, extension files, and recordings are stored separately in `_backups_/files`. |
+
+Download history syncs across computers. The files themselves stay in each computer’s download folder.
+
+## Tabs and workspaces
+
+Drag tabs to reorder them. Right-click a tab to pin it, duplicate it, add it to a group, or move it to another workspace. By default, ce-browser restores your previous session with pinned tabs first. Change this under **Settings > Startup**.
+
+- **Vertical tabs** move the tab strip to the left. Enable them under **Settings > Tabs**, drag the sidebar’s right edge to resize it, or collapse it to icons.
+- **Tab groups** keep related tabs together. Click the group label to collapse it. Hover over a collapsed group to pick a tab, or right-click the label to change the name or color.
+- **Workspaces** keep separate sets of tabs in the same window. Switching workspaces leaves the others open in the background.
+- **Split view** shows two tabs side by side. Right-click a tab and choose **Split with current tab**. Drag the divider to resize the panes or double-click it to make them equal.
+- **Peek** opens a link over the current page. Shift+click a link to preview it, then press Esc to dismiss it or open it in a tab or split view.
+- **Sleeping tabs** suspend background pages after 30 minutes by default. Visible, pinned, and audible tabs stay awake. Change the delay or exempt sites under **Settings > Tabs**. Click a tab’s speaker icon to mute or unmute it.
+
+## Keyboard shortcuts
+
+These are the default bindings. In `ce://shortcuts`, choose **Record** and press a key combination. Press a second one within a second to create a two-step shortcut.
+
+| Shortcut | Action |
+| --- | --- |
+| Ctrl+T / Ctrl+W | Open / close a tab |
+| Ctrl+Shift+Z | Reopen a closed tab |
+| Ctrl+Shift+A | Search open and recently closed tabs |
+| Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
+| Ctrl+1 through Ctrl+8 / Ctrl+9 | Select a numbered tab / the last tab |
+| Ctrl+Alt+1 through Ctrl+Alt+9 | Switch workspaces |
+| Ctrl+L, Alt+D, or F6 | Focus the address bar |
+| Ctrl+R or F5 | Reload |
+| Alt+Left / Alt+Right | Go back / forward |
+| Ctrl+D | Bookmark the current page |
+| Ctrl+Shift+B | Toggle the bookmarks bar |
+| Ctrl+Shift+T | Toggle the tools toolbar |
+| Ctrl+Shift+S | Toggle the status bar |
+| Ctrl+J | Open downloads |
+| Ctrl+F / Ctrl+Shift+F | Find in the current page / all tabs |
+| Ctrl+= / Ctrl+- / Ctrl+0 | Zoom in / out / reset |
+| F12 / Ctrl+Shift+I | Open developer tools / inspect |
+| Ctrl+K | Open the command palette |
+| Ctrl+/ | Show the shortcut cheat sheet |
+
+## Customization and extensions
+
+Open `ce://styles` to customize individual parts of the browser or copy styles from another profile. **Settings > Appearance** includes **Site accent**, which tints the active tab and address bar using the site’s theme color or favicon.
+
+Right-click the **status bar** to choose widgets. You can show page zoom and browser UI zoom separately, monitor tab memory and network speed, or add quick notes and a timer.
+
+### Installing extensions
+
+On `ce://extensions`, paste a Chrome Web Store or Edge Add-ons link or extension ID. You can also install a `.zip` or `.crx` file, or choose **Load unpacked** for a folder containing `manifest.json`.
+
+Choose where to show the button. **P** places it next to the address bar, **S** puts it on the tools toolbar, and **AB** puts it inside the address bar beside the bookmark star. You can select multiple locations or choose **Unpin** to hide it. Right-click a toolbar icon to change its placement.
+
+You can also open extension popups as side panels and make those panels resizable.
+
+### WebView2 compatibility
+
+Popups, content scripts, autofill, badges, and page menu items generally work. The most recently enabled extension with a new-tab override controls new tabs. Some behaviors differ from Chrome and Edge.
+
+- WebView2 doesn’t deliver extension keyboard commands or toolbar clicks for extensions without a popup.
+- Extension bookmark APIs use WebView2’s bookmarks. Manage ce-browser’s own bookmarks at `ce://bookmarks`.
+- An enabled extension using `declarativeNetRequest` or `webRequest` takes over request blocking. The `downloads` permission makes downloads use one connection so the extension can see them.
+
+## Privacy and site controls
+
+**Settings > Privacy** includes the following options.
+
+| Setting | Behavior |
+| --- | --- |
+| Strip tracking parameters | Removes parameters such as `utm_*`, `fbclid`, and `gclid` from addresses and copied links. On by default. |
+| Fingerprint shield | Adds noise to canvas, WebGL, and audio reads. The noise resets when you close the browser. |
+| HTTPS-only | Tries HTTPS for HTTP pages, with exceptions for localhost and sites you allow. |
+| Index page text | Lets history search match words on visited pages. On by default. |
+| Remember text inputs | Saves form entries and suggests them across the browser and websites. Off by default. |
+
+Under **Settings > Ad blocker**, you can block ads and trackers, review paused sites, and manage hidden elements. Use the shield in the address bar to pause blocking for a site and its subdomains.
+
+The **Password** tool generates a password locally and copies it to the clipboard. Choose its length and character types in the popup.
+
+### Separate browsing sessions
+
+- **Containers** give a tab group its own cookies, logins, and cache. Changing a group’s container reloads its pages.
+- **New ephemeral tab** opens an InPrivate tab that stays out of history and session restore. Ephemeral tabs share a private session until you close the last one.
+- **Guest windows** run in a separate process with a temporary profile and no extensions. They leave your regular profile alone.
+
+### Page controls
+
+Click the sliders button on the toolbar to adjust the current site. You can restore copy and paste, hide sticky banners or individual elements, force dark mode, and save zoom for a domain or a specific URL. Changes to JavaScript, image, and font blocking take effect on the next load.
+
+Use **Auto-refresh** to reload a tab on a schedule and **Notify when the page changes** to flag text changes. **Network log** shows recent requests and status codes for that tab. **Color and font** lets you inspect an element and copy its styling.
+
+## Everyday tools
+
+### Search and bookmarks
+
+Type `gh react` to search GitHub or `!yt cats` to search YouTube. Other built-in keywords include `w` for Wikipedia and `r` for Reddit. Add keywords under **Settings > Search**, using `%s` for the query in the search URL.
+
+The address bar also handles calculations and conversions such as `2*(3+4)`, `10 km to mi`, and `32 f to c`. Currency conversions such as `10 usd to eur` need an internet connection for exchange rates.
+
+Click the star in the address bar to add or edit a bookmark. Use the size controls in the bookmark editor to change how much space it takes up. To move bookmarks between browsers, import or export an HTML file at `ce://bookmarks`.
+
+### Reading, capture, and media
+
+- **Reader mode** shows the article in the current tab. Choose **Show original** to return to the site. **Reading** estimates reading time and shows a word count and readability score.
+- **Translate** replaces article text on the page. Set the language and provider under **Settings > Translate**. A custom provider URL uses `%s` for text and `%t` for the target language.
+- **Page capture** saves a full page, the visible area, or a selected region as a PNG. Choose **Edit** to annotate or blur parts of the image. **Copy text from image** uses Windows OCR.
+- **Record tab**, **Record area**, and **Record window** save a GIF of up to 15 seconds at about 8 fps, with a maximum long edge of 1,280 pixels.
+- **Media** lists audio and video across open tabs. Play, pause, or seek from the toolbar. Use `[` and `]` to adjust playback speed.
+- **Save HTML** saves a single file with accessible styles inlined. **Save Markdown** includes the article text, links, and image URLs.
+
+### Downloads and files
+
+Choose a folder, enable save prompts, or set a file name template under **Settings > Downloads**. The default keeps the site’s suggested name. For example, `{site}-{date}-{name}` adds the host and date while preserving the file extension. Use `{ext}` to place the extension yourself.
+
+**Accelerate large downloads** is on by default. For files of at least 8 MiB, ce-browser can use four connections when the server supports range requests. Use the download shelf or `ce://downloads` to check progress, pause, resume, cancel, or reveal a file in Explorer.
+
+Open `ce://files` to browse folders and preview JSON, CSV, Markdown, and logs up to 2 MB.
+
+### Data extraction and shopping
+
+Use **Extract data** to pick a list or table on a page. Open `ce://datasets` to preview the results, export them, or start a crawl.
+
+At `ce://shopping`, add a product URL to track prices and stock, then organize products with notes and tags. Price tracking works without an AI provider.
+
+For AI summaries, choose **Settings > AI providers**. Options include OpenAI, Claude, a custom OpenAI-compatible endpoint, and Local / Ollama. Review the destination before approving a key. Windows DPAPI protects saved keys for the current Windows user. Profile sync and exports exclude them.
+
+### Windows integration
+
+Use **Install site** in a tab’s menu to add a Start menu shortcut. **Make default** opens Windows settings so you can confirm the browser association. The tray icon offers recent tabs, quick search, and an option to quit.
+
+Press **Ctrl+Alt+Space** to restore the browser and focus the address bar. Change the **Summon shortcut** under **Settings > System** and restart the browser to apply it.
+
+**Battery saver** is on by default. On battery power, background tabs go to sleep sooner and the browser limits the frame rate of the visible page.
+
+## Internal pages
+
+Type a `ce://` address in the address bar. For tools that need a source page, start from that page’s controls so the tool opens with the right content.
+
+| Address | Purpose |
+| --- | --- |
+| `ce://newtab` | Built-in new tab page |
+| `ce://bookmarks`, `ce://boards` | Organize bookmark folders or browse saved pins |
+| `ce://history` | Search visits, remove entries, or clear history |
+| `ce://downloads`, `ce://files` | Manage downloads and browse local files |
+| `ce://settings` | Browser preferences. Use `ce://settings?focus=settings-profiles` to jump to profiles. |
+| `ce://styles`, `ce://extensions`, `ce://shortcuts` | Customize the interface, tools, and key bindings |
+| `ce://permissions` | Review camera, microphone, location, and notification permissions |
+| `ce://scripts` | Manage JavaScript, TypeScript, Python, and CSS for a page or domain |
+| `ce://rewrites` | Block or redirect matching requests, or serve a local file up to 8 MiB for a GET request |
+| `ce://storage?tab=<id>` | Inspect or edit cookies and local storage for a tab’s site |
+| `ce://network?id=<id>` | Inspect a tab’s network log |
+| `ce://reader`, `ce://capture-editor`, `ce://print-editor` | Read an article, annotate a capture, or prepare a PDF |
+| `ce://datasets`, `ce://shopping` | Manage extracted data and tracked products |
+| `ce://whats-new` | Read release notes for the installed version |
+
+## Development
+
+ce-browser uses Tauri 2, Rust, and Microsoft Edge WebView2 on Windows. The UI uses React 19, TypeScript, Tailwind CSS 4, and Vite 8. Tabs, downloads, and extensions depend on WebView2 APIs. There are no macOS or Linux builds.
+
+### Run from source
+
+Use a Windows development machine with Node.js, pnpm, Rust (MSVC), the Visual Studio C++ build tools, the Windows SDK, and the WebView2 Runtime. From the repository root, run the following commands.
 
 ```powershell
 pnpm install
 pnpm tauri dev
 ```
 
-`pnpm build:exe` produces the installer `src-tauri/target/release/bundle/nsis/ce-browser_<version>_x64-setup.exe`. WebView2 ships with Windows 10 and 11 but should also work on Mac and Linux with minor tweaks. Extension support needs a recent WebView2 runtime (1.0.2739 or later).
+Tauri starts Vite and opens the native window. `pnpm dev` alone starts only the frontend server. The UI needs Tauri’s native commands and events.
 
-## Rust build storage
+| Command | Purpose |
+| --- | --- |
+| `pnpm ts:check` | Type-check the frontend |
+| `cargo check --manifest-path src-tauri/Cargo.toml` | Check the Rust crate |
+| `./scripts/test-rust.ps1` | Run the Windows Rust library tests |
+| `pnpm --dir frontend test:coupons` | Run the coupon session tests |
+| `pnpm build` | Type-check and build the frontend |
+| `pnpm build:exe` | Build the Windows x64 NSIS installer. The release script requires the project’s updater signing key. |
+
+The installer path is `src-tauri/target/release/bundle/nsis/ce-browser_<version>_x64-setup.exe`.
+
+### Inspect the native app with Passage
+
+Development builds start Passage at `http://127.0.0.1:1424/mcp`. Release builds leave it disabled. Passage accepts calls from local processes without a token, so use it only on a trusted development machine.
+
+```powershell
+./scripts/passage.ps1 health
+./scripts/passage.ps1 webviews
+./scripts/passage.ps1 logs '{"stream":"console","limit":50}'
+./scripts/passage.ps1 eval '{"label":"ui","expression":"document.title"}'
+./scripts/passage.ps1 screenshot
+```
+
+The `ui` webview hosts the browser interface. Pages use `tab-<id>` and popups use `popup-<window>-<n>`. After a Rust edit, wait for `health` to report a new `startedAt` before testing. Vite reloads frontend changes in place.
+
+See the [Passage tool reference](mcp/MCP.md) for HTTP and stdio setup, arguments, and examples. The [native performance benchmarks](scripts/performance.md) cover startup, tab switching, page timing, and process measurements.
+
+### Rust build storage
 
 Run the read-only report from the repository root. It measures the main build folders under `src-tauri/target`. Logical sizes can count hard links more than once. The default cutoff is seven days. To preview a shorter retention period, run the second command.
 
@@ -38,295 +252,3 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\rust-sto
 To permanently remove the eligible caches, review the preview, close ce-browser and wait for all Cargo and rustc processes to exit. Repeat the second command without `-WhatIf`. The script rescans at execution time and requires exclusive access to Cargo's debug lock files. If the checkout is synced, check how deletions propagate to other machines first.
 
 Only recognized crate directories in `debug/incremental` qualify. The script keeps the two most recently modified directories per crate and any with changes inside the cutoff. Cargo regenerates missing caches on demand, so the next build of an affected variant may take longer. Dependencies, installers, release builds and browser profiles stay in place.
-
-## MCP and Developer Tools
-
-A dev build (`pnpm tauri dev`) starts Passage, a local MCP server that lets a coding agent inspect and drive the running app. Release builds never start it. It listens on `http://127.0.0.1:1424` (`CE_PASSAGE_PORT` overrides the port) and is ready when the app prints `passage: listening`. `GET /health` returns the process id, version, port and `startedAt`.
-
-Cursor connects through `.cursor/mcp.json`, which points the `ce-passage` server at `http://127.0.0.1:1424/mcp`. The same tools are available from the shell when that server is not connected:
-
-For MCP clients using a stdio command, use the adapter below (replace the path with the absolute path to this checkout). The dev build must be running; set `CE_PASSAGE_PORT` in the adapter's environment if the server uses a custom port.
-
-```json
-{
-  "mcpServers": {
-    "ce-browser": {
-      "command": "node",
-      "args": ["C:\\path\\to\\ce-browser\\mcp\\dev-server.mjs"]
-    }
-  }
-}
-```
-
-The shell commands are:
-
-```powershell
-./scripts/passage.ps1 health
-./scripts/passage.ps1 logs '{"stream":"console","limit":50}'
-./scripts/passage.ps1 eval '{"label":"ui","expression":"document.title"}'
-./scripts/passage.ps1 screenshot
-```
-
-`POST /call/<tool>` takes a JSON object of that tool's arguments. `POST /mcp` speaks MCP JSON-RPC (`initialize`, `tools/list`, `tools/call`).
-
-After a Rust edit, `tauri dev` rebuilds and restarts the app. Call `health` again and wait until `startedAt` changes before testing. Frontend edits reload through Vite and leave Passage running.
-
-See [Native performance benchmarks](scripts/performance.md) for guest launches, tab switching, visible page timing and process-tree measurements.
-
-Webviews are addressed by label. `ui` is the React browser chrome. `tab-<id>` is a page. `popup-<window>-<n>` is a menu, panel or extension popup. `webviews` lists them.
-
-| Tool | What it does |
-| --- | --- |
-| `status` | Process id, start time, version, profile, data folders and windows |
-| `webviews` | Every webview: kind, address, bounds and whether it is parked off screen |
-| `tabs` | Tabs, groups, windows and workspaces |
-| `settings` | The active profile's settings |
-| `logs` | Backend stdout and stderr, and frontend console errors and warnings. `sinceId` from the last result reads only newer lines. `stream` is `stdout`, `stderr` or `console` |
-| `ipc` | Command names, timing and outcomes. `failedOnly` keeps failed commands. Arguments, responses and error messages are omitted. |
-| `eval` | Run a JavaScript expression in a webview. Promises are awaited |
-| `query` | Elements matching a CSS selector, with their box and optional computed styles |
-| `click`, `type`, `press` | Real mouse and keyboard input. `type` can click a field first and press Enter |
-| `invoke` | Call a Tauri command through the browser UI, the way the frontend does |
-| `screenshot` | A PNG under `src-tauri/target/passage`. `mode` `screen` includes popups. `webview` captures one webview |
-| `wait` | Wait until a selector appears or disappears, or until a new log line contains text |
-| `reload`, `devtools` | Reload a webview, or open its DevTools |
-| `clear` | Clear the log feed or the IPC feed |
-
-Passage binds to `127.0.0.1` only. It has no token, so any local process can use it while a dev build is running. Requests that carry a browser `Origin` are refused, so a page loaded in the browser cannot call it.
-
-## Extract data
-
-Open **Extract data** on a web page to pick a list or table. **Datasets and crawls** opens `ce://datasets` for previews, exports and user-initiated crawls. The first load imports dataset metadata from older profiles. Original files are preserved.
-
-## AI credentials
-
-Open **Settings ? AI** to save or replace a key. Windows DPAPI protects the key in local profile storage. OpenAI and Claude credentials are restricted to their official HTTPS origins. For a compatible server, select **Custom** and review the destination before approving the key. Remote destinations require HTTPS. **Local** accepts loopback addresses.
-
-A change of scheme, host or port requires a new approval for a custom or local key. Review the destination carefully before approving a key from an older version. Clearing a saved provider key can restore the environment-variable fallback.
-
-## Tabs
-
-Every tab is its own WebView2 page view, so a crashed or heavy page stays in its own tab. Tabs can be dragged to reorder, pinned, duplicated and reopened after closing (Ctrl+Shift+T). Pinned tabs sit at the left edge, show only their icon and survive "Close other tabs".
-
-On startup the browser restores the last session, pinned tabs first. Pinned tabs load in the background one at a time right after the window opens, and never sleep. Other restored tabs load the first time you select them. Settings can switch startup to the home page instead.
-
-| Shortcut | Action |
-| --- | --- |
-| Ctrl+T / Ctrl+W | New tab / close tab |
-| Ctrl+Shift+T | Reopen closed tab |
-| Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
-| Ctrl+1 to Ctrl+8, Ctrl+9 | Select tab, select last tab |
-| Ctrl+L, Alt+D, F6 | Focus the address bar |
-| Ctrl+R, F5 | Reload |
-| Alt+Left / Alt+Right | Back / forward |
-| Ctrl+D | Bookmark this page |
-| Ctrl+Shift+B | Show or hide the bookmarks bar |
-| Ctrl+J | Downloads |
-| Ctrl+F | Find in page |
-| Ctrl+= / Ctrl+- / Ctrl+0 | Zoom in / out / reset |
-| F12 | Developer tools |
-| Ctrl+K | Command palette |
-| Ctrl+Alt+1 to Ctrl+Alt+9 | Switch to workspace 1 to 9 |
-| Shift+click a link | Open it in a peek |
-| Esc (in a peek) | Close the peek |
-| [ / ] | Slow down or speed up a video on the page |
-
-## Vertical tabs
-
-Settings > Tabs (or the browser menu) moves the tabs into a sidebar left of the page. The sidebar can be collapsed to icons with the button at its bottom, and dragged wider or narrower from its right edge.
-
-## Tab groups
-
-Right-click a tab and choose **Add to new group**. A group gets a color and an optional name. Click the group's label to collapse it into one chip. Hover a collapsed chip to see its tabs and pick one. Right-click the label to rename it, change its color, add a tab, ungroup it or close it. Links opened from a grouped tab join the group.
-
-## Split view
-
-The split button in the toolbar, or **Split with current tab** in a tab's right-click menu, shows two tabs side by side. Drag the divider to resize them, or double-click it to make both sides equal. Click into either side to make it the active tab. Selecting another tab leaves split view, and selecting either half again brings it back.
-
-## Workspaces
-
-A workspace is a named set of tabs in the same window. The workspace button at the left of the tab strip lists workspaces and creates new ones. A tab's right-click menu moves it to another workspace. Tabs in the workspace you leave stay open in the background.
-
-## Peek
-
-Shift+click a link, or choose **Open link in peek** from its right-click menu, to open it in a card over the current tab. Esc, the close button, or a click on the tab behind closes it. **Open as tab** and **Open in split view** keep the page. Settings > Tabs can turn Shift+click peeks off.
-
-## Sleeping tabs and muting
-
-Tabs that stay in the background for 30 minutes go to sleep: the page is suspended and wakes when you select it. Sleeping tabs are dimmed and show a moon. Tabs playing sound, the tabs on screen, and sites in the never-sleep list stay awake. Settings > Tabs changes the delay or turns sleep off.
-
-A speaker icon on a tab shows it is playing sound. Click it to mute or unmute the tab. Settings > Tabs can mute every tab that is not on screen.
-
-## Bookmarks
-
-The star in the address bar adds or edits a bookmark. Bookmarks live in a **Bookmarks bar** folder and an **Other bookmarks** folder. `ce://bookmarks` manages folders and imports or exports the Netscape HTML format that Chrome, Edge and Firefox use.
-
-## Media
-
-The page-capture menu saves a PNG of the whole page or the visible area. **Region** lets you drag a rectangle. **Edit** opens `ce://capture-editor` with that image: pen, arrow, rectangle, text, and blur.
-
-**Record tab**, **Record area**, and **Record window** write a GIF, about 8 frames a second, for up to 15 seconds. The long side stays at 1280 pixels. Record window includes the tab strip of this browser and leaves other apps out. There is no MP4 file.
-
-**Media** on the toolbar lists audio and video in open tabs, with play, pause, and seek. **Media on this page** shows a grid; each item, and **Save all** (up to 40), downloads through the download shelf.
-
-**Save HTML** writes one file and inlines styles the page can read. **Save Markdown** writes the title, article text, links, and image addresses. **Copy text from image** uses Windows OCR on the visible page or a dragged region and copies the words. If Windows has no OCR language pack, the menu says so.
-
-## Downloads
-
-Downloads go to your Downloads folder, or to a folder you choose in settings. An existing file is never overwritten: the new file gets a ` (1)` suffix. The toolbar button shows progress. Downloads can be paused, resumed, cancelled, opened and shown in Explorer. `ce://downloads` keeps the history.
-
-**Accelerate large downloads** is on by default. A file of 8 MB or more is fetched in 4 pieces when the server accepts ranges, using the cookies of the tab that started it. Smaller files, and servers that do not accept ranges, stay on the single download. Pause, resume, and cancel work for both. An accelerated file that was still running when the browser quit can be resumed from the shelf.
-
-**File name** in Settings > Downloads is empty by default, which keeps the name the site suggested. `{site}-{date}-{name}` builds a name from the host (without `www`), the date (`YYYY-MM-DD`), and the file stem. `{ext}` is the extension. The extension is kept when the template does not mention it. "Ask where to save" offers that name in the dialog.
-
-`ce://files` opens the download folder. You can go into a folder, go up, or open another folder. JSON is pretty-printed, CSV is a table, Markdown shows headings, lists, links, and code, and logs are lines. Search filters the table and highlights the other views. Previews stop at 2 MB. A finished JSON, CSV, Markdown, or log download opens here; other files open in their usual app.
-
-
-## Page control
-
-The sliders button in the toolbar changes how the current site behaves. A rule for a site also covers its subdomains, and it is remembered in `site-controls.json`.
-
-- **Allow copy, paste and selection** turns those back on, including the right-click menu, on sites that block them.
-- **Clean page** hides sticky bars, cookie notices and subscribe popups.
-- **Force dark mode** inverts the page, with brightness and contrast sliders. Photos stay as they are.
-- **Video speed** applies to every video and audio element. `[` and `]` change it while you watch.
-- **User agent**, **block JavaScript**, **block images** and **block fonts** take effect on the next load of that site.
-- **Pick an element to hide** outlines elements as you move the pointer. Click one to hide it on that site from then on. Esc cancels.
-- **Reader mode** opens the article in the same tab, using the same cleanup as Print to PDF. Back, or Show original, returns to the site.
-- **Auto-refresh** reloads that tab on an interval. **Notify when the page changes** puts a dot on the tab when the text differs.
-- **Site scripts** opens `ce://scripts`, where CSS and JavaScript can be saved for one site or for every site. `styles.css` still styles the browser itself.
-
-## Productivity
-
-Ctrl+K opens the command palette: search open tabs, bookmarks, history and browser actions.
-
-The address bar accepts keywords. `gh react` or `!yt cats` searches GitHub or YouTube. The built-in keywords are `gh`, `yt`, `w` and `r`. Add your own under Settings > Search. A keyword's address uses `%s` for the query.
-
-The address bar also answers `2*(3+4)`, `10 km to mi` and `32 f to c`. `10 usd to eur` uses the day's exchange rates when the computer is online. Enter on an answer leaves it in the address bar.
-
-`ce://shortcuts` lists every shortcut. Record captures the next key, and a second key within one second makes a chord. Reset one row, or reset all.
-
-## Privacy
-
-Settings > Privacy holds three switches. **Strip tracking parameters** is on by default and removes `utm_*`, `fbclid`, `gclid` and similar from addresses and from links you copy. **Fingerprint shield** adds a little noise to canvas, WebGL and audio reads; each site gets the same noise until the browser exits. **HTTPS-only** loads `http` pages over `https`. Localhost stays on `http`, and a site can be excepted from the page-controls menu or from the list in settings.
-
-The page-controls menu also sets the **referrer** for the current site: browser default, never send, site only, or same site only.
-
-**Network log** in that menu lists the recent requests for the tab, with status codes. It is kept in memory only.
-
-`ce://permissions` lists camera, microphone, location and notification requests. Revoke blocks the next request from that site.
-
-A tab group can use a **container**. The container has its own cookies, logins and cache, in `%LOCALAPPDATA%\com.ce.browser\containers\<id>`. Extensions stay on the default profile. Changing a group's container loads its pages again.
-
-An **ephemeral tab** is InPrivate. Right-click the new-tab button, or use the tab menu or the browser menu. It is not saved and it is left out of history. Ephemeral tabs share one private session, which is dropped when the last one closes.
-
-## Developer tools
-
-`ce://rewrites` holds request rules. A rule matches when the request URL contains its text. It can block the request, send it to another address, or answer a GET with a local file of up to 8 MB. Rules run before the ad blocker.
-
-Page controls can size the active page as a phone (390×844), a tablet (768×1024), or a laptop (1280×800). The page is centered. A split view is set aside until the device size is turned off. The choice lasts for that window.
-
-The tab menu and the browser menu can open the current site in Chrome, Firefox, or Edge when that browser is installed. `ce://` pages stay here.
-
-`ce://storage` lists the cookies and localStorage of the site in the tab. You can add and delete them. localStorage needs that site to be loaded.
-
-Page errors, unhandled rejections, and `console.error` put a count on the tab. It clears when the tab navigates and is not kept in the session. **Color and font** in page controls follows the pointer and copies the element's color, background, and font. Esc cancels.
-
-## Customization
-
-Drag a pinned icon on the address bar onto another to reorder the built-in tools and extension buttons. The order is remembered. Back, forward, reload, home, the address field, Downloads, and the menu stay put. Right-click still unpins an icon.
-
-**Site accent** in Settings > Appearance is on by default. The active tab and the address bar take a tint from the site's theme color, or from its favicon when the page has no theme color. Other tabs for that site show a thin edge in the same color.
-
-## Tools
-
-**Translate** replaces the article text on the page. Show original, or click the icon again, reloads the page. Settings > Translate sets the language and the provider URL. `%s` is the text and `%t` is the language. The default provider needs no key.
-
-**Password** builds a password on this computer and copies it. The length and the character types are chosen in the popup.
-
-**Prices** reads a product price from the page and remembers it in `prices.json`. Check updates a tracked product when that page is open, and marks a lower price or a stock change.
-
-**Reading** shows the word count, the minutes at 200 words a minute, and a reading-ease score.
-
-## System
-
-**Install site** in the tab menu adds a Start menu shortcut for that website. Opening it shows one window, with the site's name and icon, and Windows can give it a separate taskbar button.
-
-Ctrl+Alt+Space restores the browser and focuses the address bar. Change it under Settings > System. The shortcut is read when the browser starts.
-
-A finished download shows a Windows toast. Activating it opens the file. A site can raise a toast only after its notification permission is allow.
-
-ce-browser registers for `http`, `https`, and HTML files. **Make default** opens Windows settings so you can confirm. A website address on the command line opens in the running window.
-
-The tray icon lists recent tabs, Show, Quick search, and Quit. Clicking it shows the window.
-
-**Battery saver** is on by default. On battery, background tabs sleep after a few seconds and the visible page stays near 30 frames a second. Plugged in, the normal sleep delay returns.
-
-
-## Internal Pages
-
-These addresses open inside the browser. Type one in the address bar, or open it from a menu.
-- `ce://newtab` is a new tab. Ctrl+T and the browser menu open it, and the address bar takes focus.
-- `ce://bookmarks` manages bookmark folders. It imports and exports the Netscape HTML format that Chrome, Edge and Firefox use.
-- `ce://boards` shows saved pins in a grid. Folders hold boards. Search covers titles, notes, page text and addresses.
-- `ce://history` lists pages you have opened. You can search it, remove one entry, or clear it.
-- `ce://downloads` keeps the download history. Items can be paused, resumed, cancelled, opened and shown in Explorer.
-- `ce://files` opens the download folder. You can go into a folder, go up, or open another folder. JSON, CSV, Markdown and logs preview in the page. Previews stop at 2 MB.
-- `ce://settings` is the browser settings. A link such as `ce://settings?focus=settings-profiles` opens a section.
-- `ce://extensions` installs an unpacked folder, a `.zip`, or a `.crx`, and turns extensions on or off.
-- `ce://scripts` saves CSS and JavaScript for one site or for every site. `styles.css` still styles the browser itself.
-- `ce://shortcuts` lists every shortcut. Record captures the next key, and a second key within one second makes a chord.
-- `ce://permissions` lists camera, microphone, location and notification requests. Revoke blocks the next request from that site.
-- `ce://rewrites` holds request rules. A rule can block a request, send it to another address, or answer a GET with a local file of up to 8 MB.
-- `ce://storage` lists the cookies and localStorage of the site in the tab. You can add and delete them. `ce://storage?tab=<id>` opens a chosen tab's site.
-- `ce://reader` shows the current article with the same cleanup as Print to PDF. Show original returns to the site.
-- `ce://capture-editor` edits a page capture: pen, arrow, rectangle, text and blur.
-- `ce://print-editor` prepares the current page for PDF: delete content, set the font, margins, orientation, backgrounds, and headers and footers.
-- `ce://shopping` lists tracked product prices. A lower price or a stock change is marked when that page is checked.
-- `ce://whats-new` shows the release notes for the version that is running. A newer version opens it once after an update.
-
-
-## Data
-
-Each profile keeps its settings, session, bookmarks, downloads, history and extension list as JSON files in its own folder. The folder is named after the profile. The first profile is named "Default". The root folder is the sync folder when one is selected, otherwise `%APPDATA%\com.ce.browser`.
-
-- Root folder (the selected sync folder or `%APPDATA%\com.ce.browser`)
-  - profiles.json
-  - Default
-    - extensions folder
-    - bookmarks.json
-    - downloads.json
-    - extensions.json
-    - history.json
-    - session.json
-    - settings.json
-    - containers.json
-    - permissions.json
-    - site-controls.json
-    - styles.css
-  - Profile 2
-    - extensions folder
-    - bookmarks.json
-    - downloads.json
-    - extensions.json
-    - history.json
-    - session.json
-    - settings.json
-    - containers.json
-    - permissions.json
-    - site-controls.json
-    - styles.css
-
-Cookies, logins and the WebView2 profile stay in `%LOCALAPPDATA%\com.ce.browser` on each computer. Data written by an older build (default profile files loose in the root, other profiles under `profiles\<id>`, or a `ce-browser` folder in the sync folder) moves into this layout the next time the browser starts.
-
-
-## Extensions
-
-WebView2 loads unpacked Chrome and Edge extensions. To add one:
-
-1. Paste a Chrome Web Store or Edge Add-ons link on `ce://extensions`, or install a `.crx`, a `.zip`, or an unpacked folder that contains a `manifest.json`.
-2. The extension icon appears next to the address bar. Click it to open the popup, or the side panel when that is the extension's only page.
-
-The extension's files are copied into the `extensions` folder of the current profile, inside the root folder described above. WebView2 runs the extension. Popups, content scripts, and autofill usually work. This browser shows the toolbar button, hosts the popup, options page, and side panel, and tells those pages which tab is open. The most recently enabled extension that replaces the new tab page is used for new tabs. Extension items are added to the page's right-click menu. Native messaging hosts registered for Chrome or Edge are started.
-
-WebView2 does not tell the browser about a toolbar click on a button with no popup. Badge text and icon changes are drawn on the toolbar button. Extension keyboard commands are not delivered. Extension bookmark APIs use the WebView2 profile, not this browser's bookmark bar.
