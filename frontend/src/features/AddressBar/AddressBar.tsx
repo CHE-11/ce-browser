@@ -462,11 +462,8 @@ export function AddressBar({ snapshot, bookmarks, downloads, history, extensions
       window.clearTimeout(blurTimer.current);
       blurTimer.current = null;
     }
-    if (leaving && leaving.id !== arriving?.id) {
-      const gestureOnPrevious = (armRef.current || redirectKeys.current) && leaving.url !== "ce://newtab";
-      if (!gestureOnPrevious) {
-        putDraft(leaving.id, leaving.url, textRef.current);
-      }
+    if (leaving && leaving.id !== arriving?.id && !armRef.current) {
+      putDraft(leaving.id, leaving.url, textRef.current);
     }
     const typingAhead = armRef.current && typedRef.current !== "";
     if (!(typingAhead && arriving?.url === "ce://newtab")) {
@@ -523,6 +520,10 @@ export function AddressBar({ snapshot, bookmarks, downloads, history, extensions
       return;
     }
     armRef.current = false;
+    redirectKeys.current = false;
+    pendingNav.current = null;
+    pendingHttp.current = null;
+    restoreRef.current = null;
     if (arriving) {
       const draft = draftsRef.current.get(arriving.id);
       const resting = committedAddress(arriving.url);
@@ -687,6 +688,7 @@ export function AddressBar({ snapshot, bookmarks, downloads, history, extensions
   }, []);
 
   const finishEditing = useCallback(() => {
+    redirectKeys.current = false;
     typedRef.current = "";
     clearAddressSelection(inputRef.current);
     setEditing(false);
@@ -696,6 +698,7 @@ export function AddressBar({ snapshot, bookmarks, downloads, history, extensions
   }, [dismissSuggestions]);
 
   const openHttpConfirm = useCallback((url: string, destination: { id: number } | { fresh: true }, typed: boolean) => {
+    redirectKeys.current = false;
     if (blurTimer.current !== null) {
       window.clearTimeout(blurTimer.current);
       blurTimer.current = null;
@@ -787,7 +790,7 @@ export function AddressBar({ snapshot, bookmarks, downloads, history, extensions
       if (target.kind === "answer") {
         typedRef.current = target.url;
         const tab = activeRef.current;
-        if (tab && !((armRef.current || redirectKeys.current) && tab.url !== "ce://newtab")) {
+        if (tab && !armRef.current) {
           putDraft(tab.id, tab.url, target.url);
         }
         setText(target.url);
@@ -796,7 +799,8 @@ export function AddressBar({ snapshot, bookmarks, downloads, history, extensions
         window.setTimeout(() => inputRef.current?.select(), 0);
         return;
       }
-      if ((armRef.current || redirectKeys.current) && activeRef.current?.url !== "ce://newtab") {
+      // Focus redirection can outlive tab creation. Only queue Enter until the new tab is active.
+      if (armRef.current) {
         if (target.kind === "tab" && target.tabId !== undefined) {
           armRef.current = false;
           redirectKeys.current = false;
@@ -977,7 +981,7 @@ export function AddressBar({ snapshot, bookmarks, downloads, history, extensions
     const completion = !parsed.filter && inserted && atEnd ? inlineCompletion(value, omniboxIndex) : null;
     const shown = completion ?? value;
     const tab = activeRef.current;
-    if (tab && !((armRef.current || redirectKeys.current) && tab.url !== "ce://newtab")) {
+    if (tab && !armRef.current) {
       putDraft(tab.id, tab.url, shown);
     }
     if (completion) {
@@ -1109,7 +1113,7 @@ export function AddressBar({ snapshot, bookmarks, downloads, history, extensions
     const suggestion = suggestions[next];
     if (suggestion.kind !== "search" && !parsePaletteQuery(typedRef.current).filter) {
       const tab = activeRef.current;
-      if (tab && !((armRef.current || redirectKeys.current) && tab.url !== "ce://newtab")) {
+      if (tab && !armRef.current) {
         putDraft(tab.id, tab.url, suggestion.url);
       }
       setText(suggestion.url);
