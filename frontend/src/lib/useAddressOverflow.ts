@@ -9,7 +9,8 @@ export function useAddressOverflow() {
   const [compact, setCompact] = useState(false);
   useLayoutEffect(() => {
     const bar = document.getElementById("address-bar")!;
-    const input = document.getElementById("address-input-wrap")!;
+    const inputWrap = document.getElementById("address-input-wrap")!;
+    const input = document.getElementById("address-input")!;
     const field = document.getElementById("address-field-actions")!;
     const tools = document.getElementById("address-actions")!;
     const measure = () => {
@@ -35,15 +36,24 @@ export function useAddressOverflow() {
       }
       setCompact(collapse);
     };
+    // WebView2 restores focus before hit-testing the click that reactivates the UI.
+    // Keep the narrow field from expanding over the button the user clicked.
+    const onWindowFocus = () => {
+      if (bar.hasAttribute("data-narrow") && document.activeElement === input) {
+        input.blur();
+      }
+    };
+    window.addEventListener("focus", onWindowFocus);
     // Applying tighter spacing resizes the observed buttons. Do it outside observer delivery.
     let frame = 0;
     const observer = new ResizeObserver(() => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(measure);
     });
-    for (const element of [bar, input, field, tools]) observer.observe(element);
+    for (const element of [bar, inputWrap, field, tools]) observer.observe(element);
     measure();
     return () => {
+      window.removeEventListener("focus", onWindowFocus);
       observer.disconnect();
       cancelAnimationFrame(frame);
       bar.removeAttribute("data-narrow");
