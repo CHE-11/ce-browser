@@ -67,7 +67,7 @@ pub struct ExtensionCommand {
     pub shortcut: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct ExtensionRecord {
     id: String,
@@ -150,12 +150,16 @@ pub fn init(app: &AppHandle) {
     }
     crate::sync_conflicts::note(app, &paths::data_file(app, FILE));
     let file: ExtensionsFile = crate::sync_conflicts::read_json(app, &paths::data_file(app, FILE));
-    app.manage(Extensions(Mutex::new(profile_updates::unique(
-        &paths::extensions_dir(app), file.extensions,
-    ))));
+    app.manage(Extensions(Mutex::new(file.extensions)));
 }
 
 fn records(app: &AppHandle) -> Vec<ExtensionRecord> {
+    profile_updates::unique(&paths::extensions_dir(app), saved_records(app))
+}
+
+// Keep the original rows until startup has reconciled the local registrations
+// and can persist a repaired list through the normal sync writer.
+fn saved_records(app: &AppHandle) -> Vec<ExtensionRecord> {
     app.state::<Extensions>()
         .0
         .lock()
@@ -464,8 +468,7 @@ fn emit(app: &AppHandle) {
 /// Loads `extensions.json` into memory without installing or rewriting it.
 pub fn adopt_saved(app: &AppHandle) {
     let file: ExtensionsFile = crate::sync_conflicts::read_json(app, &paths::data_file(app, FILE));
-    *app.state::<Extensions>().0.lock().expect("extensions lock") =
-        profile_updates::unique(&paths::extensions_dir(app), file.extensions);
+    *app.state::<Extensions>().0.lock().expect("extensions lock") = file.extensions;
     emit(app);
 }
 
@@ -473,8 +476,7 @@ pub fn adopt_saved(app: &AppHandle) {
 /// or a profile that was reset, get (re)added here.
 pub fn reload(app: &AppHandle) -> Result<(), String> {
     let file: ExtensionsFile = crate::sync_conflicts::read_json(app, &paths::data_file(app, FILE));
-    *app.state::<Extensions>().0.lock().expect("extensions lock") =
-        profile_updates::unique(&paths::extensions_dir(app), file.extensions);
+    *app.state::<Extensions>().0.lock().expect("extensions lock") = file.extensions;
     let _ = fs::remove_file(extensions_root_marker(app));
     sync_on_startup(app)
 }
@@ -501,68 +503,70 @@ pub fn sync_on_startup(app: &AppHandle) -> Result<(), String> {
         }
         current = installed(app)?;
     }
-    let installed = current;
-    let mut records = records(app);
-    let mut changed = false;
-
-    for record in records.clone() {
-        if folder_on_disk(&root, &record.folder).is_none() {
-            if installed.iter().any(|extension| extension.id == record.id) {
-                let _ = act_on(app, &record.id, None);
+    let saved = saved_records(app);
+    let candidates = profile_updates::discover(&root, saved.clone())?;
+    let mut records = Vec::new();
+    let mut seq = next_seq(&saved);
+    for mut record in candidates {
+        let folder = root.join(&record.folder);
+        let known = saved
+            .iter()
+            .any(|r| r.folder == record.folder && r.id == record.id);
+        let registered = current.iter().any(|item| item.id == record.id);
+        if !(known && registered) && folder.join("manifest.json").is_file() {
+            match add_to_profile(app, &folder) {
+                Ok((id, _)) => {
+                    record.id = id;
+                    record.available_version = kept_available(&folder, &record.available_version);
+                    if !saved.iter().any(|r| r.folder == record.folder) {
+                        record.enabled_seq = seq;
+                        seq = seq.saturating_add(1);
+                    }
+                }
+                Err(error) => {
+                    eprintln!("extension {}: {error}", folder.display());
+                    if let Some(previous) = saved.iter().find(|r| {
+                        same_extension(&r.id, &record.id)
+                            && current.iter().any(|item| item.id == r.id)
+                    }) {
+                        records.push(previous.clone());
+                        continue;
+                    }
+                    if !known {
+                        continue;
+                    }
+                }
             }
-            records.retain(|kept| kept.folder != record.folder);
-            changed = true;
         }
+        records.push(record);
     }
 
-    let entries = fs::read_dir(&root).map_err(|error| error.to_string())?;
-    for entry in entries.flatten() {
-        let folder = entry.path();
-        if !folder.join("manifest.json").is_file() {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.ends_with(HOLD_SUFFIX) {
-            continue;
-        }
-        let known = records.iter().any(|record| {
-            record.folder == name && installed.iter().any(|extension| extension.id == record.id)
-        });
-        if known || profile_updates::duplicate_folder(&root, &records, &name) {
-            continue;
-        }
-        match add_to_profile(app, &folder) {
-            Ok((id, _)) => {
-                let previous = records
-                    .iter()
-                    .find(|record| record.folder == name);
-                let available_version = previous
-                    .map(|record| record.available_version.clone())
-                    .unwrap_or_default();
-                let available_version = kept_available(&folder, &available_version);
-                // Repairing a registration should not change which new-tab override wins.
-                let enabled_seq = previous
-                    .map(|record| record.enabled_seq)
-                    .unwrap_or_else(|| next_seq(&records));
-                records.retain(|record| record.folder != name && record.id != id);
-                records.push(ExtensionRecord {
-                    id,
-                    folder: name,
-                    available_version,
-                    enabled_seq,
-                });
-                changed = true;
-            }
-            Err(error) => eprintln!("extension {}: {error}", folder.display()),
+    // A synced file may already contain only the preferred edition while
+    // this computer still has both. Check the actual profile before removal.
+    let live = installed(app)?;
+    for item in &live {
+        if obsolete_registration(&item.id, &saved, &records, &live) {
+            act_on(app, &item.id, None)?;
         }
     }
-
-    if changed {
+    if records != saved {
         save_records(app, |saved| *saved = records)?;
     }
     remember_extensions_root(app);
     emit(app);
     Ok(())
+}
+
+fn obsolete_registration(
+    id: &str,
+    saved: &[ExtensionRecord],
+    selected: &[ExtensionRecord],
+    live: &[Installed],
+) -> bool {
+    match selected.iter().find(|r| same_extension(&r.id, id)) {
+        Some(record) => record.id != id && live.iter().any(|item| item.id == record.id),
+        None => saved.iter().any(|r| r.id == id),
+    }
 }
 
 /// Bitwarden's service worker starts as soon as WebView2 creates its environment. On a
@@ -589,15 +593,18 @@ pub fn defer_startup_loads(app: &AppHandle) {
         if name.ends_with(HOLD_SUFFIX) || !entry.path().join("manifest.json").is_file() {
             continue;
         }
+        let manifest = Manifest::read(&entry.path());
         let id = saved
             .iter()
             .find(|record| record.folder == name)
             .map(|record| record.id.clone())
+            .filter(|id| !id.is_empty())
+            .or_else(|| manifest.key.as_deref().map(extension_store::extension_id))
             .unwrap_or_default();
         if !id.is_empty() && disabled.contains(&id) {
             continue;
         }
-        let manifest_name = Manifest::read(&entry.path()).name.unwrap_or_default();
+        let manifest_name = manifest.name.unwrap_or_default();
         if !defers_startup_load(&name, &id, &manifest_name) {
             continue;
         }
@@ -665,8 +672,9 @@ pub fn release_startup_loads(app: &AppHandle) {
     let Ok(installed) = installed(app) else {
         return;
     };
+    let selected = records(app);
     for item in &deferred {
-        if item.id.is_empty() {
+        if item.id.is_empty() || superseded(item, &selected) {
             continue;
         }
         let Some(found) = installed.iter().find(|extension| extension.id == item.id) else {
@@ -694,6 +702,12 @@ pub fn finish_deferred_loads(app: &AppHandle) {
     }
 }
 
+fn superseded(item: &DeferredLoad, records: &[ExtensionRecord]) -> bool {
+    records
+        .iter()
+        .any(|r| r.folder != item.folder && same_extension(&r.id, &item.id))
+}
+
 /// `true` when every extension held at startup is installed and enabled.
 /// An id learned while it was added is read back from the saved records.
 pub fn deferred_extensions_ready(app: &AppHandle) -> bool {
@@ -706,6 +720,11 @@ pub fn deferred_extensions_ready(app: &AppHandle) -> bool {
     };
     let saved = records(app);
     deferred.iter().all(|item| {
+        // A discarded copy was held for safety too. It must neither block
+        // startup nor re-enable a preferred edition the user disabled.
+        if superseded(item, &saved) {
+            return true;
+        }
         // Re-registering an unpacked package can give it a new profile id.
         let id = saved
             .iter()
@@ -993,10 +1012,13 @@ fn install_from(
         let _ = fs::remove_dir_all(&target);
     })?;
     let expected = public_key.map(extension_store::extension_id);
-    if expected
-        .as_ref()
-        .is_some_and(|expected| records(app).iter().any(|record| record.id == *expected))
-    {
+    // A copied unpacked store extension can already carry its key in the manifest.
+    let package_id = expected.clone().or_else(|| manifest_id(&target));
+    if package_id.as_deref().is_some_and(|id| {
+        records(app).iter().any(|record| {
+            same_extension(&record.id, id) && (expected.is_some() || record.id != id)
+        })
+    }) {
         let _ = fs::remove_dir_all(&target);
         return Err("That extension is already installed.".into());
     }
@@ -1419,6 +1441,19 @@ struct PendingUpdate {
     version: String,
 }
 
+fn manifest_id(folder: &Path) -> Option<String> {
+    Manifest::read(folder)
+        .key
+        .as_deref()
+        .map(extension_store::extension_id)
+}
+
+// Only explicitly paired store IDs share an identity. Display names and
+// folder names can match across unrelated packages.
+fn same_extension(left: &str, right: &str) -> bool {
+    !left.is_empty() && update_group(left) == update_group(right)
+}
+
 fn update_group(id: &str) -> &str {
     if BITWARDEN_IDS.contains(&id) {
         BITWARDEN_IDS[0]
@@ -1660,7 +1695,7 @@ pub fn stage_incoming(profile_dir: &Path, incoming: &[IncomingExtension]) -> Res
             extract_zip_bytes(&extension.zip, &dest)?;
         }
         records.push(ExtensionRecord {
-            id: String::new(),
+            id: manifest_id(&dest).unwrap_or_default(),
             folder: extension.folder.clone(),
             available_version: String::new(),
             enabled_seq: 0,
@@ -1669,7 +1704,7 @@ pub fn stage_incoming(profile_dir: &Path, incoming: &[IncomingExtension]) -> Res
     files::write_json(
         &profile_dir.join("extensions.json"),
         &ExtensionsFile {
-            extensions: records,
+            extensions: profile_updates::unique(&root, records),
         },
     )
 }
@@ -1815,6 +1850,7 @@ pub fn apply_extensions(app: &AppHandle, incoming: &[IncomingExtension]) -> Resu
         }
         records.retain(|kept| kept.folder != record.folder);
     }
+    records = profile_updates::unique(&root, records);
     let keep_ids: HashSet<String> = records.iter().map(|record| record.id.clone()).collect();
     for item in installed(app)? {
         if !keep_ids.contains(&item.id) {

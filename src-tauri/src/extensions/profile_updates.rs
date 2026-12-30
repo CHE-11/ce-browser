@@ -83,6 +83,59 @@ mod tests {
     }
 
     #[test]
+    fn synced_store_editions_resolve_to_one_install_per_profile() {
+        let root = files::test_dir("synced-editions");
+        for (folder, version) in [
+            ("Bitwarden", "2026.11.0"),
+            ("Bitwarden-2", "2026.11.2"),
+            ("Other", "3"),
+        ] {
+            let dir = root.join(folder);
+            fs::create_dir(&dir).unwrap();
+            let manifest = serde_json::json!({"name": "Bitwarden", "version": version});
+            fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+        }
+        let mut rows = vec![
+            row(BITWARDEN_IDS[0], "Bitwarden"),
+            row(BITWARDEN_IDS[1], "Bitwarden-2"),
+            row("unrelated", "Other"),
+        ];
+        rows[0].available_version = "2026.11.3".into();
+        rows[1].available_version.clear();
+        assert_eq!(unique(&root, rows[..1].to_vec())[0].id, BITWARDEN_IDS[0]);
+        for _ in 0..2 {
+            let saved = unique(&root, rows.clone());
+            assert_eq!(saved.len(), 2);
+            assert!(saved.iter().any(|r| r.id == "unrelated"));
+            let edge = saved.iter().find(|r| r.id == BITWARDEN_IDS[1]).unwrap();
+            assert_eq!(edge.folder, "Bitwarden-2");
+            assert!(edge.available_version.is_empty());
+            // Store preference wins even if Chrome has a newer release.
+            fs::write(root.join("Bitwarden/manifest.json"), r#"{"version":"2027"}"#)
+                .unwrap();
+            rows.reverse();
+        }
+        let selected = discover(&root, rows.clone()).unwrap();
+        assert_eq!(selected.len(), 2);
+        assert_eq!(selected[0].id, BITWARDEN_IDS[1]);
+        let installed = |id: &str| Installed {
+            id: id.into(),
+            name: "Bitwarden".into(),
+            enabled: true,
+        };
+        let [chrome, edge] = [BITWARDEN_IDS[0], BITWARDEN_IDS[1]];
+        let mut live = vec![installed(chrome)];
+        assert!(!obsolete_registration(chrome, &rows, &selected, &live));
+        live.push(installed(edge));
+        assert!(obsolete_registration(chrome, &selected, &selected, &live));
+        assert!(!obsolete_registration(edge, &rows, &selected, &live));
+        assert!(!obsolete_registration("unmanaged", &rows, &selected, &live));
+        fs::remove_file(root.join("Bitwarden-2/manifest.json")).unwrap();
+        assert_eq!(discover(&root, rows).unwrap()[0].id, chrome);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn only_matching_signed_installs_receive_the_package() {
         let root = std::env::temp_dir().join(format!("ce-profile-updates-{}", std::process::id()));
         let (bytes, id) = extension_store::sample_crx(b"PK\x03\x04fixture");
@@ -104,7 +157,12 @@ mod tests {
             let saved = unique(&extensions, rows.clone());
             assert_eq!(saved.len(), 1);
             assert_eq!(saved[0].folder, "new");
-            assert!(duplicate_folder(&extensions, &saved, "old"));
+            for initial in [vec![], rows[..1].to_vec(), saved.clone()] {
+                let scanned = discover(&extensions, initial).unwrap();
+                assert_eq!(scanned.len(), 1);
+                assert_eq!(scanned[0].folder, "new");
+                assert_eq!(scanned[0].id, id);
+            }
             assert!(pending_updates(&extensions, saved.clone()).is_empty());
             assert_eq!(targets(&data, &saved, &id).len(), 1);
             assert!(targets(&data, &saved, "other").is_empty());
@@ -126,27 +184,40 @@ mod tests {
     }
 }
 
-// Older imports can contain more than one row for a WebView2 id. Keep the
-// newest installed copy, the latest pending version and the enable ordering.
+// Prefer Edge for paired editions. A pending update belongs to its signing
+// key, so only combine version metadata within the same edition.
 pub(super) fn unique(root: &Path, rows: Vec<ExtensionRecord>) -> Vec<ExtensionRecord> {
     let mut result: Vec<ExtensionRecord> = Vec::new();
     for row in rows {
         let Some(existing) = result
             .iter_mut()
-            .find(|r| !row.id.is_empty() && r.id == row.id)
+            .find(|r| same_extension(&r.id, &row.id))
         else {
             result.push(row);
             continue;
         };
         let version = |folder: &str| {
+            if !safe_folder_name(folder) {
+                return None;
+            }
             folder_on_disk(root, folder).and_then(|path| Manifest::read(&path).version)
         };
         let current = version(&existing.folder);
-        if current.is_none()
-            || version(&row.folder).is_some_and(|v| {
-                extension_store::version_is_newer(&v, current.as_deref().unwrap_or_default())
-            })
-        {
+        let candidate = version(&row.folder);
+        let prefer = match (candidate, current) {
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            _ if existing.id != row.id => row.id == BITWARDEN_IDS[1],
+            (Some(new), Some(old)) => extension_store::version_is_newer(&new, &old),
+            _ => false,
+        };
+        if existing.id != row.id {
+            if prefer {
+                *existing = row;
+            }
+            continue;
+        }
+        if prefer {
             existing.folder = row.folder;
         }
         existing.enabled_seq = existing.enabled_seq.max(row.enabled_seq);
@@ -157,18 +228,39 @@ pub(super) fn unique(root: &Path, rows: Vec<ExtensionRecord>) -> Vec<ExtensionRe
     result
 }
 
-// Do not re-register a leftover signed copy when scanning loose folders.
-pub(super) fn duplicate_folder(root: &Path, rows: &[ExtensionRecord], name: &str) -> bool {
-    let Some(key) = Manifest::read(&root.join(name)).key else {
-        return false;
-    };
-    let id = extension_store::extension_id(&key);
-    rows.iter().any(|r| {
-        r.id == id
-            && r.folder != name
-            && folder_on_disk(root, &r.folder)
-                .is_some_and(|p| Manifest::read(&p).key.as_ref() == Some(&key))
-    })
+// A sync client can deliver folders before extensions.json. Choose between
+// all available copies before registering any of them with WebView2.
+pub(super) fn discover(
+    root: &Path,
+    mut rows: Vec<ExtensionRecord>,
+) -> Result<Vec<ExtensionRecord>, String> {
+    rows.retain(|r| safe_folder_name(&r.folder) && folder_on_disk(root, &r.folder).is_some());
+    let entries = fs::read_dir(root).map_err(|error| error.to_string())?;
+    for entry in entries.flatten() {
+        let folder = entry.file_name().to_string_lossy().into_owned();
+        if folder.ends_with(HOLD_SUFFIX)
+            || !safe_folder_name(&folder)
+            || !entry.path().join("manifest.json").is_file()
+        {
+            continue;
+        }
+        let id = manifest_id(&entry.path());
+        if let Some(row) = rows.iter_mut().find(|r| r.folder == folder) {
+            if let Some(id) = id
+                && row.id != id
+            {
+                row.id = id;
+                row.available_version.clear();
+            }
+        } else {
+            rows.push(ExtensionRecord {
+                id: id.unwrap_or_default(),
+                folder,
+                ..Default::default()
+            });
+        }
+    }
+    Ok(unique(root, rows))
 }
 
 // Each profile owns its WebView2 registrations. Hand off the original signed
@@ -242,7 +334,10 @@ pub(super) fn distribute(
             Err(e) => Err(e.to_string()),
         };
         match file {
-            Ok(file) => installs.extend(targets(&data, &file.extensions, requested)),
+            Ok(file) => {
+                let rows = unique(&data.join("extensions"), file.extensions);
+                installs.extend(targets(&data, &rows, requested));
+            }
             Err(error) => errors.push(format!("{profile}: {error}")),
         }
     }
