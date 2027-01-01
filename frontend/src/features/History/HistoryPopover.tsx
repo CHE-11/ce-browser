@@ -14,7 +14,7 @@ import { useHistoryState, useSettings, useTabs } from "@/lib/use-browser";
 import { HistoryHit } from "@type/browser";
 import { History, Search, SearchX, SquareArrowOutUpRight, X } from "lucide-react";
 
-const PANEL_LIMIT = 10;
+const PANEL_LIMIT = 100;
 
 function openVisit(url: string, activeId: number | null) {
   if (activeId === null) {
@@ -43,7 +43,7 @@ function HistoryPopoverRow({
       type="button"
       title={item.url}
       className={cn(
-        "flex w-full items-center gap-3 rounded-md text-left hover:bg-zinc-800",
+        "flex w-full scroll-mb-12 items-center gap-3 rounded-md text-left hover:bg-zinc-800",
         selected && "bg-zinc-800",
         historyRowClass,
         focusRow,
@@ -203,7 +203,7 @@ export function HistoryPopover() {
           ))
         )}
       </div>
-      <div id="history-popover-footer" className="border-t border-zinc-800">
+      <div id="history-popover-footer" className="sticky bottom-0 z-10 border-t border-zinc-800 bg-zinc-900">
         <button
           id="history-popover-open"
           type="button"

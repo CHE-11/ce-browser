@@ -11,11 +11,12 @@ export function duplicateBookmarkLabel(folder: boolean) {
   return folder ? "Duplicate folder" : "Duplicate bookmark";
 }
 
-/** Loads the shared copy when `active` is true, such as while a menu is open. */
+/** Refresh the shared clipboard each time a menu opens. A cut may have been consumed. */
 export function useBookmarkClipboard(active = true) {
   const [copied, setCopied] = useState<BookmarkClipboard | null>(null);
   useEffect(() => {
     if (!active) {
+      setCopied(null);
       return;
     }
     let live = true;

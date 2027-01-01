@@ -956,10 +956,11 @@ export type BookmarkTree = {
 /** One-shot order for the bookmarks directly inside a folder. */
 export type BookmarkSort = "name" | "foldersTop" | "foldersBottom";
 
-/** A bookmark or folder waiting to be pasted. Each paste inserts a new copy. */
+/** A reusable copy or a one-time move of the listed live bookmarks. */
 export type BookmarkClipboard = {
-  kind: "link" | "folder";
+  kind: "link" | "folder" | "divider";
   title: string;
+  cutIds: string[];
 };
 
 /** A cached site icon. `host` is the lowercase URL hostname. `dataUrl` is a PNG data URL. */

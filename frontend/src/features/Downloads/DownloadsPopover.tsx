@@ -9,7 +9,7 @@ import { Download, SquareArrowOutUpRight, X } from "lucide-react";
 import { DownloadRow } from "./DownloadRow";
 
 
-const PANEL_LIMIT = 8;
+const PANEL_LIMIT = 25;
 
 export function DownloadsPopover() {
   const { downloads, loaded } = useDownloadsState();
@@ -18,7 +18,7 @@ export function DownloadsPopover() {
 
   return (
     <PopupFrame id="downloads-panel" width={metric(settings?.downloadsPanelWidth, CHROME.downloadsPanelWidth)} maxHeight={520} ready={loaded}>
-      <div id="downloads-panel-header" className="flex items-center justify-between gap-2 py-1 pr-1 pl-4">
+      <div id="downloads-panel-header" className="sticky top-0 z-10 flex items-center justify-between gap-2 bg-zinc-900 py-1 pr-1 pl-4">
         <div id="downloads-panel-actions" className="flex justify-start items-center gap-2">
           <h2 id="downloads-panel-title" className="text-sm font-medium">
             Recent download history
@@ -29,7 +29,7 @@ export function DownloadsPopover() {
           <X id="downloads-panel-close-icon" aria-hidden />
         </IconButton>
       </div>
-      <div id="downloads-panel-list" className="px-1 pb-1">
+      <div id="downloads-panel-list" className="px-1 pb-1 [&_button]:scroll-my-12 [&_input]:scroll-my-12">
         {recent.length === 0 ? (
           <div id="downloads-panel-empty" className="flex flex-col items-center gap-2 px-4 py-8 text-sm text-zinc-500">
             <Download id="downloads-panel-empty-icon" className="size-6" aria-hidden />
@@ -39,7 +39,7 @@ export function DownloadsPopover() {
           recent.map((item) => <DownloadRow key={item.id} item={item} compact renamable />)
         )}
       </div>
-      <div id="downloads-panel-footer" className="border-t border-zinc-800">
+      <div id="downloads-panel-footer" className="sticky bottom-0 z-10 border-t border-zinc-800 bg-zinc-900">
         <button
           id="downloads-panel-all"
           type="button"

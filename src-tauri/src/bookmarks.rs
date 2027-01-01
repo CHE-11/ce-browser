@@ -190,15 +190,21 @@ impl BookmarkTree {
 
 pub struct Bookmarks(Mutex<BookmarkTree>);
 
-/// The bookmark or folder last copied. Paste inserts a new copy and leaves this in place.
-pub struct BookmarkClip(Mutex<Option<BookmarkNode>>);
+/// Copy holds a snapshot. Cut refers to live nodes until a successful paste.
+enum Clip {
+    Copy(BookmarkNode),
+    Cut(BookmarkClipboardInfo),
+}
 
-/// What Copy put aside, so a menu can enable Paste before it asks for the node.
+pub struct BookmarkClip(Mutex<Option<Clip>>);
+
+/// Metadata for menus, without copying entire subtrees into the webview.
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BookmarkClipboardInfo {
     pub kind: String,
     pub title: String,
+    pub cut_ids: Vec<String>,
 }
 
 /// Held from an edit to its save, so a reload from the sync folder cannot land in between.
@@ -395,12 +401,15 @@ fn reidentify(node: &BookmarkNode) -> BookmarkNode {
 
 fn clipboard_info(node: &BookmarkNode) -> BookmarkClipboardInfo {
     BookmarkClipboardInfo {
-        kind: if node.is_folder() {
+        kind: if node.separator {
+            "divider".into()
+        } else if node.is_folder() {
             "folder".into()
         } else {
             "link".into()
         },
         title: node.title.clone(),
+        cut_ids: Vec::new(),
     }
 }
 
@@ -479,37 +488,96 @@ pub fn copy(app: &AppHandle, id: &str) -> Result<BookmarkClipboardInfo, String> 
     *app.state::<BookmarkClip>()
         .0
         .lock()
-        .expect("bookmark clipboard") = Some(node);
+        .expect("bookmark clipboard") = Some(Clip::Copy(node));
+    Ok(info)
+}
+
+pub fn cut(app: &AppHandle, ids: Vec<String>) -> Result<BookmarkClipboardInfo, String> {
+    let snapshot = tree(app);
+    let mut first = None;
+    for id in &ids {
+        if id == BAR || id == OTHER {
+            return Err("The bookmarks bar and Other bookmarks cannot be moved.".into());
+        }
+        let node = snapshot.find(id).ok_or("That bookmark no longer exists.")?;
+        first.get_or_insert(node);
+    }
+    let mut info = clipboard_info(first.ok_or("Select a bookmark first.")?);
+    info.cut_ids = ids;
+    *app.state::<BookmarkClip>().0.lock().expect("bookmark clipboard") =
+        Some(Clip::Cut(info.clone()));
     Ok(info)
 }
 
 pub fn clipboard(app: &AppHandle) -> Option<BookmarkClipboardInfo> {
     let clip = app.try_state::<BookmarkClip>()?;
-    let node = clip.0.lock().expect("bookmark clipboard").clone()?;
-    Some(clipboard_info(&node))
+    let value = clip.0.lock().expect("bookmark clipboard");
+    match value.as_ref()? {
+        Clip::Copy(node) => Some(clipboard_info(node)),
+        Clip::Cut(info) => Some(info.clone()),
+    }
 }
 
-/// Inserts a new copy of the last Copy. `target_id` is the row under the pointer.
+fn paste_cut(
+    mut tree: BookmarkTree,
+    ids: &[String],
+    parent_id: &str,
+    target_id: Option<&str>,
+) -> Result<(BookmarkTree, BookmarkNode), String> {
+    let (parent, mut index) = paste_slot(&tree, parent_id, target_id)?;
+    let siblings = tree
+        .find(&parent)
+        .and_then(|node| node.children.as_ref())
+        .ok_or("Bookmarks can only go inside folders.")?;
+    let moving: std::collections::HashSet<_> = ids.iter().collect();
+    index -= siblings[..index]
+        .iter()
+        .filter(|node| moving.contains(&node.id))
+        .count();
+    let mut nodes = Vec::with_capacity(ids.len());
+    for id in ids {
+        let node = tree.take(id).ok_or("That bookmark no longer exists.")?;
+        if node.find(&parent).is_some() {
+            return Err("A folder cannot be moved into itself.".into());
+        }
+        nodes.push(node);
+    }
+    let first = nodes.first().ok_or("Select a bookmark first.")?.clone();
+    let children = tree
+        .find_mut(&parent)
+        .and_then(|node| node.children.as_mut())
+        .ok_or("That folder no longer exists.")?;
+    children.splice(index..index, nodes);
+    Ok((tree, first))
+}
+
+/// Serialize pastes so a cut can only be consumed once, even across webviews.
 pub fn paste(
     app: &AppHandle,
     parent_id: &str,
     target_id: Option<&str>,
 ) -> Result<BookmarkNode, String> {
-    let source = app
-        .state::<BookmarkClip>()
-        .0
-        .lock()
-        .expect("bookmark clipboard")
-        .clone()
-        .ok_or("Copy a bookmark first.")?;
-    let (parent, index) = {
-        let snapshot = tree(app);
-        paste_slot(&snapshot, parent_id, target_id)?
-    };
-    let node = reidentify(&source);
-    let created = node.clone();
-    change(app, |tree| tree.insert(&parent, Some(index), node))?;
-    Ok(created)
+    let clip = app.state::<BookmarkClip>();
+    let mut value = clip.0.lock().expect("bookmark clipboard");
+    match value.as_ref().ok_or("Cut or copy a bookmark first.")? {
+        Clip::Copy(source) => change(app, |tree| {
+            let (parent, index) = paste_slot(tree, parent_id, target_id)?;
+            let node = reidentify(source);
+            tree.insert(&parent, Some(index), node.clone())?;
+            Ok(node)
+        }),
+        Clip::Cut(info) => {
+            // Work on a private snapshot so a missing source or failed save cannot
+            // leave a partial move behind or consume the clipboard.
+            let _saving = SAVING.lock().unwrap_or_else(|error| error.into_inner());
+            let (snapshot, moved) = paste_cut(tree(app), &info.cut_ids, parent_id, target_id)?;
+            crate::sync_conflicts::store(app, &paths::data_file(app, FILE), &snapshot)?;
+            publish_if_changed(app, snapshot);
+            crate::sync::touch();
+            *value = None;
+            Ok(moved)
+        }
+    }
 }
 
 pub fn move_to(
@@ -1117,6 +1185,29 @@ mod tests {
                 && children[0].title == "Docs"
                 && children[0].url.as_deref() == Some("https://docs.example")
         }));
+    }
+
+    #[test]
+    fn cut_moves_live_nodes_in_order_and_adjusts_the_insertion_index() {
+        let mut tree = BookmarkTree::default();
+        tree.bar.children = Some(vec![link("a", "Edited"), link("b", "B"), link("c", "C")]);
+        tree.other.children = Some(vec![folder("work", "Work")]);
+        tree.insert("work", None, link("docs", "Docs")).unwrap();
+        let (tree, moved) =
+            super::paste_cut(tree, &["a".into(), "work".into()], "bar", Some("b")).unwrap();
+        assert_eq!(moved.title, "Edited");
+        assert_eq!(ids(tree.bar.children.as_ref().unwrap()), ["b", "a", "work", "c"]);
+        assert!(tree.other.children.unwrap().is_empty());
+        assert_eq!(tree.bar.find("work").unwrap().find("docs").unwrap().title, "Docs");
+    }
+
+    #[test]
+    fn cut_rejects_missing_sources_and_descendant_destinations() {
+        let mut tree = BookmarkTree::default();
+        tree.insert("bar", None, folder("work", "Work")).unwrap();
+        tree.insert("work", None, folder("docs", "Docs")).unwrap();
+        assert!(super::paste_cut(tree.clone(), &["work".into()], "docs", None).is_err());
+        assert!(super::paste_cut(tree, &["work".into(), "gone".into()], "bar", None).is_err());
     }
 
     #[test]

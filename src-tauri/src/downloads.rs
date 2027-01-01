@@ -17,7 +17,7 @@ use windows::core::HSTRING;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;
 
-use crate::accelerator::{self, ByteRange, CHUNK_BYTES, CONNECTIONS, MIN_BYTES};
+use crate::accelerator::{self, ByteRange, CONNECTIONS, MIN_BYTES};
 use crate::webview2::{self, MainThread, read_bool, read_pwstr};
 use crate::{files, paths, popup, settings, system, tabs};
 
@@ -70,10 +70,13 @@ struct DownloadsFile {
     items: Vec<DownloadItem>,
 }
 
+#[derive(Default)]
 struct DownloadsState {
     items: Vec<DownloadItem>,
     next_id: u32,
     last_emit: HashMap<u32, Instant>,
+    failed_reads: HashMap<u32, u8>,
+    ranges_dirty: bool,
 }
 
 pub struct Downloads(Mutex<DownloadsState>);
@@ -175,7 +178,7 @@ pub fn init(app: &AppHandle) {
     app.manage(Downloads(Mutex::new(DownloadsState {
         items,
         next_id,
-        last_emit: HashMap::new(),
+        ..Default::default()
     })));
 }
 
@@ -185,6 +188,9 @@ pub fn reload(app: &AppHandle) {
     with_state(app, |state| {
         state.items = items;
         state.next_id = next_id;
+        state.last_emit.clear();
+        state.failed_reads.clear();
+        state.ranges_dirty = false;
     });
     let _ = app.emit("downloads-changed", &list(app));
     crate::host_extensions::note_downloads(app);
@@ -258,17 +264,15 @@ fn with_state<T>(app: &AppHandle, change: impl FnOnce(&mut DownloadsState) -> T)
 }
 
 pub fn list(app: &AppHandle) -> Vec<DownloadItem> {
-    with_state(app, |state| {
-        state
-            .items
-            .iter()
-            .cloned()
-            .map(|mut item| {
-                item.missing = file_is_missing(&item);
-                item
-            })
-            .collect()
-    })
+    let mut items = with_state(app, |state| state.items.clone());
+    check_files(&mut items);
+    items
+}
+
+fn check_files(items: &mut [DownloadItem]) {
+    for item in items {
+        item.missing = file_is_missing(item);
+    }
 }
 
 /// A finished download saved on this computer whose file has been deleted.
@@ -312,19 +316,24 @@ pub fn record_completed(app: &AppHandle, url: &str, path: &Path, mime_type: &str
     let _ = app.emit("download-started", ());
 }
 
-fn changed(app: &AppHandle, persist: bool) {
-    let items = list(app);
-    if persist {
-        let saved: Vec<DownloadItem> = items.iter().take(MAX_HISTORY).cloned().collect();
-        if let Err(error) = files::write_json(
-            &paths::data_file(app, FILE),
-            &DownloadsFile { items: saved },
-        ) {
-            eprintln!("downloads: {error}");
-        }
+/// Serialize snapshots so a slower worker cannot publish old state after completion.
+/// Periodic range checkpoints need neither a history event nor file existence checks.
+fn changed(app: &AppHandle, notify: bool) {
+    static PUBLISH: Mutex<()> = Mutex::new(());
+    let _guard = PUBLISH.lock().expect("download history");
+    let mut items = with_state(app, |state| {
+        state.ranges_dirty = false;
+        state.items.clone()
+    });
+    if notify {
+        check_files(&mut items);
+        let _ = app.emit("downloads-changed", &items);
+        crate::host_extensions::note_downloads(app);
     }
-    let _ = app.emit("downloads-changed", &items);
-    crate::host_extensions::note_downloads(app);
+    items.truncate(MAX_HISTORY);
+    if let Err(error) = files::write_json(&paths::data_file(app, FILE), &DownloadsFile { items }) {
+        eprintln!("downloads: {error}");
+    }
 }
 
 fn settle_unfinished(item: &mut DownloadItem) {
@@ -664,26 +673,93 @@ fn track(
 }
 
 fn progress(app: &AppHandle, id: u32, received: i64, total: i64) {
-    let due = with_state(app, |state| {
-        if let Some(item) = state.items.iter_mut().find(|item| item.id == id) {
-            item.received_bytes = received.max(0) as u64;
-            if total > 0 {
-                item.total_bytes = Some(total as u64);
-            }
+    update_progress(app, id, |item| {
+        item.received_bytes = received.max(0) as u64;
+        if total > 0 {
+            item.total_bytes = Some(total as u64);
         }
-        let now = Instant::now();
-        let due = state
-            .last_emit
-            .get(&id)
-            .is_none_or(|last| now.duration_since(*last) >= PROGRESS_INTERVAL);
-        if due {
-            state.last_emit.insert(id, now);
-        }
-        due
     });
-    if due {
+}
+
+fn update_progress(app: &AppHandle, id: u32, update: impl FnOnce(&mut DownloadItem)) {
+    let progress = with_state(app, |state| {
+        let item = state.items.iter_mut().find(|item| item.id == id)?;
+        if item.state != IN_PROGRESS && item.state != PAUSED {
+            return None;
+        }
+        update(item);
+        state.failed_reads.remove(&id);
+        state.ranges_dirty |= item.accelerated;
+        let now = Instant::now();
+        if item.state == PAUSED
+            || state
+                .last_emit
+                .get(&id)
+                .is_some_and(|last| now.duration_since(*last) < PROGRESS_INTERVAL)
+        {
+            return None;
+        }
+        state.last_emit.insert(id, now);
+        Some(item.clone())
+    });
+    if let Some(item) = progress {
+        let _ = app.emit("download-progress", &item);
+        crate::host_extensions::note_downloads(app);
+    }
+}
+
+/// The last byte can precede a scan or a rename. Recheck the operation itself
+/// in case StateChanged was missed or its first State read failed.
+pub fn tick(app: &AppHandle) {
+    let (active, dirty) = with_state(app, |state| {
+        let active: Vec<_> = state
+            .items
+            .iter()
+            .filter(|item| !item.accelerated && item.state == IN_PROGRESS)
+            .map(|item| item.id)
+            .collect();
+        (active, state.ranges_dirty)
+    });
+    if !active.is_empty() {
+        let ui = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            for id in active {
+                let operation = OPERATIONS.with(|ops| ops.borrow().get(&id).cloned());
+                let mut state = COREWEBVIEW2_DOWNLOAD_STATE::default();
+                if let Some(op) = operation.filter(|op| unsafe { op.State(&mut state) }.is_ok()) {
+                    with_state(&ui, |s| s.failed_reads.remove(&id));
+                    if state != COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS {
+                        state_changed(&ui, id, &op);
+                    }
+                } else if with_state(&ui, |s| operation_lost(s, id)) {
+                    OPERATIONS.with(|ops| ops.borrow_mut().remove(&id));
+                    mark_interrupted(&ui, id, false);
+                }
+            }
+        });
+    }
+    if dirty {
         changed(app, false);
     }
+}
+
+/// A temporary COM failure can recover. Never infer success from the byte count.
+fn operation_lost(state: &mut DownloadsState, id: u32) -> bool {
+    if !state
+        .items
+        .iter()
+        .any(|item| item.id == id && item.state == IN_PROGRESS && !item.accelerated)
+    {
+        state.failed_reads.remove(&id);
+        return false;
+    }
+    let failures = state.failed_reads.entry(id).or_default();
+    *failures += 1;
+    if *failures < 3 {
+        return false;
+    }
+    state.failed_reads.remove(&id);
+    true
 }
 
 /// `None` when the operation's WebView2 object no longer answers. A failed read must not be
@@ -746,6 +822,7 @@ fn state_changed(app: &AppHandle, id: u32, operation: &ICoreWebView2DownloadOper
                 item.finished_at = Some(now_ms());
             }
         }
+        state.failed_reads.remove(&id);
         state.last_emit.remove(&id);
     });
     if finished {
@@ -849,10 +926,22 @@ fn still_running(app: &AppHandle, id: u32) -> bool {
     item(app, id).is_ok_and(|item| item.state == IN_PROGRESS || item.state == PAUSED)
 }
 
+fn set_activity(item: &mut DownloadItem, next: &str) {
+    // A completion callback can win the race with a pause or resume command.
+    if item.state == COMPLETED
+        || item.state == CANCELLED
+        || (item.state == INTERRUPTED && !item.can_resume)
+    {
+        return;
+    }
+    item.state = next.into();
+    item.finished_at = None;
+}
+
 fn set_state(app: &AppHandle, id: u32, next: &str) {
     with_state(app, |state| {
         if let Some(item) = state.items.iter_mut().find(|item| item.id == id) {
-            item.state = next.into();
+            set_activity(item, next);
         }
     });
     changed(app, true);
@@ -1472,6 +1561,7 @@ fn launch(app: &AppHandle, id: u32) {
 }
 
 fn pump(app: &AppHandle, id: u32, index: usize, file: &Mutex<std::fs::File>, job: &AccelJob) {
+    let mut retry = false;
     loop {
         if job.cancel.load(Ordering::Relaxed) || job.pause.load(Ordering::Relaxed) {
             return;
@@ -1482,58 +1572,51 @@ fn pump(app: &AppHandle, id: u32, index: usize, file: &Mutex<std::fs::File>, job
                 return None;
             }
             let start = range.start + range.received;
-            let end = (start + CHUNK_BYTES - 1).min(range.end);
-            Some((item.url, start, end))
+            Some((item.url, start, range.end, item.total_bytes?))
         });
-        let Some((url, start, end)) = next else {
+        let Some((url, start, end, total)) = next else {
             return;
         };
         let cookie = job.cookie.lock().expect("cookie").clone();
         let agent = job.agent.lock().expect("agent").clone();
-        let bytes = accelerator::read_range(&url, &cookie, &agent, start, end)
-            .or_else(|_| accelerator::read_range(&url, &cookie, &agent, start, end));
-        let Ok(bytes) = bytes else {
-            job.failed.store(true, Ordering::Relaxed);
-            return;
-        };
-        if job.cancel.load(Ordering::Relaxed) {
+        let mut offset = start;
+        let result = accelerator::stream_range(&url, &cookie, &agent, start, end, total, |bytes| {
+            if job.cancel.load(Ordering::Relaxed) || job.pause.load(Ordering::Relaxed) {
+                return false;
+            }
+            let mut output = file.lock().expect("download file");
+            if output
+                .seek(SeekFrom::Start(offset))
+                .and_then(|_| output.write_all(bytes))
+                .is_err()
+            {
+                job.failed.store(true, Ordering::Relaxed);
+                return false;
+            }
+            drop(output);
+            offset += bytes.len() as u64;
+            note(app, id, index, bytes.len() as u64);
+            true
+        });
+        if job.failed.load(Ordering::Relaxed) {
             return;
         }
-        let wrote = {
-            let mut file = file.lock().expect("download file");
-            file.seek(SeekFrom::Start(start))
-                .and_then(|_| file.write_all(&bytes))
-                .is_ok()
-        };
-        if !wrote {
+        // Retry a broken connection from the last successful write.
+        if result.is_err() && offset == start && retry {
             job.failed.store(true, Ordering::Relaxed);
             return;
         }
-        note(app, id, index, bytes.len() as u64);
+        retry = result.is_err() && offset == start;
     }
 }
 
 fn note(app: &AppHandle, id: u32, index: usize, add: u64) {
-    let due = with_state(app, |state| {
-        if let Some(item) = state.items.iter_mut().find(|item| item.id == id) {
-            if let Some(range) = item.ranges.get_mut(index) {
-                range.received = range.received.saturating_add(add).min(range.length());
-            }
-            item.received_bytes = item.ranges.iter().map(|range| range.received).sum();
+    update_progress(app, id, |item| {
+        if let Some(range) = item.ranges.get_mut(index) {
+            range.received = range.received.saturating_add(add).min(range.length());
         }
-        let now = Instant::now();
-        let due = state
-            .last_emit
-            .get(&id)
-            .is_none_or(|last| now.duration_since(*last) >= PROGRESS_INTERVAL);
-        if due {
-            state.last_emit.insert(id, now);
-        }
-        due
+        item.received_bytes = item.ranges.iter().map(|range| range.received).sum();
     });
-    if due {
-        changed(app, true);
-    }
 }
 
 fn settle_job(app: &AppHandle, id: u32) {
@@ -1643,6 +1726,42 @@ mod tests {
         DownloadItem, adopt_local, cancels_restore_download, computer_name, download_owns_abort,
         on_this_computer, restore_loads, session_address, should_leave_download_navigation,
     };
+
+    #[test]
+    fn a_temporarily_unreadable_operation_does_not_fail_a_download() {
+        let mut state = super::DownloadsState::default();
+        state.items.push(DownloadItem {
+            id: 7,
+            state: super::IN_PROGRESS.into(),
+            ..Default::default()
+        });
+        assert!(!super::operation_lost(&mut state, 7));
+        assert!(!super::operation_lost(&mut state, 7));
+        state.items[0].state = super::COMPLETED.into();
+        assert!(!super::operation_lost(&mut state, 7));
+        state.items[0].state = super::IN_PROGRESS.into();
+        assert!(!super::operation_lost(&mut state, 7));
+        assert!(!super::operation_lost(&mut state, 7));
+        assert!(super::operation_lost(&mut state, 7));
+    }
+
+    #[test]
+    fn full_byte_count_waits_for_completion_and_late_commands_cannot_undo_it() {
+        let mut item = DownloadItem {
+            state: super::IN_PROGRESS.into(),
+            total_bytes: Some(587776),
+            received_bytes: 587776,
+            ..Default::default()
+        };
+        super::set_activity(&mut item, super::PAUSED);
+        assert_eq!(item.state, super::PAUSED);
+        item.state = super::COMPLETED.into();
+        item.finished_at = Some(42);
+        super::set_activity(&mut item, super::IN_PROGRESS);
+        super::set_activity(&mut item, super::PAUSED);
+        assert_eq!(item.state, super::COMPLETED);
+        assert_eq!(item.finished_at, Some(42));
+    }
 
     #[test]
     fn partial_download_survives_restart_and_destination_conflicts() {

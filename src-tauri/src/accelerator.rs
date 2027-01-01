@@ -10,7 +10,7 @@ use crate::files;
 
 pub const MIN_BYTES: u64 = 8 * 1024 * 1024;
 pub const CONNECTIONS: u32 = 4;
-pub const CHUNK_BYTES: u64 = 1024 * 1024;
+const BUFFER_BYTES: usize = 128 * 1024;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -39,7 +39,7 @@ pub fn split_ranges(total: u64, parts: u32) -> Vec<ByteRange> {
     if total == 0 || parts == 0 {
         return Vec::new();
     }
-    let parts = parts.min(total as u32).max(1);
+    let parts = u64::from(parts).min(total) as u32;
     let size = total / u64::from(parts);
     let mut ranges = Vec::with_capacity(parts as usize);
     let mut start = 0u64;
@@ -170,7 +170,12 @@ fn site_of(url: &str) -> String {
 }
 
 pub fn probe(url: &str, cookie: &str, user_agent: &str) -> Result<u64, String> {
-    let response = request(url, cookie, user_agent, "bytes=0-0", Duration::from_secs(8))?;
+    let response = request(
+        ureq::get(url).timeout(Duration::from_secs(8)),
+        cookie,
+        user_agent,
+        "bytes=0-0",
+    )?;
     if response.status() != 206 {
         return Err("This server does not accept range downloads.".into());
     }
@@ -184,43 +189,67 @@ pub fn probe(url: &str, cookie: &str, user_agent: &str) -> Result<u64, String> {
     Ok(total)
 }
 
-pub fn read_range(
+/// Keep the connection open across writes. Only a stalled read should time out,
+/// even when the whole range takes minutes to arrive.
+pub fn stream_range(
     url: &str,
     cookie: &str,
     user_agent: &str,
     start: u64,
     end: u64,
-) -> Result<Vec<u8>, String> {
+    total: u64,
+    mut write: impl FnMut(&[u8]) -> bool,
+) -> Result<(), String> {
+    let timeout = Duration::from_secs(30);
+    let client = ureq::AgentBuilder::new()
+        .timeout_connect(timeout)
+        .timeout_read(timeout)
+        .timeout_write(timeout)
+        .build();
     let response = request(
-        url,
+        client.get(url),
         cookie,
         user_agent,
         &format!("bytes={start}-{end}"),
-        Duration::from_secs(30),
     )?;
     if response.status() != 206 {
         return Err("The server stopped accepting ranges.".into());
     }
-    let mut bytes = Vec::new();
-    response
-        .into_reader()
-        .take(end.saturating_sub(start).saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|error| error.to_string())?;
-    if bytes.is_empty() {
-        return Err("The server sent an empty range.".into());
+    let header = response.header("Content-Range").unwrap_or("");
+    let (bounds, size) = header.split_once('/').unwrap_or_default();
+    let (first, last) = bounds.split_once('-').unwrap_or_default();
+    let last = last.parse::<u64>().map_err(|_| "Invalid range end.")?;
+    if !first.eq_ignore_ascii_case(&format!("bytes {start}"))
+        || !(start..=end).contains(&last)
+        || size.parse::<u64>() != Ok(total)
+    {
+        return Err("The server returned a different range.".into());
     }
-    Ok(bytes)
+    let mut reader = response.into_reader();
+    let mut buffer = vec![0; BUFFER_BYTES];
+    let mut left = last - start + 1;
+    while left > 0 {
+        let len = left.min(BUFFER_BYTES as u64) as usize;
+        reader
+            .read_exact(&mut buffer[..len])
+            .map_err(|error| error.to_string())?;
+        if !write(&buffer[..len]) {
+            break;
+        }
+        left -= len as u64;
+    }
+    Ok(())
 }
 
 fn request(
-    url: &str,
+    request: ureq::Request,
     cookie: &str,
     user_agent: &str,
     range: &str,
-    timeout: Duration,
 ) -> Result<ureq::Response, String> {
-    let mut request = ureq::get(url).timeout(timeout).set("Range", range);
+    let mut request = request
+        .set("Range", range)
+        .set("Accept-Encoding", "identity");
     if !cookie.is_empty() {
         request = request.set("Cookie", cookie);
     }
@@ -255,6 +284,7 @@ mod tests {
 
     #[test]
     fn ranges_cover_the_file_without_gaps() {
+        assert_eq!(split_ranges(1u64 << 32, 4).len(), 4);
         let ranges = split_ranges(10_000_000, 4);
         assert_eq!(ranges.len(), 4);
         let mut cursor = 0u64;
@@ -268,6 +298,51 @@ mod tests {
             total_from_content_range("bytes 0-0/10485760"),
             Some(10_485_760)
         );
+    }
+
+    #[test]
+    fn a_resumed_range_streams_multiple_buffers_and_rejects_bad_responses() {
+        use tiny_http::{Header, Response, Server};
+
+        let server = Server::http(("127.0.0.1", 0)).unwrap();
+        let url = format!("http://{}/file", server.server_addr());
+        let size = 2 * super::BUFFER_BYTES + 7;
+        let total = size as u64 + 3;
+        let end = total - 1;
+        let worker = std::thread::spawn(move || {
+            for (start, length) in [(3, size), (0, size), (3, size - 1)] {
+                let req = server
+                    .recv_timeout(super::Duration::from_secs(5))
+                    .unwrap()
+                    .unwrap();
+                let range = req
+                    .headers()
+                    .iter()
+                    .find(|h| h.field.equiv("Range"))
+                    .unwrap();
+                assert_eq!(range.value.as_str(), format!("bytes=3-{end}"));
+                let header =
+                    Header::from_bytes("Content-Range", format!("bytes {start}-{end}/{total}"))
+                        .unwrap();
+                let response = Response::from_data(vec![42; length])
+                    .with_status_code(206)
+                    .with_header(header);
+                req.respond(response).unwrap();
+            }
+        });
+        let mut chunks = Vec::new();
+        super::stream_range(&url, "", "", 3, end, total, |bytes| {
+            assert!(bytes.iter().all(|&b| b == 42));
+            chunks.push(bytes.len());
+            true
+        })
+        .unwrap();
+        assert_eq!(chunks, [super::BUFFER_BYTES, super::BUFFER_BYTES, 7]);
+        assert!(
+            super::stream_range(&url, "", "", 3, end, total, |_| panic!("wrong offset")).is_err()
+        );
+        assert!(super::stream_range(&url, "", "", 3, end, total, |_| true).is_err());
+        worker.join().unwrap();
     }
 
     #[test]

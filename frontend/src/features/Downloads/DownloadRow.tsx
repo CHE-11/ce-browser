@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { memo, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { IconButton } from "@/components/IconButton";
 import { openDownload, printDownload, createTab, pauseDownload, resumeDownload, cancelDownload, showDownloadInFolder, dragDownload, renameDownload } from "@/lib/browser-client";
 import { downloadsIconClass, downloadsRowClass, downloadsTextClass } from "@/lib/chrome-metrics";
@@ -161,12 +161,13 @@ function statusText(item: DownloadItem, compact: boolean, here: boolean) {
   }
 }
 
-export function DownloadRow({ item, compact, renamable }: DownloadRowProps) {
+export const DownloadRow = memo(function DownloadRow({ item, compact, renamable }: DownloadRowProps) {
   const computer = useComputerName();
   const here = onThisComputer(item, computer);
   const domId = `download-${item.id}`;
   const running = here && (item.state === "inProgress" || item.state === "paused");
   const fraction = item.totalBytes ? Math.min(1, item.receivedBytes / item.totalBytes) : null;
+  const finishing = here && item.state === "inProgress" && fraction === 1;
   const completed = item.state === "completed" && here;
   const gone = completed && item.missing;
   const usable = completed && !gone;
@@ -389,7 +390,7 @@ export function DownloadRow({ item, compact, renamable }: DownloadRowProps) {
           </button>
         ) : null}
         <div id={`${domId}-status`} className={cn("truncate text-xs", gone ? "text-zinc-500" : "text-zinc-400")}>
-          {statusText(item, compact ?? false, here)}
+          {finishing ? "Finishing…" : statusText(item, compact ?? false, here)}
         </div>
         {renameError ? (
           <p id={`${domId}-rename-error`} title={renameError} className="truncate text-xs text-red-300">
@@ -406,7 +407,7 @@ export function DownloadRow({ item, compact, renamable }: DownloadRowProps) {
             {actionError}
           </p>
         ) : null}
-        {running ? (
+        {running && !finishing ? (
           <div id={`${domId}-progress`} className="mt-1 h-1 overflow-hidden rounded-full bg-zinc-800">
             <div
               id={`${domId}-progress-value`}
@@ -421,7 +422,7 @@ export function DownloadRow({ item, compact, renamable }: DownloadRowProps) {
         ) : null}
       </div>
       <div id={`${domId}-actions`} className="flex shrink-0 cursor-default items-center gap-0.5">
-        {here && item.state === "inProgress" ? (
+        {here && item.state === "inProgress" && !finishing ? (
           <IconButton
             id={`${domId}-pause`}
             label="Pause"
@@ -476,4 +477,4 @@ export function DownloadRow({ item, compact, renamable }: DownloadRowProps) {
       </div>
     </div>
   );
-}
+});

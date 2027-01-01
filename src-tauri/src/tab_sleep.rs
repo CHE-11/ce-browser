@@ -15,6 +15,7 @@ pub fn init(app: &AppHandle) {
         loop {
             std::thread::sleep(TICK);
             ticks += 1;
+            crate::downloads::tick(&app);
             refresh_due(&app);
             crate::system::apply_launch(&app);
             if ticks.is_multiple_of(5) {

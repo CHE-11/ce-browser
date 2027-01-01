@@ -1660,13 +1660,18 @@ export function copyBookmark(id: string) {
   return invoke<BookmarkClipboard>("copy_bookmark", { id });
 }
 
-/** The bookmark or folder Copy last stored. Null when nothing has been copied. */
+/** Leaves the original items in place until Paste moves them. */
+export function cutBookmarks(ids: string[]) {
+  return invoke<BookmarkClipboard>("cut_bookmarks", { ids });
+}
+
+/** The current bookmark clipboard, or null when empty. */
 export function bookmarkClipboard() {
   return invoke<BookmarkClipboard | null>("bookmark_clipboard");
 }
 
 /**
- * Inserts a new copy of the last Copy.
+ * Inserts a copy or moves the cut selection. Returns the first pasted item.
  * `targetId` is the row under the pointer: a folder receives it at the bottom, anything else on the next row.
  * With no target, it goes at the bottom of `parentId`.
  */
@@ -1801,6 +1806,10 @@ export function openLocalFile(path: string) {
 
 export function onDownloadsChanged(handler: (items: DownloadItem[]) => void): Promise<UnlistenFn> {
   return listen<DownloadItem[]>("downloads-changed", (event) => handler(event.payload));
+}
+
+export function onDownloadProgress(handler: (item: DownloadItem) => void): Promise<UnlistenFn> {
+  return listen<DownloadItem>("download-progress", (event) => handler(event.payload));
 }
 
 export function onDownloadStarted(handler: () => void): Promise<UnlistenFn> {

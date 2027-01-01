@@ -10,7 +10,9 @@
     id: "fixture-" + i, title: "Link " + i, url: "ce://history#" + i,
   }));
   const tree = {bar: {id: "bar", title: "Bar", children: links},
-    other: {id: "other", title: "Other", children: []}};
+    other: {id: "other", title: "Other", children: [
+      {id: "fixture-folder", title: "Folder", children: []},
+    ]}};
   const moves = [];
   const host = document.createElement("div");
   host.id = "ce-bookmark-input-fixture";
@@ -23,8 +25,8 @@
     for (let i = 0; i < 4; i++) await new Promise(resolve => requestAnimationFrame(resolve));
   };
   const click = (node, keys = {}) => node.dispatchEvent(new MouseEvent("click", {bubbles:true, ...keys}));
-  const drag = (node, type, dataTransfer) => node.dispatchEvent(new DragEvent(type, {
-    bubbles:true, cancelable:true, dataTransfer, clientY:node.getBoundingClientRect().top + 2,
+  const drag = (node, type, dataTransfer, clientY = node.getBoundingClientRect().top + 2) => node.dispatchEvent(new DragEvent(type, {
+    bubbles:true, cancelable:true, dataTransfer, clientY,
   }));
   document.body.appendChild(host);
   try {
@@ -50,6 +52,18 @@
     const source = row(2);
     const data = new DataTransfer();
     drag(source, "dragstart", data);
+    const bounds = column.getBoundingClientRect();
+    drag(column, "dragover", data, bounds.bottom - 3);
+    await settle();
+    const scrolled = column.scrollTop;
+    check(scrolled > 0, "scroll down on stationary drag");
+    drag(column, "dragover", data, bounds.top + 3);
+    await settle();
+    check(column.scrollTop < scrolled, "reverse drag scroll");
+    drag(column, "dragover", data, bounds.top + bounds.height / 2);
+    const stopped = column.scrollTop;
+    await settle();
+    check(column.scrollTop === stopped, "stop scrolling in the middle");
     column.scrollTop = column.scrollHeight;
     await settle();
     check(!source.isConnected && row(49999), "source recycled");
@@ -70,7 +84,23 @@
     click(row(1));
     await settle();
     check(row(1).ariaSelected === "true" && moves.length === 1, "cancelled offscreen drag");
-    return {rows:links.length, mountMs, shift:true, ctrl:true, escape:true, moves, cancelled:true};
+    const hover = new DataTransfer();
+    const other = byId("bookmarks-item-other");
+    drag(row(1), "dragstart", hover);
+    drag(other, "dragover", hover);
+    await new Promise(resolve => setTimeout(resolve, 600));
+    await settle();
+    const folder = row("folder");
+    check(folder, "hover opens the sibling column");
+    drag(folder, "dragover", hover, folder.getBoundingClientRect().top + 16);
+    await new Promise(resolve => setTimeout(resolve, 600));
+    await settle();
+    const empty = byId("bookmarks-column-fixture-folder-items");
+    check(empty, "hover opens nested folder");
+    drag(empty, "drop", hover);
+    await settle();
+    check(JSON.stringify(moves[1]) === '["fixture-1","fixture-folder",null]', "drop into newly opened pane");
+    return {rows:links.length, mountMs, shift:true, ctrl:true, escape:true, moves, cancelled:true, scroll:true, hover:true};
   } finally {
     root.unmount();
     host.remove();

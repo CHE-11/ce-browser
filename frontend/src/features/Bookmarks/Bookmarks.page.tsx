@@ -11,7 +11,8 @@ import { SkeletonRows } from "@/components/Skeleton";
 import { IconButton } from "@/components/IconButton";
 import { PageNav } from "@/components/PageShell";
 import { canCopyBookmark, duplicateBookmarkLabel, useBookmarkClipboard } from "@/lib/bookmark-clipboard";
-import { deleteBookmark, deleteBookmarks, moveBookmark, createTab, importBookmarksHtml, exportBookmarksHtml, updateBookmark, addBookmark, checkBookmarkHealth, onBookmarkHealth, openFolderAsGroup, copyBookmark, duplicateBookmark, pasteBookmark } from "@/lib/browser-client";
+import { cutBookmarks, deleteBookmark, deleteBookmarks, moveBookmark, createTab, importBookmarksHtml, exportBookmarksHtml, updateBookmark, addBookmark, checkBookmarkHealth, onBookmarkHealth, openFolderAsGroup, copyBookmark, duplicateBookmark, pasteBookmark } from "@/lib/browser-client";
+import { useBookmarkDragScroll } from "@/lib/useBookmarkDragScroll";
 import { cn } from "@/lib/cn";
 import { BookmarkWindow } from "./BookmarkWindow";
 import { indexBookmarks } from "@/lib/bookmark-window";
@@ -19,7 +20,7 @@ import { hostOf } from "@/lib/format";
 import { parseRoute, useRoute } from "@/lib/route";
 import { BOOKMARK_PAGE_DIVIDER_COLOR, horizontalDividerMetrics } from "@/lib/bookmark-divider";
 import { BookmarkDropPlace, useAppearanceFromSettings, useBookmarks, useSettings, bookmarkContains, BOOKMARK_DRAG_TYPE, bookmarkDropPlace, findBookmarkParent, listFolders } from "@/lib/use-browser";
-import { ChevronRight, ClipboardPaste, Columns3, Copy, CopyPlus, Search, SearchX, LayoutGrid, List, Type, Plus, FolderOpen, FolderPlus, FolderInput, Trash2, ExternalLink, Folder, Group, Pencil, PencilLine, Link2, SeparatorHorizontal } from "lucide-react";
+import { ChevronRight, ClipboardPaste, Columns3, Copy, CopyPlus, Scissors, Search, SearchX, LayoutGrid, List, Type, Plus, FolderOpen, FolderPlus, FolderInput, Trash2, ExternalLink, Folder, Group, Pencil, PencilLine, Link2, SeparatorHorizontal } from "lucide-react";
 import { useLayoutEffect, useDeferredValue, useRef, useState, useEffect, useMemo, useCallback, type DragEvent, type MouseEvent } from "react";
 import { BookmarkHealthProgress, BookmarkHealthReport, BookmarkNode, BookmarkTree } from "../../../../types/browser";
 
@@ -248,7 +249,10 @@ export function BookmarksContent({ tree, onMove }: {
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [renaming, setRenaming] = useState<BookmarkNode | null>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
-  const copied = useBookmarkClipboard(menu !== null);
+  const clipboard = useBookmarkClipboard(menu !== null);
+  const [paneId, setPaneId] = useState<string | null>(null);
+  const [pickedFolder, setPickedFolder] = useState<string | null>(null);
+  const dragScroll = useBookmarkDragScroll();
   const [status, setStatus] = useState<string | null>(null);
   const [health, setHealth] = useState<BookmarkHealthReport | null>(null);
   const [healthProgress, setHealthProgress] = useState<BookmarkHealthProgress | null>(null);
@@ -317,6 +321,8 @@ export function BookmarksContent({ tree, onMove }: {
     }
     if (library.paths.has(requestedFolder)) {
       appliedFolder.current = requestedFolder;
+      setPaneId(null);
+      setPickedFolder(null);
       setSelectedId(requestedFolder);
     }
   }, [requestedFolder, tree]);
@@ -327,6 +333,8 @@ export function BookmarksContent({ tree, onMove }: {
       const folder = next.kind === "page" ? next.params.get("folder") : null;
       if (folder && library.paths.has(folder)) {
         appliedFolder.current = folder;
+        setPaneId(null);
+        setPickedFolder(null);
         setSelectedId(folder);
         setQuery("");
       }
@@ -370,6 +378,7 @@ export function BookmarksContent({ tree, onMove }: {
   };
 
   const endDrag = () => {
+    dragScroll.stop();
     setDrop(null);
     draggingIds.current = [];
     window.setTimeout(() => {
@@ -472,6 +481,19 @@ export function BookmarksContent({ tree, onMove }: {
     setDrop((current) => (current?.id === node.id && current.place === place ? current : { id: node.id, place }));
   };
 
+  // Only the middle of a folder row opens it. Its edges remain reorder targets.
+  useEffect(() => {
+    if (view !== "columns" || hits || drop?.place !== "into" || drop.id === activeFolderId) return;
+    const trail = library.paths.get(drop.id);
+    if (!trail || trail.some(folder => draggingIds.current.includes(folder.id))) return;
+    const timer = window.setTimeout(() => {
+      setPaneId(null);
+      setPickedFolder(null);
+      setSelectedId(drop.id);
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [activeFolderId, drop, hits, library, view]);
+
   const commitDrop = (event: DragEvent, node: BookmarkNode) => {
     event.preventDefault();
     event.stopPropagation();
@@ -509,26 +531,67 @@ export function BookmarksContent({ tree, onMove }: {
 
   const clearPick = useCallback(() => {
     setPicked([]);
+    setPickedFolder(null);
     anchorId.current = null;
   }, []);
 
+  const selectPane = (id: string | null) => {
+    clearPick();
+    setPaneId(id);
+  };
+
+  const cut = (ids: string[]) => {
+    const targets = library.roots(orderedIds(ids));
+    if (!targets.length || targets.some(id => ROOT_FOLDERS.has(id))) return;
+    report(cutBookmarks(targets), `Choose a folder and press Ctrl+V to move ${targets.length === 1 ? "this item" : `${targets.length} items`}.`);
+    closeMenu();
+  };
+
+  const paste = (parentId: string, targetId?: string) => {
+    report(pasteBookmark(parentId, targetId).then(() => clearPick()));
+    closeMenu();
+  };
+
+  const currentPane = paneId && path.some(folder => folder.id === paneId) ? paneId : activeFolderId;
+  const pasteTarget = menu?.kind === "item" ? menu.node.id : picked.length === 1 ? picked[0] : undefined;
+  const pasteParent = pasteTarget
+    ? library.paths.has(pasteTarget) ? pasteTarget : library.parents.get(pasteTarget)?.parentId ?? currentPane
+    : currentPane;
+  const pasteBlocked = library.paths.get(pasteParent)?.some(folder => clipboard?.cutIds.includes(folder.id));
+  const pasteHint = !clipboard ? "Cut or copy a bookmark first." : pasteBlocked ? "A folder cannot be moved into itself." : undefined;
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || picked.length === 0 || menu || editor || renaming || moving) {
+      if (event.defaultPrevented || editor || renaming || moving) return;
+      if (event.key === "Escape" && !menu && (picked.length || pickedFolder)) {
+        event.preventDefault();
+        clearPick();
         return;
       }
-      event.preventDefault();
-      clearPick();
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.repeat) return;
+      if (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable]")) return;
+      const key = event.key.toLowerCase();
+      if (key === "x") {
+        const ids = picked.length ? picked : pickedFolder === activeFolderId ? [activeFolderId] : [];
+        if (!ids.length || ids.some(id => ROOT_FOLDERS.has(id))) return;
+        event.preventDefault();
+        cut(ids);
+      } else if (key === "v") {
+        event.preventDefault();
+        paste(pasteParent, pasteTarget);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [picked.length, menu, editor, renaming, moving, clearPick]);
+  });
 
   const pickRow = (event: MouseEvent, node: BookmarkNode, index: number, list: BookmarkNode[] = rows) => {
     if (dragged.current) {
       dragged.current = false;
       return;
     }
+    setPaneId(library.parents.get(node.id)?.parentId ?? null);
+    setPickedFolder(null);
     if (event.shiftKey && !event.ctrlKey && !event.metaKey) {
       const anchor = list.findIndex((row) => row.id === anchorId.current);
       const start = anchor < 0 ? index : Math.min(anchor, index);
@@ -546,6 +609,9 @@ export function BookmarksContent({ tree, onMove }: {
       anchorId.current = node.id;
       return;
     }
+    clearPick();
+    setPickedFolder(node.id);
+    setPaneId(node.id);
     setSelectedId(node.id);
     setQuery("");
   };
@@ -560,12 +626,14 @@ export function BookmarksContent({ tree, onMove }: {
     setSelectedId(id);
     setQuery("");
     setEditor(null);
-    setPicked([]);
-    anchorId.current = null;
+    selectPane(id);
   };
 
   const openRowMenu = (event: MouseEvent, node: BookmarkNode) => {
     event.preventDefault();
+    event.stopPropagation();
+    setPickedFolder(null);
+    setPaneId(library.parents.get(node.id)?.parentId ?? null);
     if (!picked.includes(node.id)) {
       setPicked([node.id]);
       anchorId.current = node.id;
@@ -575,7 +643,7 @@ export function BookmarksContent({ tree, onMove }: {
 
   const openBlankMenu = (event: MouseEvent, parentId: string) => {
     event.preventDefault();
-    clearPick();
+    selectPane(parentId);
     setMenu({ kind: "blank", parentId, x: event.clientX, y: event.clientY });
   };
 
@@ -602,10 +670,7 @@ export function BookmarksContent({ tree, onMove }: {
                   index === path.length - 1 ? "font-medium text-zinc-100" : "text-zinc-400",
                   drop?.id === folder.id && "ring-1 ring-sky-500",
                 )}
-                onClick={() => {
-                  setSelectedId(folder.id);
-                  setQuery("");
-                }}
+                onClick={() => showFolder(folder.id)}
                 onDragOver={(event) => allowDrop(event, folder)}
                 onDrop={(event) => dropIntoFolder(event, folder.id)}
               >
@@ -644,7 +709,10 @@ export function BookmarksContent({ tree, onMove }: {
                 "inline-flex size-6 items-center justify-center rounded text-zinc-400 hover:text-zinc-100",
                 view === id && "bg-zinc-800 text-zinc-100",
               )}
-              onClick={() => setView(id)}
+              onClick={() => {
+                setPaneId(null);
+                setView(id);
+              }}
             >
               <Icon id={`bookmarks-page-view-${id}-icon`} className="size-3.5" aria-hidden />
             </button>
@@ -728,13 +796,24 @@ export function BookmarksContent({ tree, onMove }: {
         data-bookmark-scroll
         className={cn("min-h-0 flex-1", view === "columns" && !hits ? "overflow-hidden" : "overflow-y-auto p-3")}
         onClick={(event) => {
-          if (event.target === event.currentTarget) {
-            clearPick();
+          if (event.target === event.currentTarget || (view !== "columns" && event.target instanceof Element && !event.target.closest("[draggable]"))) {
+            selectPane(activeFolderId);
           }
+        }}
+        onContextMenu={(event) => {
+          if (selected && !hits && view !== "columns") openBlankMenu(event, selected.id);
+        }}
+        onDragLeave={(event) => {
+          if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+          dragScroll.stop();
+          setDrop(null);
         }}
         onDragOver={(event) => {
           if (event.dataTransfer.types.includes(BOOKMARK_DRAG_TYPE)) {
             event.preventDefault();
+            if (dragScroll.track(event) || !(event.target instanceof Element && event.target.closest("[draggable]"))) {
+              setDrop(null);
+            }
           }
         }}
         onDrop={(event) => {
@@ -756,6 +835,7 @@ export function BookmarksContent({ tree, onMove }: {
             roots={[tree.bar, tree.other]}
             summary={summary}
             path={path}
+            pasteParent={pasteParent}
             picked={picked}
             drop={drop}
             onPick={pickRow}
@@ -767,7 +847,7 @@ export function BookmarksContent({ tree, onMove }: {
             onDragOver={allowDrop}
             onDrop={commitDrop}
             onDropInto={dropIntoFolder}
-            onClearPick={clearPick}
+            onClearPick={selectPane}
           />
         ) : hits ? (
           <div id="bookmarks-page-results-wrap" className="mx-auto flex w-full max-w-[900px] flex-col">
@@ -861,15 +941,10 @@ export function BookmarksContent({ tree, onMove }: {
             id="bookmarks-blank-menu-paste"
             icon={<ClipboardPaste />}
             label="Paste"
-            disabled={!copied}
-            title={copied ? undefined : "Copy a bookmark or folder first."}
-            onClick={() => {
-              if (!copied) {
-                return;
-              }
-              report(pasteBookmark(menu.parentId));
-              closeMenu();
-            }}
+            trailing="Ctrl+V"
+            disabled={!!pasteHint}
+            title={pasteHint}
+            onClick={() => paste(menu.parentId)}
           />
         </ContextMenu>
       ) : null}
@@ -918,8 +993,7 @@ export function BookmarksContent({ tree, onMove }: {
                 icon={<Folder />}
                 label="Open folder"
                 onClick={() => {
-                  setSelectedId(menu.node.id);
-                  setQuery("");
+                  showFolder(menu.node.id);
                   closeMenu();
                 }}
               />
@@ -968,9 +1042,18 @@ export function BookmarksContent({ tree, onMove }: {
               }}
             />
           )}
+          <ContextMenuSeparator id="bookmarks-menu-clipboard-separator" />
+          {menuTargets.some(id => ROOT_FOLDERS.has(id)) ? null : (
+            <ContextMenuItem
+              id="bookmarks-menu-cut"
+              icon={<Scissors />}
+              label="Cut"
+              trailing="Ctrl+X"
+              onClick={() => cut(menuTargets)}
+            />
+          )}
           {bulkMenu ? null : (
             <>
-              <ContextMenuSeparator id="bookmarks-menu-clipboard-separator" />
               {canCopyBookmark(menu.node) ? (
                 <>
                   <ContextMenuItem
@@ -997,15 +1080,10 @@ export function BookmarksContent({ tree, onMove }: {
                 id="bookmarks-menu-paste"
                 icon={<ClipboardPaste />}
                 label="Paste"
-                disabled={!copied}
-                title={copied ? undefined : "Copy a bookmark or folder first."}
-                onClick={() => {
-                  if (!copied) {
-                    return;
-                  }
-                  report(pasteBookmark(findBookmarkParent(tree, menu.node.id)?.parentId ?? "bar", menu.node.id));
-                  closeMenu();
-                }}
+                trailing="Ctrl+V"
+                disabled={!!pasteHint}
+                title={pasteHint}
+                onClick={() => paste(pasteParent, menu.node.id)}
               />
             </>
           )}
@@ -1104,6 +1182,7 @@ type BookmarkColumnsProps = {
   roots: [BookmarkNode, BookmarkNode];
   summary: string;
   path: BookmarkNode[];
+  pasteParent: string;
   picked: string[];
   drop: DropState | null;
   onPick: (event: MouseEvent, node: BookmarkNode, index: number, list: BookmarkNode[]) => void;
@@ -1115,13 +1194,14 @@ type BookmarkColumnsProps = {
   onDragOver: (event: DragEvent, node: BookmarkNode) => void;
   onDrop: (event: DragEvent, node: BookmarkNode) => void;
   onDropInto: (event: DragEvent, folderId: string) => void;
-  onClearPick: () => void;
+  onClearPick: (parentId: string | null) => void;
 };
 
 function BookmarkColumns({
   roots,
   summary,
   path,
+  pasteParent,
   picked,
   drop,
   onPick,
@@ -1168,6 +1248,14 @@ function BookmarkColumns({
             id={`bookmarks-column-${column.key}`}
             ref={last ? endRef : undefined}
             className="flex h-full w-72 shrink-0 flex-col border-r border-zinc-800"
+            onClick={(event) => {
+              if (event.target instanceof Element && !event.target.closest("[role=option]")) {
+                onClearPick(column.parentId);
+              }
+            }}
+            onContextMenu={(event) => {
+              if (column.parentId) onBlankContextMenu(event, column.parentId);
+            }}
             onDragOver={(event) => {
               if (column.parentId && event.dataTransfer.types.includes(BOOKMARK_DRAG_TYPE)) {
                 event.preventDefault();
@@ -1184,7 +1272,13 @@ function BookmarkColumns({
               onDropInto(event, column.parentId);
             }}
           >
-            <div id={`bookmarks-column-${column.key}-header`} className="flex h-9 shrink-0 items-center gap-2 border-b border-zinc-800 px-3">
+            <div
+              id={`bookmarks-column-${column.key}-header`}
+              className={cn(
+                "flex h-9 shrink-0 items-center gap-2 border-b border-zinc-800 px-3",
+                column.parentId === pasteParent && "border-sky-800 bg-sky-950/40",
+              )}
+            >
               <span id={`bookmarks-column-${column.key}-title`} className="min-w-0 flex-1 truncate text-xs font-medium text-zinc-300">
                 {column.title}
               </span>
@@ -1198,21 +1292,6 @@ function BookmarkColumns({
               role="listbox"
               aria-label={column.title}
               className="min-h-0 flex-1 overflow-y-auto py-1"
-              onClick={(event) => {
-                if (event.target === event.currentTarget) {
-                  onClearPick();
-                }
-              }}
-              onContextMenu={(event) => {
-                if (!column.parentId) {
-                  return;
-                }
-                const target = event.target;
-                if (target instanceof Element && target.closest("[id^='bookmarks-item-']")) {
-                  return;
-                }
-                onBlankContextMenu(event, column.parentId);
-              }}
             >
               {column.nodes.length === 0 ? (
                 <p id={`bookmarks-column-${column.key}-empty`} className="px-3 py-6 text-center text-xs text-zinc-500">

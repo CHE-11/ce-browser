@@ -1036,6 +1036,11 @@ fn copy_bookmark(app: AppHandle, id: String) -> Result<bookmarks::BookmarkClipbo
 }
 
 #[tauri::command]
+fn cut_bookmarks(app: AppHandle, ids: Vec<String>) -> Result<bookmarks::BookmarkClipboardInfo, String> {
+    bookmarks::cut(&app, ids)
+}
+
+#[tauri::command]
 fn bookmark_clipboard(app: AppHandle) -> Option<bookmarks::BookmarkClipboardInfo> {
     bookmarks::clipboard(&app)
 }
@@ -3406,6 +3411,7 @@ pub fn run() {
             update_bookmark,
             duplicate_bookmark,
             copy_bookmark,
+            cut_bookmarks,
             bookmark_clipboard,
             paste_bookmark,
             move_bookmark,

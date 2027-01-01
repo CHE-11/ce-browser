@@ -2,7 +2,7 @@ import { reuseTabRows } from "./tab-render";
 import { hasMediaPages } from "./visible-poll";
 import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import type { UnlistenFn } from "@tauri-apps/api/event";
-import type { BookmarkNode, BookmarkTree, BrowserSettings, ClosedEntry, PageRules, ScriptFile, TabsSnapshot } from "../../../types/browser";
+import type { BookmarkNode, BookmarkTree, BrowserSettings, ClosedEntry, DownloadItem, PageRules, ScriptFile, TabsSnapshot } from "../../../types/browser";
 import { applyFontPreview, applyThemePreview, publishAppearance, publishFont } from "./appearance";
 import { applyChromeMetrics } from "./chrome-metrics";
 import { formatKeys } from "./shortcut-keys";
@@ -26,6 +26,7 @@ import {
   listTabs,
   onBookmarksChanged,
   onDownloadsChanged,
+  onDownloadProgress,
   onFaviconsChanged,
   listHostExtensions,
   onExtensionActionsChanged,
@@ -356,8 +357,27 @@ export function useComputerName() {
   return name;
 }
 
+function subscribeDownloads(handler: (items: DownloadItem[]) => void): Promise<UnlistenFn> {
+  const changes = onDownloadsChanged(handler);
+  const progress = onDownloadProgress((update) => {
+    const items = liveSlot<DownloadItem[]>("downloads").value;
+    if (!items) return;
+    const index = items.findIndex((item) => item.id === update.id && item.startedAt === update.startedAt);
+    const current = items[index];
+    // A late progress message must never replace a paused or finished row.
+    if (current?.state !== "inProgress" || update.receivedBytes < current.receivedBytes) return;
+    const next = items.slice();
+    next[index] = update;
+    handler(next);
+  });
+  return Promise.all([changes, progress]).then(([stopChanges, stopProgress]) => () => {
+    stopChanges();
+    stopProgress();
+  });
+}
+
 export function useDownloadsState() {
-  const { value, loaded } = useLiveValue("downloads", listDownloads, onDownloadsChanged);
+  const { value, loaded } = useLiveValue("downloads", listDownloads, subscribeDownloads);
   return { downloads: value ?? [], loaded };
 }
 
