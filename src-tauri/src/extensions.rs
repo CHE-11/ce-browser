@@ -1155,6 +1155,7 @@ fn update_verified(
 }
 
 pub fn set_enabled(app: &AppHandle, id: &str, enabled: bool) -> Result<(), String> {
+    let _busy = store_busy();
     act_on(app, id, Some(enabled))?;
     if enabled {
         save_records(app, |records| {
@@ -1169,7 +1170,49 @@ pub fn set_enabled(app: &AppHandle, id: &str, enabled: bool) -> Result<(), Strin
     Ok(())
 }
 
+/// Cycle the live registration without changing enabled_seq or reinstalling the package.
+pub fn reboot(app: &AppHandle, id: &str) -> Result<(), String> {
+    require_active_profile()?;
+    let _busy = store_busy();
+    // WebView2's built-in components have no browser-managed package.
+    if !records(app).iter().any(|record| record.id == id) {
+        return Err("Only installed third-party extensions can be rebooted.".into());
+    }
+    let result = reboot_enabled(id, &installed(app)?, |enabled| {
+        if enabled {
+            // Clear the old worker's badge before the new worker can publish one.
+            crate::extension_actions::forget(app, id);
+        }
+        act_on(app, id, Some(enabled))
+    });
+    if result.is_ok() {
+        crate::host_extensions::reload_store_panels(app, id);
+    }
+    // Publish only the final state, including a failed re-enable.
+    emit(app);
+    result
+}
+
+fn reboot_enabled(
+    id: &str,
+    installed: &[Installed],
+    mut set_enabled: impl FnMut(bool) -> Result<(), String>,
+) -> Result<(), String> {
+    let extension = installed
+        .iter()
+        .find(|item| item.id == id)
+        .ok_or("That extension is not installed.")?;
+    if !extension.enabled {
+        return Err("Enable the extension before rebooting it.".into());
+    }
+    set_enabled(false).map_err(|error| format!("Could not stop the extension. {error}"))?;
+    set_enabled(true).map_err(|error| {
+        format!("Could not restart the extension. Try enabling it in Extensions. {error}")
+    })
+}
+
 pub fn remove(app: &AppHandle, id: &str) -> Result<(), String> {
+    let _busy = store_busy();
     act_on(app, id, None)?;
     let folders: Vec<String> = records(app)
         .into_iter()
@@ -1710,7 +1753,11 @@ pub fn stage_incoming(profile_dir: &Path, incoming: &[IncomingExtension]) -> Res
 }
 
 pub fn extension_states(app: &AppHandle) -> Result<Vec<ExtensionState>, String> {
-    let installed = installed(app)?;
+    // Never sync the temporary disabled state in the middle of a reboot.
+    let installed = {
+        let _busy = store_busy();
+        installed(app)?
+    };
     let root = paths::extensions_dir(app);
     let mut states = Vec::new();
     for record in records(app) {
@@ -1747,6 +1794,7 @@ pub fn zip_extension(app: &AppHandle, folder: &str) -> Result<Vec<u8>, String> {
 /// Makes the installed extensions match `incoming`. Folders are the identity, because an unpacked
 /// extension's id changes when its path changes.
 pub fn apply_extensions(app: &AppHandle, incoming: &[IncomingExtension]) -> Result<(), String> {
+    let _busy = store_busy();
     for extension in incoming {
         if !safe_folder_name(&extension.folder) {
             return Err("The sync folder has an invalid extension folder name.".into());
@@ -2273,6 +2321,50 @@ fn icon_data_url(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reboot_cycles_only_an_enabled_extension_and_stops_on_failure() {
+        let installed = [
+            Installed {
+                id: "on".into(),
+                name: "On".into(),
+                enabled: true,
+            },
+            Installed {
+                id: "off".into(),
+                name: "Off".into(),
+                enabled: false,
+            },
+        ];
+        for id in ["missing", "off"] {
+            assert!(reboot_enabled(id, &installed, |_| panic!("unexpected toggle")).is_err());
+        }
+        let mut changes = Vec::new();
+        reboot_enabled("on", &installed, |enabled| {
+            changes.push(enabled);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(changes, [false, true]);
+
+        changes.clear();
+        let error = reboot_enabled("on", &installed, |enabled| {
+            changes.push(enabled);
+            Err("busy".into())
+        })
+        .unwrap_err();
+        assert!(error.contains("busy"));
+        assert_eq!(changes, [false]);
+        let error = reboot_enabled("on", &installed, |enabled| {
+            if enabled {
+                Err("offline".into())
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap_err();
+        assert!(error.contains("offline") && error.contains("enabling"));
+    }
 
     #[test]
     fn shortcut_chords_follow_the_windows_key() {

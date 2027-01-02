@@ -3582,6 +3582,15 @@ pub fn popout_closed(app: &AppHandle, url: &str) {
     });
 }
 
+/// A reboot invalidates this extension's panel documents in every browser window.
+pub fn reload_store_panels(app: &AppHandle, id: &str) {
+    for window in tabs::browser_labels(app) {
+        let label = tabs::host_panel_label(&window, id);
+        held_panels().lock().expect("held panels").remove(&label);
+        reload_store_panel(app, &label, id);
+    }
+}
+
 fn reload_store_panel(app: &AppHandle, label: &str, id: &str) {
     let Some((window, _)) = tabs::split_host_panel_label(label) else {
         return;
@@ -3600,7 +3609,7 @@ fn reload_store_panel(app: &AppHandle, label: &str, id: &str) {
     let Some(url) = wanted.and_then(|wanted| Url::parse(&wanted).ok()) else {
         return;
     };
-    eprintln!("panel: reload {label} at {url} after its popout closed");
+    eprintln!("panel: reload {label} at {url}");
     remember_panel_target(label, url.as_str(), true);
     if let Err(error) = view.navigate(url) {
         eprintln!("panel: reload {label} failed: {error}");

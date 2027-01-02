@@ -1888,6 +1888,10 @@ export function setExtensionEnabled(id: string, enabled: boolean) {
   return invoke<void>("set_extension_enabled", { id, enabled });
 }
 
+export function rebootExtension(id: string) {
+  return invoke<void>("reboot_extension", { id });
+}
+
 export function removeExtension(id: string) {
   return invoke<void>("remove_extension", { id });
 }

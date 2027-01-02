@@ -5,12 +5,12 @@ import { PinPlacement } from "@/components/PinPlacement";
 import { PopupFrame, PopupMenu, PopupMenuItem } from "@/components/PopupFrame";
 import { builtinTool } from "@/built_in_extensions/builtin";
 import { RemoveExtensionDialog } from "@/features/Extensions/RemoveExtensionDialog";
-import { closePopup, removeExtension, removeHostExtension } from "@/lib/browser-client";
+import { closePopup, rebootExtension, removeExtension, removeHostExtension, showNotice } from "@/lib/browser-client";
 import { extensionOpenAs, extensionPanelSide, saveExtensionOpenAs, saveExtensionPanelSide } from "@/lib/extension-open";
 import { saveToolbarPlacement, toolbarPlacement } from "@/lib/toolbar-pin";
 import { useSettingsState, useExtensions, useHostExtensions } from "@/lib/use-browser";
 import type { ExtensionOpenAs, HostPanelSide, ToolbarPlacement } from "@type/browser";
-import { Trash2 } from "lucide-react";
+import { RotateCw, Trash2 } from "lucide-react";
 import { useState } from "react";
 
 type ExtensionPinContextMenuProps = {
@@ -24,6 +24,7 @@ export function AddressBarExtensionPinContextMenu({ extensionId }: ExtensionPinC
   const { extensions, loaded: extensionsLoaded } = useExtensions();
   const { extensions: hostExtensions, loaded: hostLoaded } = useHostExtensions();
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const [rebooting, setRebooting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const installed = extensions.find((extension) => extension.id === extensionId);
   const hostId = extensionId.startsWith(HOST_PREFIX) ? extensionId.slice(HOST_PREFIX.length) : null;
@@ -33,7 +34,8 @@ export function AddressBarExtensionPinContextMenu({ extensionId }: ExtensionPinC
   const canOpenAs = Boolean(installed?.popup);
   const sideOnly = Boolean(installed?.sidePanel) && !installed?.popup;
   const openAs = extensionOpenAs(settings, extensionId);
-  const removable = Boolean(host) || (installed !== undefined && !isComponentExtension(installed.id, installed.name));
+  const thirdParty = installed && !isComponentExtension(installed.id, installed.name);
+  const removable = Boolean(host || thirdParty);
 
   const setPlace = (next: ToolbarPlacement) => {
     if (!settings) {
@@ -59,6 +61,18 @@ export function AddressBarExtensionPinContextMenu({ extensionId }: ExtensionPinC
       return;
     }
     void saveExtensionPanelSide(settings, extensionId, side);
+  };
+
+  const reboot = () => {
+    setError(null);
+    setRebooting(true);
+    void rebootExtension(extensionId)
+      .then(() => {
+        void showNotice(`Rebooted ${name}.`);
+        void closePopup();
+      })
+      .catch((reason: unknown) => setError(String(reason)))
+      .finally(() => setRebooting(false));
   };
 
   const remove = () => {
@@ -114,10 +128,20 @@ export function AddressBarExtensionPinContextMenu({ extensionId }: ExtensionPinC
       ) : null}
       {removable ? (
         <PopupMenu id="extension-pin-menu-actions" label={`${name} actions`} className="border-t border-zinc-800">
+          {thirdParty && installed.folder ? (
+            <PopupMenuItem
+              id="extension-pin-menu-reboot"
+              icon={<RotateCw className={rebooting ? "animate-spin" : undefined} />}
+              label={rebooting ? "Rebooting…" : "Reboot extension"}
+              disabled={rebooting || !installed.enabled}
+              onClick={reboot}
+            />
+          ) : null}
           <PopupMenuItem
             id="extension-pin-menu-remove"
             icon={<Trash2 />}
             label="Remove from browser"
+            disabled={rebooting}
             danger
             onClick={() => setConfirmRemove(true)}
           />
@@ -126,6 +150,7 @@ export function AddressBarExtensionPinContextMenu({ extensionId }: ExtensionPinC
       {error ? (
         <p
           id="extension-pin-menu-error"
+          role="alert"
           className="mx-2 mb-2 rounded-md border border-red-900 bg-red-950 px-2 py-1.5 text-xs text-red-300"
         >
           {error}

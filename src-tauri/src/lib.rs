@@ -1348,6 +1348,11 @@ async fn set_extension_enabled(app: AppHandle, id: String, enabled: bool) -> Res
 }
 
 #[tauri::command]
+async fn reboot_extension(app: AppHandle, id: String) -> Result<(), String> {
+    blocking(move || extensions::reboot(&app, &id)).await
+}
+
+#[tauri::command]
 async fn remove_extension(app: AppHandle, id: String) -> Result<(), String> {
     blocking(move || extensions::remove(&app, &id)).await
 }
@@ -3450,6 +3455,7 @@ pub fn run() {
             check_extension_updates,
             update_extension,
             set_extension_enabled,
+            reboot_extension,
             remove_extension,
             list_host_extensions,
             install_host_extension_folder,

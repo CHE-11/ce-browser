@@ -12,6 +12,7 @@ import {
   closePopup,
   createTab,
   openExtensionOptions,
+  rebootExtension,
   removeExtension,
   removeHostExtension,
   saveSettings,
@@ -26,7 +27,7 @@ import { builtinToolEnabled, saveBuiltinEnabled, saveToolbarPlacement, toolbarPl
 import { toolbarSide, toolbarSidePatch } from "@/lib/toolbar-side";
 import { useExtensions, useHostExtensions, useSettingsState } from "@/lib/use-browser";
 import type { BrowserSettings, ExtensionInfo, HostExtensionInfo, ToolbarPlacement, ToolbarSide } from "@type/browser";
-import { ExternalLink, Puzzle, RefreshCw, Settings2, SquareArrowOutUpRight, Trash2, X } from "lucide-react";
+import { ExternalLink, Puzzle, RefreshCw, RotateCw, Settings2, SquareArrowOutUpRight, Trash2, X } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 type Status = { tone: "info" | "error"; text: string };
@@ -103,7 +104,16 @@ export function AddressBarExtensionPopover() {
     }
   };
 
-  const renderInstalled = (extension: ExtensionInfo, removable = true) => (
+  const runInstalledAction = (action: Promise<string>, progress?: string) => {
+    setBusy(true);
+    setStatus(progress ? { tone: "info", text: progress } : null);
+    void action
+      .then((text) => setStatus({ tone: "info", text }))
+      .catch((reason: unknown) => setStatus({ tone: "error", text: String(reason) }))
+      .finally(() => setBusy(false));
+  };
+
+  const renderInstalled = (extension: ExtensionInfo, thirdParty = true) => (
     <InstalledRow
       paused={!!notice}
       key={extension.id}
@@ -116,22 +126,21 @@ export function AddressBarExtensionPopover() {
         fail(openExtensionOptions(extension.id));
         void closePopup();
       }}
-      onRemove={removable ? () => setPending({ kind: "installed", id: extension.id, name: extension.name }) : undefined}
-      onUpdate={() => {
-        setBusy(true);
-        setStatus(null);
-        void updateExtension(extension.id)
-          .then((next) => setStatus({ tone: "info", text: `Updated ${next.name} ${next.version}.` }))
-          .catch((reason: unknown) => setStatus({ tone: "error", text: String(reason) }))
-          .finally(() => setBusy(false));
-      }}
+      onReboot={thirdParty && extension.folder ? () => runInstalledAction(
+        rebootExtension(extension.id).then(() => `Rebooted ${extension.name}.`),
+        `Rebooting ${extension.name}…`,
+      ) : undefined}
+      onRemove={thirdParty ? () => setPending({ kind: "installed", id: extension.id, name: extension.name }) : undefined}
+      onUpdate={() => runInstalledAction(
+        updateExtension(extension.id).then((next) => `Updated ${next.name} ${next.version}.`),
+      )}
     />
   );
 
   return (
     <PopupFrame
       id="address-extension-popover"
-      width={380}
+      width={410}
       maxHeight={960}
       ready={ready}
       role="dialog"
@@ -182,6 +191,7 @@ export function AddressBarExtensionPopover() {
       {status || loadError || host.error ? (
         <p
           id="address-extension-popover-status"
+          role="status"
           className={cn(
             "mx-2 mb-2 rounded-md border px-2 py-1.5 text-xs",
             status?.tone === "error" || (!status && (loadError || host.error))
@@ -441,6 +451,7 @@ function InstalledRow({
   onPlacement,
   onEnabled,
   onOptions,
+  onReboot,
   onRemove,
   onUpdate,
 }: {
@@ -451,6 +462,7 @@ function InstalledRow({
   onPlacement: (id: string, placement: ToolbarPlacement) => void;
   onEnabled: (enabled: boolean) => void;
   onOptions: () => void;
+  onReboot?: () => void;
   onRemove?: () => void;
   onUpdate: () => void;
 }) {
@@ -470,7 +482,7 @@ function InstalledRow({
       placement={toolbarPlacement(settings, extension.id)}
       placementDisabled={!settings}
       onPlacement={(placement) => onPlacement(extension.id, placement)}
-      enabledDisabled={false}
+      enabledDisabled={busy}
       onEnabled={onEnabled}
       actions={
         <>
@@ -480,12 +492,17 @@ function InstalledRow({
             </IconAction>
           ) : null}
           {extension.optionsPage ? (
-            <IconAction id={`${id}-options`} label="Options" onClick={onOptions}>
+            <IconAction id={`${id}-options`} label="Options" disabled={busy} onClick={onOptions}>
               <Settings2 id={`${id}-options-icon`} aria-hidden />
             </IconAction>
           ) : null}
+          {onReboot ? (
+            <IconAction id={`${id}-reboot`} label={`Reboot ${extension.name}`} disabled={busy || !extension.enabled} onClick={onReboot}>
+              <RotateCw id={`${id}-reboot-icon`} aria-hidden />
+            </IconAction>
+          ) : null}
           {onRemove ? (
-            <IconAction id={`${id}-remove`} label="Remove" onClick={onRemove}>
+            <IconAction id={`${id}-remove`} label="Remove" disabled={busy} onClick={onRemove}>
               <Trash2 id={`${id}-remove-icon`} aria-hidden />
             </IconAction>
           ) : null}
